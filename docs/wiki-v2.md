@@ -2,7 +2,7 @@
 
 LLM 维护的个人知识 Wiki，基于 Quartz + Markdown + BM25 搜索引擎 + MCP Server。
 
-**站点**: https://cc.higcp.com/wiki-v2/
+**站点**: `$WIKI_URL`（由环境变量配置）
 
 ---
 
@@ -64,7 +64,7 @@ Bot 不需要用户显式触发 `/wiki` 就能利用 Wiki：
 | 内容格式 | Markdown + YAML frontmatter | 纯文本, git 友好 |
 | 搜索引擎 | 自研 BM25 + 倒排索引 | jieba 中文分词, 同义词扩展, 模糊匹配 |
 | MCP Server | fastmcp (Python) | 9 个 tools, 通过 Claude Code MCP 协议暴露 |
-| 部署 | GCS + gcsfuse 反代 | `gs://[REDACTED]-asia/cc-pages/wiki-v2/` |
+| 部署 | GCS + gcsfuse 反代 | `gs://$GCS_BUCKET/cc-pages/wiki-v2/` |
 | 版本控制 | Git (`~/my-wiki-v2/`) | 内容和脚本都在同一 repo |
 
 ---
@@ -211,7 +211,7 @@ MCP Server 是 Bot 与 Wiki 交互的主要接口。基于 fastmcp 框架，通�
       "snippets": ["...匹配上下文..."],
       "matched_terms": ["tpu", "v7"],
       "related_pages": [{"slug": "tpu-v6e", "title": "..."}],
-      "url": "https://cc.higcp.com/wiki-v2/entities/tpu-v7"
+      "url": "$WIKI_URL/entities/tpu-v7"
     }
   ],
   "query_time_ms": 12.3
@@ -331,7 +331,7 @@ bash ~/my-wiki-v2/scripts/build-and-sync.sh
 等价于：
 ```bash
 cd ~/my-wiki-v2 && npx quartz build
-gsutil -m rsync -r -d public/ gs://[REDACTED]-asia/cc-pages/wiki-v2/
+gsutil -m rsync -r -d public/ gs://$GCS_BUCKET/cc-pages/wiki-v2/
 ```
 
 ---
@@ -550,5 +550,5 @@ rm -rf ~/my-wiki-v2/public/ && npx quartz build
 
 ```bash
 # 手动同步到 GCS
-gsutil -m rsync -r -d ~/my-wiki-v2/public/ gs://[REDACTED]-asia/cc-pages/wiki-v2/
+gsutil -m rsync -r -d ~/my-wiki-v2/public/ gs://$GCS_BUCKET/cc-pages/wiki-v2/
 ```

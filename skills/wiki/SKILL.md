@@ -7,7 +7,7 @@ description: 个人知识 Wiki 管理（Quartz v2）。录入资料、查询知�
 
 基于 Quartz (Static Site Generator) + Markdown + BM25 搜索引擎 + MCP Server 的 LLM 维护知识 Wiki。灵感来自 Karpathy 的 LLM Wiki 模式。
 
-**站点**: https://cc.higcp.com/wiki-v2/
+**站点**: `$WIKI_URL`（环境变量配置）
 **完整技术文档**: `~/CloseCrab/docs/wiki-v2.md`
 
 ## 触发条件
@@ -44,7 +44,7 @@ SKILL.md 是**活文档**，随使用不断迭代。Bot 在操作中发现规则
 WIKI_REPO=~/my-wiki-v2                         # Quartz repo
 WIKI_CONTENT=~/my-wiki-v2/content              # Markdown 源文件
 WIKI_RAW=~/my-wiki-v2/raw                      # 原始资料（不可变）
-WIKI_URL=https://cc.higcp.com/wiki-v2
+WIKI_URL=$CC_PAGES_URL_PREFIX/wiki-v2   # 由环境变量配置
 ```
 
 ## 目录结构
@@ -164,7 +164,7 @@ query.py 是一个高性能搜索引擎，核心特性：
    ```bash
    bash ~/my-wiki-v2/scripts/build-and-sync.sh
    ```
-7. **回复用户**: 附上新页面 URL `https://cc.higcp.com/wiki-v2/sources/slug`
+7. **回复用户**: 附上新页面 URL `$WIKI_URL/sources/slug`
 
 **Slug 命名**: kebab-case + 日期后缀，如 `tpu-v7-specs-20260412`
 
@@ -238,7 +238,7 @@ bash ~/my-wiki-v2/scripts/build-and-sync.sh
 ```bash
 cd ~/my-wiki-v2
 npx quartz build
-gsutil -m rsync -r -d public/ gs://[REDACTED]-asia/cc-pages/wiki-v2/
+gsutil -m rsync -r -d public/ gs://$GCS_BUCKET/cc-pages/wiki-v2/
 ```
 
 **注意**: 构建前会自动删除 `~/package.json`（如果是空文件），避免干扰 Quartz。
