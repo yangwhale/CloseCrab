@@ -94,7 +94,7 @@ CloseCrab 把全球顶尖的 AI Agent CLI 工具包装成多平台聊天 Bot。�
 | **③ shared/*.md** | 团队基础设施文档，gcsfuse 挂载 `gs://[REDACTED]-asia/memory/shared/` | 多 bot 实时共享 |
 | **④ OpenClaw sqlite 向量索引** | 启动时扫描所有 `.md`，提供 `memory_search` MCP tool | OpenClaw runtime 加成（其他 worker 用 Read+Grep） |
 
-**自动写入**：agent 在对话中发现 user / feedback / project / reference 级别的信息时主动落盘——参考 Karpathy LLM Wiki 理念，**知识编译而非检索**。
+**自动写入**：agent 在对话中发现 user / feedback / project / reference 级别的信息时主动落盘——参考 [Karpathy LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 理念，**知识编译而非检索**。
 
 ---
 
