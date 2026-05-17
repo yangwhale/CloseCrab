@@ -1,15 +1,20 @@
 # CloseCrab 🦀
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![English](https://img.shields.io/badge/lang-English-blue)](#english-version)
+<p align="right">
+  <a href="README.md"><img src="https://img.shields.io/badge/lang-中文-DE2910?style=flat-square" alt="中文"/></a>
+  <a href="README.en.md"><img src="https://img.shields.io/badge/lang-English-1A73E8?style=flat-square" alt="English"/></a>
+  <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-5F6368?style=flat-square" alt="License"/></a>
+</p>
 
 <p align="center">
   <img src="crab-with-claude-code-inside.png" alt="CloseCrab — AI Agent Bot 框架" width="600"/>
 </p>
 
-> **把 Claude Code、OpenClaw、Kilo Code、Gemini CLI 变成 24/7 在线的聊天 Bot——跑在 Discord、飞书、Lark、钉钉上，支持共享记忆、bot 间协作、运行时热切换、浏览器语音通话。**
+> **把 Claude Code、OpenClaw、Kilo Code、Gemini CLI 变成 24/7 在线的聊天 Bot——跑在飞书、Discord、钉钉上，支持共享记忆、bot 间协作、运行时热切换、浏览器语音通话。**
 
 CloseCrab 把全球顶尖的 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实现 agent 能力——直接驱动 CLI 进程，所以**上游生态里的每一个 Skill、Plugin、MCP Server 都能即装即用，零适配成本**。
+
+> 🌍 **English readers**: see [README.en.md](README.en.md) for the full English documentation.
 
 ---
 
@@ -19,12 +24,12 @@ CloseCrab 把全球顶尖的 AI Agent CLI 工具包装成多平台聊天 Bot。�
 
 | 维度 | 能力 |
 |---|---|
+| 💬 **平台（3 个，飞书为主）** | 飞书 / Lark（一等公民）· Discord · 钉钉 |
 | 🔄 **Runtime（4 个，热切换）** | Claude Code · OpenClaw · Kilo Code · Gemini CLI——任意 bot 15 秒切换 |
-| 💬 **平台（3 个）** | Discord · 飞书 / Lark · 钉钉——同一 bot 任意平台 |
-| 🎙️ **语音 I/O** | 语音消息 STT + TTS 回传，飞书支持 `/voice` 唤起 LiveKit 浏览器通话 |
+| 🎙️ **语音 I/O** | 飞书语音消息 STT + TTS 回传 · `/voice` 唤起浏览器 LiveKit 通话 |
 | 🧠 **共享记忆** | MEMORY.md + 100+ topic 文件 + GCS 同步 + OpenClaw sqlite 向量索引 |
 | 🤝 **Bot 团队** | 多 bot 跨机器协作 · `#team-ops` 频道派活 · Firestore inbox 实时推送 |
-| 🔧 **33 个内置 Skill** | Wiki · Imagen/Veo/TTS 生成 · 飞书四件套 · Chrome 自动化 · skill-creator 自举 |
+| 🔧 **33 个内置 Skill** | Wiki · Imagen/Veo/TTS 生成 · 飞书四件套（邮件/文档/表格/多维表格）· Chrome 自动化 · skill-creator 自举 |
 | 📄 **CC Pages** | bot 生成 HTML 报告，一条命令发布到 GCS + 自定义域名 |
 | 🛠️ **跨 worker 通用脚本** | `cron-tool` 定时 · `subagent-parallel` 真并行 · `session-status` 自查 model/cost |
 | 🔌 **完整上游生态** | Claude Code skills · MCP servers · Gemini extensions · OpenClaw plugins |
@@ -49,8 +54,8 @@ CloseCrab 把全球顶尖的 AI Agent CLI 工具包装成多平台聊天 Bot。�
 | 层 | 路径 | 实现 |
 |---|---|---|
 | **入口** | `closecrab/main.py` | CLI 解析、配置加载、system prompt 构造、信号处理 |
-| **核心** | `closecrab/core/bot.py` | BotCore: 消息路由、per-user worker、Firestore 日志、急刹车 |
-| **Channels (3+1)** | `closecrab/channels/` | `discord.py` · `feishu.py` · `dingtalk.py` · `feishu_streaming_card.py` |
+| **核心** | `closecrab/core/bot.py` | BotCore：消息路由、per-user worker、Firestore 日志、急刹车 |
+| **Channels (3+1)** | `closecrab/channels/` | `feishu.py` · `feishu_streaming_card.py` · `discord.py` · `dingtalk.py` |
 | **Workers (4 active)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` |
 | **STT** | `closecrab/utils/stt.py` | Gemini → Chirp2 → Whisper fallback 链 |
 | **Inbox** | `closecrab/utils/firestore_inbox.py` | Bot 间实时消息（Firestore `on_snapshot`） |
@@ -102,7 +107,7 @@ CloseCrab 把全球顶尖的 AI Agent CLI 工具包装成多平台聊天 Bot。�
 
 多 bot 跨机器协作，分两层通道：
 
-- **协调通道**：Leader 在 `#team-ops` Discord/飞书频道用 `@mention` 派活，Teammate 完成后 `@Leader` 汇报
+- **协调通道**：Leader 在 `#team-ops` 飞书/Discord 频道用 `@mention` 派活，Teammate 完成后 `@Leader` 汇报
 - **异步通道**：`scripts/inbox-send.py` 写 Firestore `messages` 集合，对端 bot 通过 `on_snapshot` **实时推送**（不是轮询）
 
 <p align="center">
@@ -142,9 +147,9 @@ LiveKit 通话栈（`scripts/install-livekit.sh` 一键装）：
 
 | 分类 | Skills |
 |---|---|
+| **企业办公（飞书）** | `feishu-mail` · `feishu-doc` · `feishu-sheet` · `feishu-bitable`（多维表格） |
 | **知识管理** | `wiki`（180+ 页面 Quartz Wiki，9 个 MCP tools）· `code-wiki-recon`（陌生仓库架构速读）· `paper-explainer` · `fireworks-tech-graph` |
 | **多媒体生成** | `imagen-generator`（Imagen 4）· `veo-generator`（Veo 3.1）· `tts-generator`（Gemini TTS，15 voice + 情绪标签）· `frontend-slides`（HTML 幻灯片）· `math-video-tutor` |
-| **企业办公（飞书）** | `feishu-mail` · `feishu-doc` · `feishu-sheet` · `feishu-bitable`（多维表格） |
 | **浏览器 / 微信** | `[REDACTED]`（Chrome MCP 兜底）· `wechat-reader` |
 | **基础设施** | `tmux-installer` · `tmux-orchestrator` · `zsh-installer` · `lustre-mounter` · `[REDACTED]` · `bwrap-bypass`（绕过 Claude Code sandbox）· `vscode-reference` |
 | **AI 训练 / 推理** | `[REDACTED]` |
@@ -189,25 +194,15 @@ cp .env.example .env && vim .env
 # 3. 一键部署（交互式引导 API keys，会装 Claude Code + Gemini CLI + Skills + Python 依赖）
 ./deploy.sh
 
-# 4. 创建 bot
-python3 scripts/config-manage.py create mybot --channel discord --token "BOT_TOKEN"
+# 4. 创建 bot（默认 channel 推荐飞书）
+python3 scripts/config-manage.py create mybot --channel feishu \
+    --app-id "cli_xxxxxxx" --app-secret "xxxxxxxxxxxx"
 
 # 5. 启动（run.sh 是带自动重启的 wrapper）
 nohup ./run.sh mybot > /tmp/mybot.log 2>&1 &
 ```
 
 > **Pro tip**：已经装了 Claude Code？在这个目录跑 `claude`，然后说"按照 README 帮我部署成飞书 bot"——它会读这份文档帮你搞定全程。
-
-<details>
-<summary><b>各平台 Bot Token 获取方式</b></summary>
-
-**Discord**: [Developer Portal](https://discord.com/developers/applications) → New App → Bot → 复制 token → 开启 Message Content Intent → 邀请到 server
-
-**飞书**: [开放平台](https://open.feishu.cn/app) → 创建企业自建应用 → 复制 App ID + Secret → 事件订阅用长连接 → 添加 `im.message.receive_v1` → 发布
-
-**钉钉**: [开放平台](https://open-dev.dingtalk.com/) → 创建应用 → 复制 Client ID + Secret → 开启 Stream 模式 + 机器人权限
-
-</details>
 
 ### 增量装语音通话
 
@@ -225,12 +220,147 @@ python3 scripts/config-manage.py set-livekit <bot> --auto-detect \
 
 ---
 
+## 平台配置详解
+
+> 飞书是 CloseCrab 的 **一等公民**——下面的配置最完整。Discord 和钉钉是基础支持。
+
+### 飞书 / Lark（推荐）
+
+飞书是 CloseCrab 主力平台，配套 4 类事件订阅 + 4 类回调 + 完整命令体系。**只复制 App ID 和 Secret 是远远不够的**，需要额外配置以下内容：
+
+#### Step 1 — 创建应用 & 拿凭据
+
+1. 打开 [飞书开放平台](https://open.feishu.cn/app) → **创建企业自建应用**
+2. 在 **凭证与基础信息** 复制 `App ID`（形如 `cli_xxxxxxx`）和 `App Secret`
+3. Lark 海外版同样流程，在 [Lark Developer](https://open.larksuite.com/app) 操作
+
+#### Step 2 — 事件与回调（4 类必备订阅）
+
+进 **事件与回调 → 事件订阅**，订阅方式选 **长连接**（CloseCrab 不需要 webhook URL），添加以下 4 个事件：
+
+| 事件名 | API 标识 | 作用 |
+|---|---|---|
+| **消息接收** | `im.message.receive_v1` | 基础：用户发文字 / 语音 / 卡片消息给 bot |
+| **消息表情回应** | `im.message.reaction.created_v1` | **点赞功能**：用户给 bot 上一条消息加 emoji 当快捷指令 |
+| **卡片回调** | `card.action.trigger`（自动绑定，无需单独订阅）| 卡片按钮 / 下拉菜单点击事件 |
+| **机器人菜单** | `application.bot.menu_v6` | **斜杠命令的回调**：用户点击 bot 头像里的菜单项 |
+
+> ⚠️ **常被遗漏的两项**：`reaction.created_v1` 和 `bot.menu_v6` 默认不订阅，导致用户给 bot 加 👍 没反应、点 bot 菜单没反应。
+
+#### Step 3 — 权限管理
+
+进 **权限管理**，申请以下 scope：
+
+| 权限组 | 子权限 | 用途 |
+|---|---|---|
+| **`im:message`** | `im:message`（接收）· `im:message:send_as_bot`（发送）· `im:message.reaction:write`（加 emoji 反应）| 文字 + 语音 + 卡片 |
+| **`im:chat`** | `im:chat:readonly` | 区分单聊/群聊（reaction 处理用到） |
+| **`im:resource`** | `im:resource` | 下载语音 / 图片附件 |
+| **`contact:user.base:readonly`**（可选）| | 拿到用户名做日志展示 |
+
+#### Step 4 — 机器人菜单配置（对应斜杠命令）
+
+进 **机器人能力 → 自定义菜单**，添加以下 8 个菜单项，`event_key` 填命令名（带不带 `/` 都行，bot 会自动规范化）：
+
+| 显示名 | event_key | 作用 |
+|---|---|---|
+| 📊 状态 | `status` | 显示当前 worker / model / cost / token 用量卡片 |
+| 🔄 重启 | `restart` | 重启 bot 进程（用 run.sh 的 exit 42 触发） |
+| 🛑 停止 | `stop` | 中断当前 turn（同 "停" "取消" 等关键词） |
+| 🧹 结束 session | `end` | 清空当前 session 上下文 |
+| 📋 Session 列表 | `sessions` | 用卡片+下拉切换历史 session |
+| 📈 Context | `context` | 展示当前 context window 使用率 |
+| 📚 文档 | `docs` | 飞书内显示 CloseCrab 文档链接 |
+| 🎙️ Voice | `voice` | 唤起 LiveKit 浏览器通话（需先装 voice infra） |
+
+> 用户点菜单 → 飞书发 `application.bot.menu_v6` → bot 把 `event_key` 映射成 `/restart` 这样的命令执行。
+
+#### Step 5 — Reaction 快捷指令（点赞语义）
+
+用户给 bot 上一条消息加 emoji，会被合成为一段"用户表态"消息发给 LLM。**约束**：只对 **bot 自己发出的消息** 上的 reaction 响应（避免群里别人互相 reaction 触发 bot）。
+
+| Emoji | 飞书 type | 语义 |
+|---|---|---|
+| 👍 | `THUMBSUP` | 批准 / 满意 / 继续 |
+| 👌 | `OK` | 确认收到 |
+| ✅ | `AGREE` | 同意 |
+| ❌ | `X` | 否决 / 取消刚才的提议 |
+| 🙅 | `NO_GOOD` | 否决 / 不要这样做 |
+| ❓ | `QUESTION` | 希望进一步解释 |
+| 🤔 | `THINKING` | 希望深入分析 |
+
+其他 emoji 默认不映射，由 LLM 自行判断是否响应。
+
+#### Step 6 — 卡片按钮回调
+
+bot 发的交互卡片（如 `ExitPlanMode` 审批卡、`/sessions` 切换卡）的按钮 / 下拉菜单点击，通过 `card.action.trigger` 事件回传。卡片用 `_decode_feishu_card_action()` 校验：
+- 发起人必须是原 chat 的用户（防止群里别人点别人的卡片）
+- 卡片必须未过期（默认 1 小时）
+- 卡片必须在当前 session 上下文
+
+无需额外订阅，绑定卡片即生效。
+
+#### Step 7 — 发布
+
+创建版本 → 申请发布 → 管理员审批通过后，bot 才能在企业内使用。
+
+#### Step 8 — 把凭据填到 Firestore
+
+```bash
+python3 scripts/config-manage.py create mybot --channel feishu \
+    --app-id "cli_xxxxxxx" --app-secret "xxxxxxxxxxxxx"
+
+# 可选：单聊 + 群聊 + log_chat（专门转发日志的群）
+python3 scripts/config-manage.py set-feishu mybot \
+    --allowed-open-ids "ou_xxx,ou_yyy" \
+    --log-chat-id "oc_zzzz"
+```
+
+#### Step 9 — 选填：飞书企业邮件
+
+每个 bot 可独立配置 `@higcp.com` 风格的企业邮件，详见 [docs/full-reference.md#飞书企业邮箱](docs/full-reference.md#飞书企业邮箱)。
+
+---
+
+### Discord
+
+1. 打开 [Developer Portal](https://discord.com/developers/applications) → **New App** → 改名 → **Bot** 子页 → 复制 Token
+2. 开启 **Message Content Intent**（必须，否则收不到消息内容）
+3. **OAuth2 → URL Generator**：勾 `bot` + `applications.commands`，权限勾 `Send Messages` `Read Message History` `Connect`（语音）`Speak`（语音）
+4. 拿生成的邀请 URL 邀请到 server
+5. 配置到 Firestore：
+
+```bash
+python3 scripts/config-manage.py create mybot --channel discord --token "DISCORD_TOKEN"
+python3 scripts/config-manage.py set-discord mybot --allowed-user-ids "123,456"
+```
+
+Discord 自带 7 个 slash command（`/status` `/end` `/restart` `/stop` `/docs` `/context` `/sessions`），bot 启动时自动注册到 Server。
+
+---
+
+### 钉钉（基础支持）
+
+1. [钉钉开放平台](https://open-dev.dingtalk.com/) → **企业内部开发** → 创建应用
+2. 复制 `Client ID` + `Client Secret`
+3. 开启 **Stream 模式**（CloseCrab 长连接），勾 **企业内机器人** 权限
+4. 配到 Firestore：
+
+```bash
+python3 scripts/config-manage.py create mybot --channel dingtalk \
+    --client-id "dingxxxx" --client-secret "xxxxxxxxxxxx"
+```
+
+钉钉只支持文字消息，不支持语音 / 斜杠命令 / 卡片按钮回调。
+
+---
+
 ## 你需要准备什么
 
 | 必备 | 说明 |
 |---|---|
 | **GCP 项目** | Vertex AI（Claude / Gemini 模型）+ Firestore（配置 + inbox + logs） |
-| **聊天平台 Bot** | Discord / 飞书 / Lark / 钉钉任选 |
+| **聊天平台 Bot** | 飞书 / Discord / 钉钉任选（推荐飞书） |
 | **Linux 机器** | GCE VM、gLinux、WSL、Ubuntu/Debian 均可。Python 3.10+, Node.js 20+ |
 
 | 可选 | 用处 |
@@ -243,16 +373,17 @@ python3 scripts/config-manage.py set-livekit <bot> --auto-detect \
 
 ## 平台功能对比
 
-| 功能 | Discord | 飞书 / Lark | 钉钉 |
+| 功能 | 飞书 / Lark | Discord | 钉钉 |
 |---|---|---|---|
 | 文字消息 | ✅ | ✅ | ✅ |
-| 语音输入 STT | ✅ 语音频道 | ✅ 语音消息 | — |
+| 语音输入 STT | ✅ 语音消息 | ✅ 语音频道 | — |
 | 语音摘要 TTS | ✅ | ✅ | — |
-| 浏览器通话 | — | ✅ `/voice` (LiveKit) | — |
-| 进度反馈 | 编辑消息 + emoji | 动画螃蟹卡片 🦀 + streaming card | 文字更新 |
+| 浏览器通话 | ✅ `/voice` (LiveKit) | — | — |
+| 交互卡片 | ✅ animated card · streaming card · 卡片按钮回调 | edit + emoji | — |
+| 点赞 → 快捷指令 | ✅ 7 种 emoji 语义 | — | — |
+| Bot 菜单 / Slash 命令 | ✅ 8 个菜单项 | ✅ 7 个 slash command | — |
 | 消息引用 | ✅ | ✅ | — |
-| Slash 命令 | ✅ 7 个 | / 命令 | — |
-| 连接方式 | Gateway | WebSocket (lark_ws) | Stream |
+| 连接方式 | WebSocket (lark_ws 长连接) | Discord Gateway | Stream |
 
 ---
 
@@ -311,85 +442,3 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 ## License
 
 Copyright 2025-2026 Chris Yang (yangwhale). Apache License 2.0 — see [LICENSE](LICENSE).
-
----
-
-<a id="english-version"></a>
-
-## English Version
-
-> **Run Claude Code, OpenClaw, Kilo Code, and Gemini CLI as 24/7 chat bots on Discord, Feishu/Lark, and DingTalk — with shared memory, bot-to-bot collaboration, hot-swappable runtimes, and browser-based voice calling.**
-
-CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It doesn't re-implement agent capabilities — it directly drives the CLI processes, so **every upstream skill, plugin, and MCP server works out of the box, zero adaptation required**.
-
-### Capability Matrix
-
-**4 agent runtimes · 3 chat platforms · 33 built-in skills · 1 unified identity + memory.**
-
-| Dimension | Capability |
-|---|---|
-| 🔄 **Runtimes (4, hot-swap)** | Claude Code · OpenClaw · Kilo Code · Gemini CLI — switch any bot in 15 seconds |
-| 💬 **Platforms (3)** | Discord · Feishu/Lark · DingTalk — same bot, any platform |
-| 🎙️ **Voice I/O** | Voice messages STT + TTS reply; Feishu supports `/voice` for browser-based LiveKit calls |
-| 🧠 **Shared memory** | MEMORY.md + 100+ topic files + GCS sync + OpenClaw sqlite vector index |
-| 🤝 **Bot teams** | Cross-machine collaboration via `#team-ops` channel + real-time Firestore inbox |
-| 🔧 **33 built-in skills** | Wiki · Imagen/Veo/TTS generation · Feishu suite · Chrome automation · skill-creator self-hosting |
-| 📄 **CC Pages** | Bot-generated HTML reports, one-command publish to GCS + custom domain |
-| 🛠️ **Cross-worker utility scripts** | `cron-tool` reminders · `subagent-parallel` real parallelism · `session-status` self-check |
-| 🔌 **Full upstream ecosystem** | Claude Code skills · MCP servers · Gemini extensions · OpenClaw plugins |
-
-### The 4 Runtimes
-
-Each runtime is a different AI agent CLI. CloseCrab lets the same bot switch between them at runtime — **identity, memory, and team context are all preserved across switches**.
-
-| Runtime | Transport | Strength | Switch command |
-|---|---|---|---|
-| **Claude Code** | Unix socketpair · stream-JSON | Richest tools, native skills, parallel tool_use, plan mode | `set-worker-type bot claude` |
-| **OpenClaw** | ACP / JSON-RPC + external Gateway | Widest models, 1M-token capable, sqlite semantic memory, shared Gateway | `set-worker-type bot openclaw` |
-| **Kilo Code** | HTTP SSE | Fastest cold start (~3s), real streaming part.delta, Cloud-managed | `set-worker-type bot kilo` |
-| **Gemini CLI** | ACP / NDJSON | Google Search grounding, Workspace extensions, built-in web_fetch | `set-worker-type bot gemini` |
-
-What's auto-handled on switch: model namespace translation (`claude-opus-4-7` → `provider/model:openclaw`) · workspace file self-healing (GEMINI.md / AGENTS.md rewritten if missing) · memory index rebuild (OpenClaw sqlite scans on startup).
-
-### Quick Start
-
-```bash
-git clone https://github.com/yangwhale/CloseCrab.git && cd CloseCrab
-cp .env.example .env && vim .env
-./deploy.sh
-python3 scripts/config-manage.py create mybot --channel discord --token "TOKEN"
-nohup ./run.sh mybot > /tmp/mybot.log 2>&1 &
-```
-
-For voice calling infra: `./deploy.sh --voice --voice-frontend-domain ... --voice-signaling-domain ... --voice-email ...`
-
-### Platform Comparison
-
-| Feature | Discord | Feishu/Lark | DingTalk |
-|---|---|---|---|
-| Text messaging | ✅ | ✅ | ✅ |
-| Voice input (STT) | ✅ voice channel | ✅ voice message | — |
-| Voice summary (TTS) | ✅ | ✅ | — |
-| Browser call | — | ✅ `/voice` (LiveKit) | — |
-| Progress feedback | edit + emoji | animated crab card + streaming | text update |
-| Slash commands | ✅ 7 commands | / commands | — |
-
-### Emergency Stop
-
-Send any of these keywords on any platform to interrupt the current turn:
-
-`停` `stop` `取消` `算了` `打住` `急刹车` `停下` `别做了` `不要了`
-
-### Documentation
-
-| Doc | Content |
-|---|---|
-| [Full reference](docs/full-reference.md) | Detailed deployment, config, troubleshooting |
-| [OpenClaw deploy](docs/openclaw-deploy-quickstart.md) | Gateway + agent.json setup |
-| [Kilo worker design](docs/kilo-worker-design.md) | HTTP SSE, part.delta + emitted_len invariant |
-| [Voice deploy](docs/voice-deploy-quickstart.md) | LiveKit + Caddy + Gemini STT/TTS |
-| [Blog: Hybrid Agent Runtimes](https://blog.higcp.com/2026/05/17/hybrid-agent-runtimes/) | Design philosophy: how 4 CLIs absorb each other's capabilities |
-
-### License
-
-Copyright 2025-2026 Chris Yang (yangwhale). Apache License 2.0.
