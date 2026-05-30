@@ -29,6 +29,7 @@ fireworks-tech-graph
 frontend-slides
 gemini-cli
 [REDACTED]
+weather-forecast
 [REDACTED]
 imagen-generator
 [REDACTED]
