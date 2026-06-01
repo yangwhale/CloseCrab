@@ -36,3 +36,4 @@ imagen-generator
 page-style
 skill-creator
 vector
+[REDACTED]-sync
