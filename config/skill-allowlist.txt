@@ -37,3 +37,4 @@ page-style
 skill-creator
 vector
 [REDACTED]-sync
+live-canvas
