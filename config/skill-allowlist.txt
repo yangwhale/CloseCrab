@@ -38,3 +38,4 @@ skill-creator
 vector
 [REDACTED]-sync
 live-canvas
+cc-pages-backup
