@@ -29,12 +29,17 @@
 | `cc.playback.seek` | `{delta}` **比例** −1…1 | `{ok}` | ✅ |
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?}` | ✅ |
 
-⚠️ **这六个现在有两个消费者，不是一个**（2026-09-22 23:39 加的第二个）：
+⚠️ **这六个现在有三个消费者，不是一个**（2026-09-22 23:39 加第二个，2026-11-30 加第三个）：
 
 | 消费者 | 长什么样 | 谁触发 |
 |---|---|---|
 | `CCPlaybackBar` | app 里那条浮出来的控制栏 | 手指点 |
 | **`CCNowPlaying`** | **系统的锁屏卡片 / 控制中心 / 车机** | **捏 AirPods、按方向盘** |
+| **语音助手（传话员，jarvis 房间）** | `lk-gemini-agent` 的 `Relay` | **嘴上说「暂停」「后退」**（2026-11-30 加） |
+
+第三个消费者打的是 `pause` / `resume` / `replay` / `seek(±0.1)`，「停」「继续」这类
+歧义词先打 `progress` 看 `active` 再决定。RPC 打不通时它改发标准口令文字给 bot，
+由 `closecrab/core/playback_commands.py` 在进模型之前截住 —— 两条路效果一样。
 
 后者是 Chris 要的：「用 AirPods 耳机上面的那个按钮来控制开始和暂停」。
 它不是新接口，是**同一批 RPC 的第二个调用方** —— 所以改这六个方法的语义时，
