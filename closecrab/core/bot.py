@@ -954,7 +954,7 @@ class BotCore:
             async def _bg_cb(text, uk=user_key):
                 await self._deliver_bg_result(uk, text)
             worker.set_bg_result_callback(_bg_cb)
-        await worker.start()
+        worker = await self._start_worker(worker, user_key)
         self._workers[user_key] = worker
         self._save_active_sessions()
 
@@ -1119,7 +1119,7 @@ class BotCore:
                 async def _bg_cb(text, uk=user_key):
                     await self._deliver_bg_result(uk, text)
                 worker.set_bg_result_callback(_bg_cb)
-            await worker.start()
+            worker = await self._start_worker(worker, user_key)
             self._workers[user_key] = worker
             self._save_active_sessions()
             log.info(f"Worker created: type={self._worker_type}, "
@@ -1141,6 +1141,58 @@ class BotCore:
             log.info(f"Synced model to Firestore: {model}")
         except Exception as e:
             log.warning(f"Failed to sync model to Firestore: {e}")
+
+    def _create_dsh_worker(self, session_id: Optional[str], model: str) -> DSHWorker:
+        dsh_bin = os.environ.get("DSH_BIN") or shutil.which("dsh")
+        if not dsh_bin:
+            npm_global = Path.home() / ".npm-global" / "bin" / "dsh"
+            if npm_global.exists():
+                dsh_bin = str(npm_global)
+        # dsh reaches models through the LiteLLM gateway declared in the
+        # profile, so the Firestore model is a plain LiteLLM alias
+        # (claude-opus-5, gemini-3.7-flash) — not provider/model.
+        return DSHWorker(
+            dsh_bin=dsh_bin or "dsh",
+            profile=os.environ.get("DSH_PROFILE", "closecrab"),
+            dsh_home=os.environ.get(
+                "DSH_HOME", str(Path.home() / ".closecrab" / "dsh-home")),
+            work_dir=self._work_dir,
+            timeout=self._timeout,
+            system_prompt=self._system_prompt,
+            session_id=session_id,
+            model=model,
+            bot_name=self.bot_name,
+        )
+
+    async def _start_worker(self, worker: Worker, user_key: str) -> Worker:
+        """start() 一个刚建好的 worker；jetski 起不来时退回 dsh。
+
+        Jetski 只在内网 cloudtop 上有、启动时还会自更新，挂了 bot 就整个哑掉、
+        自己也没法修。所以 jetski 的 start 失败不往上抛，而是换一个 DSHWorker
+        顶上（模型取 JETSKI_FALLBACK_MODEL，默认 claude-opus-5 —— Firestore
+        里存的是 Jetski 的模型 id，dsh 不认）。返回实际在跑的那个 worker。
+        """
+        try:
+            await worker.start()
+            return worker
+        except Exception as e:
+            if not isinstance(worker, JetskiACPWorker):
+                raise
+            log.error(f"Jetski worker failed to start, falling back to dsh: {e}",
+                      exc_info=True)
+        try:
+            await worker.stop()
+        except Exception as e:
+            log.warning(f"Stopping failed Jetski worker: {e}")
+        fallback = self._create_dsh_worker(
+            self.session_mgr.get_active(user_key, worker_type="dsh"),
+            os.environ.get("JETSKI_FALLBACK_MODEL", "claude-opus-5"))
+        cb = getattr(worker, "_bg_result_callback", None)
+        if cb:
+            fallback.set_bg_result_callback(cb)
+        await fallback.start()
+        log.warning(f"Running on dsh fallback for {user_key}, session_id={fallback.session_id}")
+        return fallback
 
     def _create_worker(self, session_id: Optional[str] = None) -> Worker:
         """创建 Worker 实例（不启动），根据 worker_type 选择实现。"""
@@ -1181,26 +1233,7 @@ class BotCore:
                 state_dir=str(self._state_dir),
             )
         if self._worker_type == "dsh":
-            dsh_bin = os.environ.get("DSH_BIN") or shutil.which("dsh")
-            if not dsh_bin:
-                npm_global = Path.home() / ".npm-global" / "bin" / "dsh"
-                if npm_global.exists():
-                    dsh_bin = str(npm_global)
-            # dsh reaches models through the LiteLLM gateway declared in the
-            # profile, so the Firestore model is a plain LiteLLM alias
-            # (claude-opus-5, gemini-3.7-flash) — not provider/model.
-            return DSHWorker(
-                dsh_bin=dsh_bin or "dsh",
-                profile=os.environ.get("DSH_PROFILE", "closecrab"),
-                dsh_home=os.environ.get(
-                    "DSH_HOME", str(Path.home() / ".closecrab" / "dsh-home")),
-                work_dir=self._work_dir,
-                timeout=self._timeout,
-                system_prompt=self._system_prompt,
-                session_id=session_id,
-                model=self._backbone_model or "claude-opus-5",
-                bot_name=self.bot_name,
-            )
+            return self._create_dsh_worker(session_id, self._backbone_model or "claude-opus-5")
         if self._worker_type == "openclaw":
             oc_bin = shutil.which("openclaw")
             if not oc_bin:
