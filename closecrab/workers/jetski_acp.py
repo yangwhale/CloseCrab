@@ -44,6 +44,14 @@ log = logging.getLogger("closecrab.workers.jetski_acp")
 
 DEFAULT_JETSKI_BIN = "/google/bin/releases/jetski-devs/tools/cli"
 
+# Inserted into the accumulated reply text at every new tool call, so send()
+# can tell narration ("let me check the BUILD file") from the answer.
+_TOOL_MARK = "\x00jetski-tool\x00"
+# Text between tool calls shorter than this is treated as narration and dropped
+# from the final reply; anything longer is kept (a table written before a
+# housekeeping tool call is still the answer).
+_NARRATION_MAX = 200
+
 # Tools that legitimately keep a turn open for minutes (timers, fan-out).
 _LONG_RUNNING_TOOLS = {"schedule", "invoke_subagent", "manage_subagents", "swarm",
                        "run_workflow", "manage_task"}
@@ -266,15 +274,31 @@ class JetskiACPWorker(GeminiACPWorker):
 
     async def _handle_notification(self, msg, accumulated_text, **kw):
         upd = (msg.get("params") or {}).get("update") or {}
+        if upd.get("sessionUpdate") == "tool_call":
+            accumulated_text.append(_TOOL_MARK)
         if upd.get("sessionUpdate") in ("tool_call", "tool_call_update") \
                 and upd.get("name") in _LONG_RUNNING_TOOLS:
             await super()._handle_notification(msg, accumulated_text, **kw)
             return upd.get("status") in ("in_progress", "pending", "running")
         return await super()._handle_notification(msg, accumulated_text, **kw)
 
+    @staticmethod
+    def _drop_narration(reply: str) -> str:
+        """Jetski 边干边说（「先看下 BUILD」「还在跑，等它完成」），ACP 把这些和
+        答案混在同一条文本流里。只保留最后一段，以及中间够长、像正文的段落。"""
+        if _TOOL_MARK not in reply:
+            return reply
+        segs = [x.strip() for x in reply.split(_TOOL_MARK)]
+        last = segs.pop()
+        keep = [x for x in segs if len(x) >= _NARRATION_MAX]
+        return "\n\n".join(keep + [last]).strip()
+
     async def send(self, text: str, *args, **kwargs) -> str:
-        reply = await self._send_inner(text, *args, **kwargs)
-        if reply == "(Gemini 处理完成但未生成文字回复)":
+        raw = await self._send_inner(text, *args, **kwargs)
+        if not raw:
+            return raw          # interrupted: keep the empty reply the core expects
+        reply = self._drop_narration(raw)
+        if not reply or reply == "(Gemini 处理完成但未生成文字回复)":
             return "（Jetski 已执行完毕，没有文字回复）"
         return reply.replace("Gemini ACP process crashed", "Jetski ACP process crashed")
 

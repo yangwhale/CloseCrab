@@ -525,6 +525,10 @@ def build_system_prompt(
             "`grep pat`，开始读 stdin。所以：grep / cat / python3 - 之类必须显式给文件或 heredoc；"
             "拿不准时在命令末尾加 `< /dev/null`。"
         )
+        # 公司内部系统的 CLI 速查放在本机文件里，不进公开仓库。
+        _jetski_extra = Path.home() / ".closecrab" / "jetski-prompt.md"
+        if _jetski_extra.exists():
+            prompt += "\n\n" + _jetski_extra.read_text(encoding="utf-8").strip()
 
     # 通用 worker 准则（工具批处理 / Memory 纪律 / todo / 错误重试等 8 条）
     # 及通用脚本文档（subagent-parallel / cron-tool / session-status / imagen / tts）。
