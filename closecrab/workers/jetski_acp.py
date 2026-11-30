@@ -211,12 +211,19 @@ class JetskiACPWorker(GeminiACPWorker):
         else:
             log.warning(f"Jetski session/set_model {want} failed: {resp}")
 
-    async def switch_model(self, model: str) -> bool:
+    async def set_model_live(self, model: str):
+        if self._available_models and model not in self._available_models:
+            raise ValueError(f"Jetski 没有这个模型。可选: {', '.join(self._available_models)}")
         self._model = model
-        if not self._acp_session_id:
-            return True
-        await self._apply_model()
-        return self._current_model == model
+        if self._acp_session_id and not self.is_busy:
+            async with self._lock:
+                await self._apply_model()
+
+    async def send(self, text: str, *args, **kwargs) -> str:
+        if self._acp_session_id and self._model != self._current_model and not self.is_busy:
+            async with self._lock:
+                await self._apply_model()
+        return await super().send(text, *args, **kwargs)
 
     # ── usage accounting ─────────────────────────────────────────
 
