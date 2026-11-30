@@ -33,6 +33,7 @@ import asyncio
 import logging
 import os
 import shutil
+import signal
 import tempfile
 import time
 from pathlib import Path
@@ -51,6 +52,15 @@ _TOOL_MARK = "\x00jetski-tool\x00"
 # from the final reply; anything longer is kept (a table written before a
 # housekeeping tool call is still the answer).
 _NARRATION_MAX = 200
+
+# Jetski runs shell commands on a pty nobody types into. A command that ends up
+# reading stdin (`grep pat $(ls nomatch*)` → bare `grep pat`) blocks forever and
+# takes the whole turn with it. Kill anything under the CLI that sits in
+# read(0) on a pty for this long.
+_STDIN_GRACE = float(os.environ.get("JETSKI_STDIN_GRACE", "20"))
+# A single shell command older than this is killed (process tree), which hands
+# the model an error it can recover from instead of a turn that never ends.
+_CMD_TIMEOUT = float(os.environ.get("JETSKI_CMD_TIMEOUT", "300"))
 
 # Tools that legitimately keep a turn open for minutes (timers, fan-out).
 _LONG_RUNNING_TOOLS = {"schedule", "invoke_subagent", "manage_subagents", "swarm",
@@ -87,6 +97,10 @@ class JetskiACPWorker(GeminiACPWorker):
         self._current_model: str = ""
         self._ctx_used = 0
         self._ctx_size = 1_048_576
+        self._stdin_seen: dict[int, float] = {}               # pid -> first seen in read(0)
+        self._killed: set[int] = set()
+        self._prompt_done = True
+        self._watch_notes: list[str] = []
 
     # ── spawn / session ──────────────────────────────────────────
 
@@ -237,14 +251,150 @@ class JetskiACPWorker(GeminiACPWorker):
         if self._acp_session_id and self._model != self._current_model and not self.is_busy:
             async with self._lock:
                 await self._apply_model()
-        return await super().send(text, *args, **kwargs)
+        self._stdin_seen.clear()
+        self._watch_notes = []
+        self._prompt_done = False
+        reply = await super().send(text, *args, **kwargs)
+        if not self._prompt_done and not self._interrupted and self._acp_session_id:
+            # GeminiACPWorker gave up at its deadline but Jetski is still working
+            # on the turn; left alone it would collide with the next prompt.
+            log.warning(f"Jetski turn exceeded {self._timeout}s, cancelling")
+            await self._cancel_and_drain()
+            self._watch_notes.append(f"这一轮超过 {self._timeout} 秒没做完，已中断")
+        return reply
+
+    async def _cancel_and_drain(self):
+        try:
+            await self._send_json({"jsonrpc": "2.0", "method": "session/cancel",
+                                   "params": {"sessionId": self._acp_session_id}})
+        except Exception as e:
+            log.warning(f"Jetski cancel failed: {e}")
+            return
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            msg = await GeminiACPWorker._read_line(self, timeout=2)
+            if msg is None:
+                if self._proc and self._proc.returncode is not None:
+                    return
+                continue
+            if "id" in msg and ("result" in msg or "error" in msg):
+                return
+
+    # ── command watchdog ─────────────────────────────────────────
+
+    def _descendants(self) -> list[int]:
+        if not self._proc or self._proc.returncode is not None:
+            return []
+        children: dict[int, list[int]] = {}
+        for e in os.listdir("/proc"):
+            if not e.isdigit():
+                continue
+            try:
+                with open(f"/proc/{e}/stat") as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            children.setdefault(ppid, []).append(int(e))
+        out, todo = [], [self._proc.pid]
+        while todo:
+            for c in children.get(todo.pop(), []):
+                out.append(c)
+                todo.append(c)
+        return out
+
+    @staticmethod
+    def _proc_age(pid: int) -> float:
+        with open(f"/proc/{pid}/stat") as f:
+            start_ticks = int(f.read().rsplit(")", 1)[1].split()[19])
+        with open("/proc/uptime") as f:
+            uptime = float(f.read().split()[0])
+        return uptime - start_ticks / os.sysconf("SC_CLK_TCK")
+
+    @staticmethod
+    def _cmdline(pid: int) -> str:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return f.read().replace(b"\0", b" ").decode(errors="replace").strip()[:160]
+        except OSError:
+            return "?"
+
+    def _kill(self, pid: int, why: str):
+        sig = signal.SIGKILL if pid in self._killed else signal.SIGTERM
+        cmd = self._cmdline(pid)
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        if pid not in self._killed:
+            log.warning(f"Jetski watchdog killed pid={pid} ({why}): {cmd}")
+            self._watch_notes.append(f"{why}，已强制结束：`{cmd[:80]}`")
+        self._killed.add(pid)
+
+    def _watchdog(self):
+        # Run for the whole turn, not just while a tool call is open: Jetski
+        # turns any command running past ~10 s into a background task, closes
+        # the tool call, and has the model wait on the task instead.
+        if self._prompt_done:
+            return
+        now = time.monotonic()
+        pids = self._descendants()
+        alive = set(pids)
+        self._stdin_seen = {p: t for p, t in self._stdin_seen.items() if p in alive}
+        for pid in pids:
+            try:
+                with open(f"/proc/{pid}/syscall") as f:
+                    sc = f.read().split()
+                stdin = os.readlink(f"/proc/{pid}/fd/0")
+            except OSError:
+                continue
+            # "0 0x0 ..." = blocked in read(fd 0)
+            if sc[:2] == ["0", "0x0"] and stdin.startswith("/dev/pts/"):
+                first = self._stdin_seen.setdefault(pid, now)
+                if now - first >= _STDIN_GRACE:
+                    self._kill(pid, "命令在等终端输入")
+        for pid in pids:
+            try:
+                comm = open(f"/proc/{pid}/comm").read().strip()
+                # Commands run in a shell right under the CLI. Its other children
+                # (envelope, MCP servers via `npm exec`) live for the whole
+                # session and must never be touched.
+                if comm not in ("bash", "sh") or self._proc_age(pid) < _CMD_TIMEOUT:
+                    continue
+                with open(f"/proc/{pid}/stat") as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            if ppid == self._proc.pid:          # one shell per command, right under the CLI
+                for sub in [pid] + [d for d in pids if self._is_under(d, pid)]:
+                    self._kill(sub, f"命令运行超过 {int(_CMD_TIMEOUT)} 秒")
+
+    @staticmethod
+    def _is_under(pid: int, root: int) -> bool:
+        cur = pid
+        for _ in range(64):
+            try:
+                with open(f"/proc/{cur}/stat") as f:
+                    cur = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                return False
+            if cur == root:
+                return True
+            if cur <= 1:
+                return False
+        return False
 
     # ── usage accounting ─────────────────────────────────────────
 
     async def _read_line(self, timeout: float = 30):
-        msg = await super()._read_line(timeout=timeout)
+        msg = await super()._read_line(timeout=timeout if self._prompt_done else min(timeout, 10))
+        try:
+            self._watchdog()
+        except Exception as e:  # noqa: BLE001 - a watchdog bug must not break the turn
+            log.warning(f"Jetski watchdog error: {e}")
         if not msg:
             return msg
+        if "id" in msg and ("result" in msg or "error" in msg) and msg.get("id") == self._req_id:
+            self._prompt_done = True
         if msg.get("method") == "session/update":
             upd = (msg.get("params") or {}).get("update") or {}
             if upd.get("sessionUpdate") == "usage_update":
@@ -295,12 +445,15 @@ class JetskiACPWorker(GeminiACPWorker):
 
     async def send(self, text: str, *args, **kwargs) -> str:
         raw = await self._send_inner(text, *args, **kwargs)
+        notes = "\n".join(f"- {n}" for n in self._watch_notes)
         if not raw:
-            return raw          # interrupted: keep the empty reply the core expects
+            # interrupted: keep the empty reply the core expects, unless we did it
+            return f"（Jetski 兜底）\n{notes}" if notes else raw
         reply = self._drop_narration(raw)
         if not reply or reply == "(Gemini 处理完成但未生成文字回复)":
-            return "（Jetski 已执行完毕，没有文字回复）"
-        return reply.replace("Gemini ACP process crashed", "Jetski ACP process crashed")
+            reply = "（Jetski 已执行完毕，没有文字回复）"
+        reply = reply.replace("Gemini ACP process crashed", "Jetski ACP process crashed")
+        return f"{reply}\n\n（Jetski 兜底）\n{notes}" if notes else reply
 
     def _check_compaction_needed(self) -> None:
         # Jetski compacts server-side (/compact); don't run the Gemini summary dance.
