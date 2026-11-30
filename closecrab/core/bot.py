@@ -162,6 +162,18 @@ class BotCore:
         on_progress = msg.metadata.get("on_progress")
         on_tui_step = msg.metadata.get("on_tui_step")
 
+        # 播放控制口令（暂停/继续/重播/前进/后退）直通播放器，不进模型。
+        # 必须在拿 per-user lock **之前**：bot 干长活时 lock 被占着，口令要立刻生效。
+        # web 是对外 channel（没有语音），bot 间派活（team）也不是人在发口令，都不拦。
+        # 回执是 ControlReply，channel 见到它只发文字、不进 TTS，见 playback_commands。
+        if msg.channel_type != "web" and not msg.metadata.get("is_team_task"):
+            from closecrab.core.playback_commands import try_handle as _try_playback_cmd
+            _pb_reply = _try_playback_cmd(msg.content)
+            if _pb_reply is not None:
+                log.info("[handle_message] 播放口令直通: %s (%.0fms)",
+                         _pb_reply.action, (_t.monotonic() - _hm_t0) * 1000)
+                return _pb_reply
+
         log.info("[handle_message] 等 lock: user=%s channel=%s", user_key[:12], msg.channel_type)
         lock = await self._acquire_user_task_lock(user_key)
         log.info("[handle_message] lock 拿到: %.0fms", (_t.monotonic() - _hm_t0) * 1000)
