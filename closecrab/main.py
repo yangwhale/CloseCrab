@@ -471,7 +471,7 @@ def build_system_prompt(
     #   - Kilo 自己 anthropic.txt 已 cover "responses short/concise" 等基础原则
     #   - Kilo/OpenClaw 通常不配 Chrome MCP, 配的 MCP 通过自己配置文件加载
     #   - dsh 同理: MCP 在 profile 的 cordis.patch.yml 里声明, 不经 prompt
-    if worker_type in ("gemini", "kilo", "openclaw", "dsh"):
+    if worker_type in ("gemini", "kilo", "openclaw", "dsh", "jetski"):
         _prompts_dir = Path(__file__).parent / "prompts"
         try:
             _common = (_prompts_dir / "common-worker-guide.md").read_text(encoding="utf-8")
@@ -505,7 +505,7 @@ def build_system_prompt(
 
     # 非 Claude worker 的语言指令
     # Claude Code CLI 自带 "Always respond in 中文"，但其他 worker 需要显式注入
-    if worker_type in ("gemini", "kilo", "openclaw", "dsh"):
+    if worker_type in ("gemini", "kilo", "openclaw", "dsh", "jetski"):
         prompt += (
             "\n\n## 语言\n"
             "始终使用中文回答。所有解释、分析、总结都用中文。"
@@ -641,7 +641,7 @@ def main():
     # and renders it as a budgeted <system-reminder>. DSHWorker publishes the
     # index there on every start, so injecting it again would put the same 20K
     # in front of the model twice.
-    if worker_type in ("gemini", "openclaw"):
+    if worker_type in ("gemini", "openclaw", "jetski"):
         project_name = os.path.expanduser("~").replace("/", "-")
         memory_dir = Path.home() / ".claude" / "projects" / project_name / "memory"
         memory_index = memory_dir / "MEMORY.md"
