@@ -37,6 +37,7 @@ from discord.ext import commands
 from .base import Channel
 from ..utils.model_display import shorten_model_name
 from ..core.types import UnifiedMessage
+from ..core.playback_commands import is_control_reply
 from ..utils.stt import STTEngine
 
 if TYPE_CHECKING:
@@ -1180,7 +1181,11 @@ class DiscordChannel(Channel):
                 except Exception:
                     pass
 
-            if result:
+            if is_control_reply(result):
+                # 播放口令（暂停/后退…）的回执：只发文字，不走 voice-file / voice-summary ——
+                # 新合成的语音会把刚暂停的播放顶掉。
+                await reply_fn(str(result))
+            elif result:
                 # 提取语音文件/语音总结标签
                 result, voice_file = self._extract_voice_file(result)
                 result, voice_text = self._extract_voice_summary(result)
