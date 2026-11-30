@@ -519,6 +519,11 @@ def build_system_prompt(
             "\n\n## 定时任务\n"
             "**禁止使用 `schedule` 工具。** 它会让这一轮一直挂到触发时刻，期间你对任何消息都无法回应。"
             "需要定时提醒或周期任务时，用 `cron-tool.py add` 交给统一 timeline，然后立刻结束这一轮。"
+            "\n\n## 命令不能读 stdin\n"
+            "Jetski 给 shell 命令接的是一个终端，没有人会往里输入。任何读 stdin 的命令都会永远挂住，"
+            "整轮回复跟着卡死。典型坑：`grep pat $(ls ... 2>/dev/null)` 在通配没匹配到文件时退化成 "
+            "`grep pat`，开始读 stdin。所以：grep / cat / python3 - 之类必须显式给文件或 heredoc；"
+            "拿不准时在命令末尾加 `< /dev/null`。"
         )
 
     # 通用 worker 准则（工具批处理 / Memory 纪律 / todo / 错误重试等 8 条）
