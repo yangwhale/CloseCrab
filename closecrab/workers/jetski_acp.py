@@ -44,6 +44,10 @@ log = logging.getLogger("closecrab.workers.jetski_acp")
 
 DEFAULT_JETSKI_BIN = "/google/bin/releases/jetski-devs/tools/cli"
 
+# Tools that legitimately keep a turn open for minutes (timers, fan-out).
+_LONG_RUNNING_TOOLS = {"schedule", "invoke_subagent", "manage_subagents", "swarm",
+                       "run_workflow", "manage_task"}
+
 
 class JetskiACPWorker(GeminiACPWorker):
 
@@ -87,7 +91,9 @@ class JetskiACPWorker(GeminiACPWorker):
         pass
 
     def _load_mcp_servers(self) -> list:
-        return []
+        # Jetski's own mcp_config.json is usually empty on bot hosts; hand it
+        # the stdio MCPs the Gemini workers already use (jina, wiki, ...).
+        return super()._load_mcp_servers()
 
     async def _ensure_process(self, _retry: bool = False):
         if self._proc and self._proc.returncode is None:
@@ -159,7 +165,7 @@ class JetskiACPWorker(GeminiACPWorker):
     async def _try_load_session(self, target_id: str, mcp_servers: list) -> bool:
         resp = await self._rpc("session/load", {
             "cwd": self._gemini_cwd,
-            "mcpServers": [],
+            "mcpServers": self._load_mcp_servers(),
             "sessionId": target_id,
             **self._session_meta(),
         }, timeout=90)
@@ -180,7 +186,7 @@ class JetskiACPWorker(GeminiACPWorker):
             return False
         resp = await self._rpc("session/new", {
             "cwd": self._gemini_cwd,
-            "mcpServers": [],
+            "mcpServers": self._load_mcp_servers(),
             **self._session_meta(),
         }, timeout=90)
         if not resp or "error" in resp:
@@ -219,7 +225,7 @@ class JetskiACPWorker(GeminiACPWorker):
             async with self._lock:
                 await self._apply_model()
 
-    async def send(self, text: str, *args, **kwargs) -> str:
+    async def _send_inner(self, text: str, *args, **kwargs) -> str:
         if self._acp_session_id and self._model != self._current_model and not self.is_busy:
             async with self._lock:
                 await self._apply_model()
@@ -257,6 +263,20 @@ class JetskiACPWorker(GeminiACPWorker):
         u["compaction_count"] = 0
         u["compaction_pending"] = False
         return u
+
+    async def _handle_notification(self, msg, accumulated_text, **kw):
+        upd = (msg.get("params") or {}).get("update") or {}
+        if upd.get("sessionUpdate") in ("tool_call", "tool_call_update") \
+                and upd.get("name") in _LONG_RUNNING_TOOLS:
+            await super()._handle_notification(msg, accumulated_text, **kw)
+            return upd.get("status") in ("in_progress", "pending", "running")
+        return await super()._handle_notification(msg, accumulated_text, **kw)
+
+    async def send(self, text: str, *args, **kwargs) -> str:
+        reply = await self._send_inner(text, *args, **kwargs)
+        if reply == "(Gemini 处理完成但未生成文字回复)":
+            return "（Jetski 已执行完毕，没有文字回复）"
+        return reply.replace("Gemini ACP process crashed", "Jetski ACP process crashed")
 
     def _check_compaction_needed(self) -> None:
         # Jetski compacts server-side (/compact); don't run the Gemini summary dance.
