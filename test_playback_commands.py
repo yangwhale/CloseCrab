@@ -80,7 +80,7 @@ def test_normalize_strips_prefix_punct_space():
 
 def test_all_synonyms_match():
     table = {
-        "pause": ["暂停播放", "暂停", "停一下", "先停一下", "停", "别念了", "pause"],
+        "pause": ["暂停播放", "暂停", "停一下", "先停一下", "别播了", "别念了", "pause"],
         "resume": ["开始播放", "继续播放", "继续", "重新开始", "接着放", "接着念", "resume", "play"],
         "replay": ["重新播放", "重播", "从头播", "从头念", "再放一遍", "replay"],
         "forward": ["前进", "快进", "向前", "往前", "向前10秒", "快进一点", "forward"],
@@ -95,8 +95,23 @@ def test_all_synonyms_match():
 def test_whole_sentence_only():
     for s in ["暂停一下讲讲这个", "能不能暂停", "快进到下一节", "继续讲上一个问题",
               "后退一步想想", "为什么要暂停播放", "停止", "replay the last part",
-              "停什么停", ""]:
+              "停什么停", "", "停", "停停", "stop"]:
         assert match(s) is None, s
+
+
+def test_trailing_particles_stripped():
+    assert normalize("别播了呀") == "别播了"
+    assert normalize("停一下呀！") == "停一下"
+    assert normalize("暂停吧～") == "暂停"
+    assert normalize("快进啊啊") == "快进"
+    assert normalize("后退哈") == "后退"
+    assert normalize("继续啦") == "继续"
+    assert normalize("暂停嘛") == "暂停"
+    # 「了」是词的一部分，不去
+    assert normalize("别播了") == "别播了" and normalize("别念了") == "别念了"
+    for s in ("别播了呀", "停一下呀", "先停一下吧", "别念了啊"):
+        assert match(s)[0] == "pause", s
+    assert match("别播") is None
 
 
 # ── try_handle：动作与回执 ─────────────────────────────────────────────
@@ -135,22 +150,37 @@ def test_player_never_started_is_idle_and_not_instantiated():
     r = try_handle("后退")
     assert not r.ok and str(r) == "现在没有在播"
     assert fake.calls == []                  # 没起过的播放器一个方法都不碰
-    assert try_handle("停") is None
+    assert try_handle("继续") is None
 
 
-def test_stop_word_passes_through_when_idle():
+def test_ting_is_never_a_playback_command():
+    """「停」整句一律是急停任务（stop_commands），播放器在播也不当暂停。"""
+    for state in ("playing", "paused", "idle"):
+        fake = _with(FakePlayback(state))
+        assert try_handle("停") is None, state
+        assert try_handle(VOICE_PREFIX + "停停") is None, state
+        assert fake.calls == [], state
+
+
+def test_resume_passes_through_when_idle():
     for state in ("idle", "done"):
         _with(FakePlayback(state, fid="" if state == "idle" else "abc123"))
-        assert try_handle("停") is None, state
-        assert try_handle(VOICE_PREFIX + "先停一下") is None, state
         assert try_handle("继续") is None, state
 
 
-def test_stop_word_intercepted_when_playing_or_paused():
+def test_pause_words_unconditional():
+    """「先停一下」「停一下」「别播了」不看播放器状态：空闲时也拦，如实说没在播。"""
+    for w in ("先停一下", "停一下", "别播了呀"):
+        _with(FakePlayback("done"))
+        r = try_handle(VOICE_PREFIX + w)
+        assert is_control_reply(r) and r.action == "pause" and str(r) == "现在没有在播", w
+
+
+def test_pause_and_resume_when_playing_or_paused():
     fake = _with(FakePlayback("playing"))
-    r = try_handle(VOICE_PREFIX + "停")
+    r = try_handle(VOICE_PREFIX + "先停一下")
     assert r.ok and r.action == "pause" and fake.state == "paused"
-    r = try_handle("先停一下")              # 已经暂停：仍然拦下，告诉他已经停着
+    r = try_handle("停一下")                # 已经暂停：仍然拦下，告诉他已经停着
     assert is_control_reply(r) and not r.ok and str(r) == "⏸ 已经是暂停状态"
     r = try_handle("继续")
     assert r.ok and fake.state == "playing"
@@ -186,7 +216,7 @@ def test_real_playback_not_instantiated_by_lookup():
     try:
         pc._playback = lambda: playback
         if playback._player is None:
-            assert try_handle("停") is None
+            assert try_handle("继续") is None
             assert playback._player is None   # 查个状态不能把播放线程起起来
     finally:
         pc._playback = saved
@@ -233,15 +263,15 @@ def test_botcore_normal_message_goes_to_lock():
             raise AssertionError(f"{text!r} 应该走到 lock")
 
 
-def test_botcore_stop_when_idle_goes_to_lock():
+def test_botcore_resume_when_idle_goes_to_lock():
     _with(FakePlayback("idle", fid=""))
     core = _bare_core()
     try:
-        asyncio.run(core.handle_message(_msg("停")))
+        asyncio.run(core.handle_message(_msg("继续")))
     except AssertionError as e:
         assert "lock" in str(e)
     else:
-        raise AssertionError("空闲时「停」应该交给模型")
+        raise AssertionError("空闲时「继续」应该交给模型")
 
 
 def test_botcore_skips_web_and_team():

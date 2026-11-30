@@ -90,7 +90,7 @@ log = logging.getLogger("closecrab.channels.feishu")
 FEISHU_STYLE_SKILL = Path.home() / ".claude/skills/feishu-style/SKILL.md"
 
 # 急刹车关键词 (复用 Discord 的)
-_STOP_KEYWORDS = {"停", "停止", "stop", "取消", "算了", "打住", "急刹车", "停下", "别做了", "不要了"}
+_STOP_KEYWORDS = {"停", "停停", "停停停", "停止", "停止执行", "停止任务", "stop", "取消", "算了", "打住", "急刹车", "停下", "别做了", "不要了"}
 
 # 文本指令
 _TEXT_COMMANDS = {"/status", "/end", "/restart", "/stop", "/docs", "/context", "/sessions", "/voice", "/cmp", "/low", "/medium", "/high", "/xhigh", "/model", "/think", "/mode", "/mcp", "/discordon", "/discordoff", "/zelloon", "/zellooff", "/hlson", "/hlsoff", "/lkon", "/lkoff"}
@@ -2551,6 +2551,15 @@ class FeishuChannel(Channel):
 
         # Fallback: 无 phase -> 老行为, 单条消息当独立任务
         chat_id = next(reversed(self._user_chats.values()), "")
+
+        # 语音助手转来的急停口令（「停止」等整句）：跟用户直接打字急停一样，
+        # 抢在 _execute_task（进度卡片 + per-user lock）之前处理。只认本 bot 的
+        # `<bot>-voice`，别的 bot 发「停止」不触发。真人走下面的聊天路径，那里
+        # 本来就有急停检查。见 closecrab/core/stop_commands.py。
+        if from_bot.lower().endswith(_VOICE_SENDER_SUFFIX):
+            if await self._try_inbox_stop(from_bot, instruction, record_id, chat_id):
+                return
+
         if not chat_id:
             log.warning(f"No user chat for inbox task, skipping")
             if self._inbox:
@@ -2610,6 +2619,45 @@ class FeishuChannel(Channel):
             inbox_from=from_bot,
             inbox_record_id=record_id,
         )
+
+    async def _try_inbox_stop(
+        self, from_bot: str, instruction: str, record_id: str, chat_id: str,
+    ) -> bool:
+        """inbox 急停：命中就 cancel pending input + interrupt_worker + 回一行文字。
+
+        返回 True ＝ 已作为急停处理完（调用方直接 return）。回执只发文字，
+        不进 TTS —— 新合成的语音会跟刚被打断的播放抢喇叭。
+        """
+        from ..core import stop_commands
+        user_key = next(reversed(self._user_chats), "") if self._user_chats else ""
+
+        def _cancel_pending():
+            pending = self._pending_input.get(user_key)
+            if pending and not pending.done():
+                pending.cancel()
+
+        reply = await stop_commands.try_handle(
+            self._core, user_key, instruction,
+            from_bot=from_bot, bot_name=self._bot_name,
+            cancel_pending=_cancel_pending,
+        )
+        if reply is None:
+            return False
+        loop = asyncio.get_running_loop()
+        if self._inbox:
+            try:
+                await loop.run_in_executor(
+                    None, self._inbox.mark_done, record_id, f"stop: {reply}",
+                )
+            except Exception as e:
+                log.warning(f"inbox stop mark_done failed: {e}")
+        if chat_id:
+            try:
+                # 原话留档 + 回执，跟语音转交的其它消息一个样子。
+                await self._async_send_text(chat_id, f"🎙️ {instruction}\n{reply}")
+            except Exception as e:
+                log.warning(f"inbox stop reply failed: {e}")
+        return True
 
     # ===================================================================
     # 多阶段任务协议 V1 — 3 个 phase handler + helpers

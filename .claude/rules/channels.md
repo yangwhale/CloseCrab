@@ -42,6 +42,13 @@ globs: closecrab/channels/*.py
 UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=callback, metadata={})
 ```
 
+## 急停（打字 vs inbox）
+- 打字急停：各 channel 的 `_STOP_KEYWORDS` + `_extract_stop_and_rest()`，三份要一样（`test_stop_commands.py` 会查）。
+  「停一下」「先停一下」**不进**急停表 —— 那是暂停播放（`core/playback_commands.py`）。
+- inbox 急停：语音助手（sender `<bot>-voice`）经 inbox 发来的整句急停词，在 inbox 入口、
+  派任务之前调 `core/stop_commands.try_handle()`（feishu `_try_inbox_stop`、discord `_on_inbox_message`）。
+  **只认本 bot 的 `-voice` 和真人**，别的 bot 发「停止」不触发。词表跟 `~/lk-gemini-agent/agent.py` 对拍。
+
 ## 语音消息
 语音在 Channel 层完成 STT 转换（调用 `closecrab/utils/stt.py` 的 `STTEngine`），转成文字后再构造 `UnifiedMessage`。BotCore 不处理音频。
 
