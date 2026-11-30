@@ -512,6 +512,15 @@ def build_system_prompt(
             "技术术语和代码标识符保持英文原文。"
         )
 
+    # Jetski 的 schedule 工具会把这一轮挂到触发时刻才结束，期间 per-user lock
+    # 一直被占着，bot 对谁都不应答。定时一律走 timeline（cron-tool）。
+    if worker_type == "jetski":
+        prompt += (
+            "\n\n## 定时任务\n"
+            "**禁止使用 `schedule` 工具。** 它会让这一轮一直挂到触发时刻，期间你对任何消息都无法回应。"
+            "需要定时提醒或周期任务时，用 `cron-tool.py add` 交给统一 timeline，然后立刻结束这一轮。"
+        )
+
     # 通用 worker 准则（工具批处理 / Memory 纪律 / todo / 错误重试等 8 条）
     # 及通用脚本文档（subagent-parallel / cron-tool / session-status / imagen / tts）。
     # 所有 worker 都加载，不按 worker_type 条件。
