@@ -43,6 +43,7 @@ from dingtalk_stream import (
 from .base import Channel
 from ..utils.model_display import shorten_model_name
 from ..core.types import UnifiedMessage
+from ..core.playback_commands import is_control_reply
 from ..utils.stt import STTEngine
 
 if TYPE_CHECKING:
@@ -487,7 +488,11 @@ class DingTalkChannel(Channel):
 
             result = await self._core.handle_message(unified_msg)
 
-            if result:
+            # 钉钉没有 TTS，播放口令回执（ControlReply）跟普通回复走同一条文字路径即可。
+            # 这里显式判一下是为了三平台对称：将来钉钉加了语音，这一支不能进 TTS。
+            if is_control_reply(result):
+                await reply_fn(str(result))
+            elif result:
                 await reply_fn(result)
 
         except Exception as e:

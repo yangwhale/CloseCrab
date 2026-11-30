@@ -71,6 +71,7 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 from .base import Channel
 from ..constants import G
 from ..core.types import UnifiedMessage
+from ..core.playback_commands import is_control_reply
 from ..utils.stt import STTEngine
 from ..utils.text_chunking import chunk_text_for_outbound
 from ..utils.model_display import shorten_model_name as _shorten_model_name
@@ -2392,7 +2393,12 @@ class FeishuChannel(Channel):
         await self._finalize_progress_card(_progress_card_id[0], log_context="inbox")
 
         # 提取语音文件/语音总结 + 发送结果
-        if result:
+        if is_control_reply(result):
+            # 播放口令（语音助手转过来的「暂停」之类）：只发文字，**绝不进 TTS** ——
+            # 语音来源下面那条分支会把整段念出来，正好顶掉刚暂停的播放。
+            await reply_fn(str(result))
+            self._kick_voice_progress(result, user_key, chat_id)
+        elif result:
             result, voice_file = self._extract_voice_file(result)
             result, voice_text = self._extract_voice_summary(result)
             await reply_fn(result)
@@ -3252,7 +3258,11 @@ class FeishuChannel(Channel):
                 except Exception:
                     pass
 
-            if result:
+            if is_control_reply(result):
+                # 播放口令：只发文字，不进 TTS（见 _handle_message_async 同名分支）
+                await self._send_long(chat_id, str(result))
+                self._kick_voice_progress(result, open_id, chat_id)
+            elif result:
                 result, voice_file = self._extract_voice_file(result)
                 result, voice_text = self._extract_voice_summary(result)
                 await self._send_long(chat_id, result)
@@ -4164,13 +4174,28 @@ class FeishuChannel(Channel):
             # 进度卡片后台创建，不阻塞 BotCore 调用 (省 ~900ms)
             async def _create_card_bg():
                 _progress_card_id[0] = await self._async_send_card_with_id(chat_id, init_card)
-            asyncio.create_task(_create_card_bg())
+            _card_bg_task = asyncio.create_task(_create_card_bg())
 
             result = await self._core.handle_message(msg)
 
             # 停止卡片更新循环
             if _anim_task[0]:
                 _anim_task[0].cancel()
+
+            # 播放口令（暂停/后退…）：BotCore 毫秒级直接返回，**只发文字不出声** ——
+            # 新合成的回执会把刚暂停的播放顶掉。进度卡是后台建的，这时多半还没建好，
+            # 得等它建完再删，否则会留下一张永远「思考中」的卡。
+            if is_control_reply(result):
+                try:
+                    await asyncio.wait_for(_card_bg_task, timeout=10)
+                except Exception:
+                    pass
+                await self._finalize_progress_card(
+                    _progress_card_id[0], log_context="playback-cmd",
+                )
+                await reply_fn(str(result))
+                self._kick_voice_progress(result, user_key, chat_id)
+                return
 
             # P1-3: 处理完给原消息加 ✅ 表示完成
             # 失败 graceful（API 限流/无权限不影响主流程）
@@ -5806,6 +5831,27 @@ class FeishuChannel(Channel):
             # 仍然给出已播秒数 —— 只显示一个省略号看不出它到底动没动。
             return f"{played:.0f}s ⏳ 生成中" if played >= 1 else "⏳ 生成中"
         return f"{played:.0f}/{total:.0f}s"
+
+    def _kick_voice_progress(self, reply, open_id: Optional[str], chat_id: str) -> None:
+        """播放口令生效后，把对应语音卡片的进度条重新拉起来。
+
+        跟卡片按钮（voice_replay / voice_rewind / voice_forward）同一个道理：
+        原来那个 updater 可能已经因为播完退出了，重播 / 跳转之后不会自己复活。
+        暂停不用拉 —— 暂停时 active 还是 True，updater 还在跑。
+        """
+        try:
+            if not (reply.ok and reply.fid and self._loop):
+                return
+            if reply.action not in ("resume", "replay", "forward", "back"):
+                return
+            card_id = self._voice_cards.get(reply.fid, "")
+            if card_id:
+                asyncio.run_coroutine_threadsafe(
+                    self._voice_progress_updater(reply.fid, card_id, open_id, chat_id),
+                    self._loop,
+                )
+        except Exception:
+            log.debug("播放口令后拉起进度条失败", exc_info=True)
 
     async def _voice_progress_updater(
         self, fid: str, card_id: str, open_id: Optional[str], chat_id: str,
