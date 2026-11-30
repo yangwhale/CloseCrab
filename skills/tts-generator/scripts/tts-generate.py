@@ -277,13 +277,47 @@ def _generate_gemini_curl(text: str, voice_name: str, api_key: str) -> bytes | N
         return None
 
 
+# 内网 cloudtop 上的 Google 内部生成 CLI（Jetski 体系自带的能力）。用本人公司身份
+# 调 Beyond 网关，不要 API key、不要 Vertex 项目 —— 那两条在 cloudtop 上常年不通
+# （key 无效、ADC 没权限），以前只能一路退到 Edge，而 Edge 也会被 403。
+BEYOND_GENERATE_BIN = os.environ.get(
+    "BEYOND_GENERATE_BIN", "/google/bin/releases/gemini-agents-generate/generate")
+
+
+def _generate_beyond(text: str, voice_name: str) -> str | None:
+    """内部 `generate tts`，成功返回 WAV 路径。不在内网机器上就直接跳过。"""
+    if not os.access(BEYOND_GENERATE_BIN, os.X_OK):
+        return None
+    wav_path = tempfile.mktemp(suffix=".wav", prefix="tts-")
+    try:
+        r = subprocess.run(
+            [BEYOND_GENERATE_BIN, f"-output={wav_path}", "tts",
+             f"-voice={voice_name}", text],
+            capture_output=True, text=True, timeout=120,
+        )
+    except Exception as e:
+        print(f"[tts] beyond generate exception: {type(e).__name__}: {str(e)[:120]}",
+              file=sys.stderr)
+        return None
+    if r.returncode != 0 or not os.path.exists(wav_path) or os.path.getsize(wav_path) == 0:
+        print(f"[tts] beyond generate failed: rc={r.returncode} "
+              f"{(r.stderr or r.stdout).strip()[-200:]}", file=sys.stderr)
+        return None
+    return wav_path
+
+
 def generate_gemini(text: str, voice: str) -> str:
     """Generate OGG Opus audio via Gemini 3.1 Flash TTS.
-    Order: Vertex AI (ADC, primary) → Developer API (api key) → curl REST.
+    Order: internal `generate` CLI (cloudtop only) → Vertex AI (ADC) →
+    Developer API (api key) → curl REST.
     Vertex is preferred because generativelanguage.googleapis.com is region-restricted
     in Hong Kong / mainland China (returns 400 FAILED_PRECONDITION)."""
     voice_name = GEMINI_VOICES.get(voice, voice.capitalize())
     prompt = _build_prompt(text)
+
+    wav_path = _generate_beyond(prompt, voice_name)
+    if wav_path:
+        return _wav_to_ogg(wav_path)
 
     data = _generate_gemini_vertex(prompt, voice_name)
     if data is None:
