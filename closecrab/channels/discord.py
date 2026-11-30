@@ -62,7 +62,7 @@ def load_discord_style() -> str:
 
 
 # 急刹车关键词
-_STOP_KEYWORDS = {"停", "停止", "stop", "取消", "算了", "打住", "急刹车", "停下", "别做了", "不要了"}
+_STOP_KEYWORDS = {"停", "停停", "停停停", "停止", "停止执行", "停止任务", "stop", "取消", "算了", "打住", "急刹车", "停下", "别做了", "不要了"}
 
 
 def _extract_stop_and_rest(content: str) -> tuple[bool, str]:
@@ -747,6 +747,31 @@ class DiscordChannel(Channel):
             log.warning("No channel for inbox task, skipping")
             if self._inbox:
                 self._inbox.mark_done(doc_id, "❌ 无可用的会话")
+            return
+
+        # 语音助手（`<bot>-voice`）或真人经 inbox 发来的急停口令：跟直接打字急停
+        # 一样，抢在 worker.send 之前处理。别的 bot 发「停止」不触发。
+        # 见 closecrab/core/stop_commands.py（跟 feishu 的 _try_inbox_stop 同一套）。
+        from ..core import stop_commands
+
+        def _cancel_pending():
+            pending = self._pending_input.get(user_key)
+            if pending and not pending.done():
+                pending.cancel()
+
+        stop_reply = await stop_commands.try_handle(
+            self._core, user_key, instruction,
+            from_bot=from_bot, bot_name=self._bot_name,
+            cancel_pending=_cancel_pending,
+        )
+        if stop_reply is not None:
+            if self._inbox:
+                self._inbox.mark_done(doc_id, f"stop: {stop_reply}")
+            try:
+                await target_channel.send(f"🎙️ {instruction}\n{stop_reply}")
+            except Exception as e:
+                log.warning(f"inbox stop reply failed: {e}")
+            self._inbox_processing.discard(doc_id)
             return
 
         worker = await self._core._get_or_create_worker(user_key)
