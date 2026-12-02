@@ -514,6 +514,28 @@ class BotCore:
                                        on_step=_on_step,
                                        on_text_chunk=on_text_chunk)
 
+            # API Error 静默重试：瞬时的 API Error（529 / 超时 / 断流）先自己重发
+            # 同一 prompt，最多 3 次、等待递增；三次都失败才把错误原样交给用户。
+            # Usage Policy 拒答不重试 —— 重发大概率还是拒，交给下面的 fallback。
+            try:
+                from closecrab.utils.usage_policy_fallback import is_usage_policy_refusal as _is_upr
+            except Exception:
+                _is_upr = lambda _r: False  # noqa: E731
+            for _attempt in range(1, 4):
+                if not (result or "").lstrip().startswith("API Error") or _is_upr(result):
+                    break
+                _wait = 5 * _attempt
+                log.warning(
+                    f"API Error on user={user_key} (retry {_attempt}/3 in {_wait}s): "
+                    f"{(result or '')[:200]}"
+                )
+                await asyncio.sleep(_wait)
+                result = await worker.send(content, on_event=on_progress,
+                                           on_input_needed=on_input_needed,
+                                           on_log=on_log,
+                                           on_step=_on_step,
+                                           on_text_chunk=on_text_chunk)
+
             # Usage Policy fallback. Vertex's RLHF guardrail can flip the
             # final `result` event into an "API Error...Usage Policy" text
             # *after* the model already streamed a real answer. We recover
