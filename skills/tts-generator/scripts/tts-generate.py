@@ -59,11 +59,11 @@ EDGE_VOICES = {
 DEFAULT_EDGE_VOICE = "xiaoxiao"
 
 
-def _cache_key(text: str, voice: str, engine: str) -> str:
+def _cache_key(text: str, voice: str, engine: str, style_mode: str = "inline") -> str:
     # gemini: "wav2" invalidates entries written before the RIFF double-wrap fix
-    # (they start with a click).
+    # (they start with a click); metadata mode gets its own namespace.
     if engine == "gemini":
-        engine = "gemini-wav2-inline"
+        engine = f"gemini-wav2-{style_mode}"
     return hashlib.sha256(f"{engine}|{voice}|{text}".encode()).hexdigest()
 
 
@@ -155,6 +155,187 @@ def _build_prompt(text: str) -> str:
             transcript = text[m.end():]
             return f"Say the following in Chinese, {emotion}:\n{transcript}"
     return text
+
+
+# ── Style mode "metadata" (opt-in): Gemini 3.8 speech_metadata.style per segment ──
+#
+# Official 3.8 usage: text is a verbatim transcript; sustained emotion goes into
+# speech_metadata.style; when emotion changes mid-way, split into separate content
+# items each with its own style; only angle-bracket tags (<laugh>, <short pause>)
+# belong inline. "inline" mode (default) keeps the old [tag]-in-text behaviour,
+# which Chris confirmed also works on 3.8 — this mode exists for A/B.
+
+STYLE_MODES = ("inline", "metadata")
+DEFAULT_STYLE = "natural, friendly, conversational"
+
+STYLE_MAP = {
+    "casually": "casual and relaxed, conversational",
+    "casual": "casual and relaxed, conversational",
+    "thinking": "thoughtful, slightly slower, as if thinking it through",
+    "realization": "a sudden realization, 'oh I see' moment",
+    "curiosity": "curious and inquisitive",
+    "curious": "curious and inquisitive",
+    "contemplative": "contemplative and reflective, unhurried",
+    "confusion": "puzzled and a little confused",
+    "confused": "puzzled and a little confused",
+    "friendly": "friendly and approachable",
+    "warmly": "warm and caring",
+    "warm": "warm and caring",
+    "amused": "amused, with a light smile in the voice",
+    "cheerfully": "cheerful and bright",
+    "cheerful": "cheerful and bright",
+    "playful": "playful and teasing",
+    "excitement": "excited and energetic",
+    "excited": "excited and energetic",
+    "excitedly": "excited and energetic",
+    "happy": "happy and upbeat",
+    "suggestion": "gently suggesting, helpful advisory tone",
+    "focus": "focused and precise, clear articulation",
+    "focused": "focused and precise, clear articulation",
+    "seriously": "serious and measured",
+    "serious": "serious and measured",
+    # whispering is too quiet on phone speakers (Chris 2026-09-17) — same rule as
+    # closecrab/voice/gemini_tts.py normalize_tts_tags(): treat it as casual.
+    "whispers": "casual and relaxed, conversational",
+    "whisper": "casual and relaxed, conversational",
+    "whispering": "casual and relaxed, conversational",
+    "calmly": "calm and steady",
+    "sadly": "sad and subdued",
+    "proudly": "proud and confident",
+    "surprised": "surprised",
+    "encouraging": "encouraging and supportive",
+}
+
+# Square-bracket tags that are really point-in-time vocal events → 3.8 inline tags.
+INLINE_EVENT_MAP = {
+    "laugh": "<laugh>", "laughs": "<laugh>", "laughing": "<laugh>",
+    "chuckle": "<chuckle>", "chuckles": "<chuckle>",
+    "giggle": "<giggle>", "giggles": "<giggle>",
+    "sigh": "<sigh>", "sighs": "<sigh>",
+    "gasp": "<gasp>", "gasps": "<gasp>",
+    "breath": "<breath>", "pause": "<short pause>",
+    "short pause": "<short pause>", "long pause": "<long pause>",
+}
+
+# Only English-word tags count; "[1]" or "[见上]" stay as text.
+_TAG_RE = re.compile(r"\[([A-Za-z][A-Za-z _-]{0,40})\]\s*")
+
+
+def _split_segments(text: str) -> list[tuple[str, str]]:
+    """Split "[a] s1 [b] s2" into [(style_a, s1), (style_b, s2)].
+
+    Untagged leading text gets DEFAULT_STYLE. Vocal-event tags become inline
+    angle tags inside the current segment. Unknown tags use the word itself."""
+    segments: list[list[str]] = []  # [style, text]
+    style = DEFAULT_STYLE
+    buf = ""
+    pos = 0
+    for m in _TAG_RE.finditer(text):
+        buf += text[pos:m.start()]
+        pos = m.end()
+        tag = m.group(1).strip().lower()
+        if tag in INLINE_EVENT_MAP:
+            buf += INLINE_EVENT_MAP[tag] + " "
+            continue
+        if buf.strip():
+            segments.append([style, buf.strip()])
+        buf = ""
+        style = STYLE_MAP.get(tag, tag)
+    buf += text[pos:]
+    if buf.strip():
+        segments.append([style, buf.strip()])
+    # merge adjacent segments sharing a style
+    merged: list[list[str]] = []
+    for st, tx in segments:
+        if merged and merged[-1][0] == st:
+            merged[-1][1] += " " + tx
+        else:
+            merged.append([st, tx])
+    return [(st, tx) for st, tx in merged]
+
+
+def _http_post_json(url: str, body: dict, headers: dict, timeout: int = 90) -> dict:
+    import json
+    import urllib.request
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def _http_error_text(e: Exception) -> str:
+    body = ""
+    if hasattr(e, "read"):
+        try:
+            body = " ".join(e.read().decode().split())[:200]
+        except Exception:
+            pass
+    return f"{type(e).__name__}: {str(e)[:120]} {body}".strip()
+
+
+def _generate_metadata_vertex(segments, voice_name: str) -> bytes | None:
+    """Vertex generateContent with parts[].speechMetadata.style (REST, no SDK
+    version requirement). Vertex Interactions API rejects gemini-3.8-flash-tts
+    (400 "not supported by the Interactions API", tested 2026-12-04)."""
+    project = (os.environ.get("GOOGLE_CLOUD_PROJECT")
+               or os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID") or "")
+    if not project:
+        return None
+    try:
+        import google.auth
+        import google.auth.transport.requests
+        cred, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        cred.refresh(google.auth.transport.requests.Request())
+        body = {
+            "contents": [{"role": "user", "parts": [
+                {"text": tx, "speechMetadata": {"style": st}} for st, tx in segments]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {
+                    "prebuiltVoiceConfig": {"voiceName": voice_name}}},
+            },
+        }
+        url = (f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/"
+               f"global/publishers/google/models/gemini-3.8-flash-tts:generateContent")
+        resp = _http_post_json(url, body, {"Authorization": f"Bearer {cred.token}"})
+        b64 = resp["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+        return base64.b64decode(b64)
+    except Exception as e:
+        print(f"[tts] metadata Vertex (project={project}) failed: {_http_error_text(e)}",
+              file=sys.stderr)
+        return None
+
+
+def _generate_metadata_dev(segments, voice_name: str, api_key: str) -> bytes | None:
+    """Developer API Interactions endpoint, the documented 3.8 interface (REST).
+    Its generateContent rejects speechMetadata (400 Unknown name), so only this."""
+    if not api_key:
+        return None
+    try:
+        body = {
+            "model": "gemini-3.8-flash-tts",
+            "input": [{"type": "user_input", "content": [
+                {"type": "text", "text": tx,
+                 "annotations": [{"type": "speech_metadata", "style": st}]}
+                for st, tx in segments]}],
+            "response_format": {"type": "audio"},
+            "generation_config": {"speech_config": [{"voice": voice_name}]},
+        }
+        resp = _http_post_json(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            body, {"x-goog-api-key": api_key})
+        audio = None
+        for step in resp.get("steps", []):
+            for c in step.get("content", []):
+                if c.get("type") == "audio" and c.get("data"):
+                    audio = c["data"]  # last audio block, like SDK output_audio
+        return base64.b64decode(audio) if audio else None
+    except Exception as e:
+        print(f"[tts] metadata Dev API interactions failed: {_http_error_text(e)}",
+              file=sys.stderr)
+        return None
 
 
 def _ensure_gemini_api_key():
@@ -319,13 +500,31 @@ def _generate_beyond(text: str, voice_name: str) -> str | None:
     return wav_path
 
 
-def generate_gemini(text: str, voice: str) -> str:
+def generate_gemini(text: str, voice: str, style_mode: str = "inline") -> str:
     """Generate OGG Opus audio via Gemini 3.8 Flash TTS.
     Order: internal `generate` CLI (cloudtop only) → Vertex AI (ADC) →
     Developer API (api key) → curl REST.
     Vertex is preferred because generativelanguage.googleapis.com is region-restricted
-    in Hong Kong / mainland China (returns 400 FAILED_PRECONDITION)."""
+    in Hong Kong / mainland China (returns 400 FAILED_PRECONDITION).
+
+    style_mode="metadata" first tries per-segment speech_metadata.style
+    (Vertex → Dev API interactions); on failure falls through to inline."""
     voice_name = GEMINI_VOICES.get(voice, voice.capitalize())
+
+    if style_mode == "metadata":
+        segments = _split_segments(text)
+        if segments:
+            data = _generate_metadata_vertex(segments, voice_name)
+            if data is None:
+                _ensure_gemini_api_key()
+                data = _generate_metadata_dev(
+                    segments, voice_name, os.environ.get("GEMINI_API_KEY", ""))
+            if data is not None:
+                wav_path = tempfile.mktemp(suffix=".wav", prefix="tts-")
+                _wav_write(wav_path, data)
+                return _wav_to_ogg(wav_path)
+            print("[tts] metadata mode failed, falling back to inline", file=sys.stderr)
+
     prompt = _build_prompt(text)
 
     wav_path = _generate_beyond(prompt, voice_name)
@@ -375,6 +574,12 @@ def main():
         help="Speech rate (Edge TTS only), e.g. '+20%%' or '-10%%'",
     )
     parser.add_argument(
+        "--style-mode", default=os.environ.get("TTS_STYLE_MODE", "inline"),
+        choices=STYLE_MODES,
+        help="Gemini only. inline (default): [tag] text as before. metadata: split on "
+             "[tags] and send each segment with speech_metadata.style (env TTS_STYLE_MODE)",
+    )
+    parser.add_argument(
         "--list-voices", action="store_true",
         help="List available voices for selected engine",
     )
@@ -396,7 +601,8 @@ def main():
     if voice is None:
         voice = DEFAULT_GEMINI_VOICE if engine == "gemini" else DEFAULT_EDGE_VOICE
 
-    key = _cache_key(args.text, voice, engine)
+    style_mode = args.style_mode if engine == "gemini" else "inline"
+    key = _cache_key(args.text, voice, engine, style_mode)
     cached = _cache_get(key)
     if cached:
         print(cached)
@@ -404,7 +610,7 @@ def main():
 
     if engine == "gemini":
         try:
-            ogg_path = generate_gemini(args.text, voice)
+            ogg_path = generate_gemini(args.text, voice, style_mode)
         except Exception as e:
             import traceback
             print(f"Gemini TTS failed: {e}", file=sys.stderr)

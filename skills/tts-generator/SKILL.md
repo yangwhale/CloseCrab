@@ -43,18 +43,13 @@ rm -f "$OGG"
 
 Gemini TTS 支持 inline audio tags 控制情感和风格。**有两种工作模式**，行为不同：
 
-### 模式 A：单标签（director instruction）
+### 模式 A：单标签（director instruction）—— ⚠️ 在 3.8 上会把英文指令念出来
 
-只有一个开头标签时，脚本把它翻译成 director 指令喂给 Gemini：`"[casually] 你好"` → `"Say the following in Chinese, casually:\n你好"`。**这种模式下任意词都能用**（因为 Gemini 把它当自然语言指令理解），所以下面这些"自创"标签都能工作：
-
-```bash
-"[casually] 今天的进度还不错"        # 随意
-"[excitedly] 实验通过了！"           # 兴奋
-"[thoughtfully] 这个方案有两个权衡点" # 思考
-"[seriously] 注意这个安全隐患"        # 严肃
-"[cheerfully] 早上好！"              # 愉快
-"[calmly] 总结一下今天的工作"         # 平静
-```
+只有一个开头标签时，脚本把它改写成 `"Say the following in Chinese, casually:\n你好"`。
+**Gemini 3.8 把输入严格当逐字稿**，这句英文会被念出来。2026-12-04 实测
+（转写 + 时长）：单标签 11/11 次念出 `Say the following in Chinese, …` 或标签词，
+音频比同文本长约 2 秒。改成原样透传 `[seriously] 正文` 也不保险，3 次里 2 次念出 "Seriously"。`<voice-summary>[excitement] 搞定！…` 这类单标签语音总结
+全中招。修法见下面的 `--style-mode metadata`（单标签 0 泄漏）。
 
 ### 模式 B：多个 inline 标签（raw passthrough）
 
@@ -97,6 +92,24 @@ Gemini TTS 支持 inline audio tags 控制情感和风格。**有两种工作模
 # 整段一个标签，且 [casually] 不是官方词，多标签场景下还会被丢
 ```
 
+### `--style-mode metadata`（可选开关，官方 3.8 写法）
+
+`--style-mode metadata` 或环境变量 `TTS_STYLE_MODE=metadata`。默认仍是 `inline`（上面 A/B 两种模式）。
+
+脚本按方括号标签把文本切段，每段一个 content 项，标签翻成英文 `speech_metadata.style`
+（映射表 `STYLE_MAP`，未知标签直接用原词），正文只留干净中文；开头没标签的段用
+`natural, friendly, conversational`。`[laughs]` `[sighs]` `[pause]` 这类瞬时声音转成
+3.8 的尖括号标签 `<laugh>` `<sigh>` `<short pause>`；正文里原有的 `<...>` 原样保留。
+`[whispers]` 映射成 casual（同 `normalize_tts_tags()` 的规矩）。
+
+| 后端 | 接口 | 备注 |
+|---|---|---|
+| Vertex（优先） | `generateContent`，`parts[].speechMetadata.style` | Vertex 的 Interactions API 不支持 3.8 TTS（400） |
+| Developer API | `POST /v1beta/interactions`，`annotations[{type: speech_metadata, style}]` | 它的 `generateContent` 不认 `speechMetadata` |
+
+两条都走 REST，不依赖 google-genai 版本。都失败就退回 inline 链，最后 Edge。
+缓存 key 带模式名，两种写法不会串。
+
 ## Edge TTS Voices (fallback)
 
 - `xiaoxiao` — 女声（默认）
@@ -109,6 +122,8 @@ Gemini TTS 支持 inline audio tags 控制情感和风格。**有两种工作模
 ## Notes
 
 - Output: OGG Opus (1ch, 48kHz, 48kbps)
+- 3.8 unary 返回的已经是带 RIFF 头的 WAV，脚本检测到 `RIFF` 就直接写盘不再包一层
+  （以前双层头，开头 22 个假样本 = 一声咔哒）
 - Gemini TTS needs `GOOGLE_API_KEY` env var or GCP Application Default Credentials
 - Gemini supports 80+ languages with auto-detection
 - If Gemini fails, automatically falls back to Edge TTS
