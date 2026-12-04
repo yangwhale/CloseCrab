@@ -1,15 +1,17 @@
 ---
 name: tts-generator
-description: Generate speech audio from text using Gemini 3.8 Flash-Lite TTS (with emotion control) or Edge TTS fallback. Use when the user says "/tts", "语音合成", "文字转语音", "念出来", "读出来", "生成语音", "帮我念", "说出来", or when asked to convert text to speech audio.
+description: Generate speech audio from text using Gemini 3.8 Flash TTS (with emotion control) or Edge TTS fallback. Use when the user says "/tts", "语音合成", "文字转语音", "念出来", "读出来", "生成语音", "帮我念", "说出来", or when asked to convert text to speech audio.
 ---
 
-# TTS Generator (Gemini 3.8 Flash-Lite TTS)
+# TTS Generator (Gemini 3.8 Flash TTS)
 
 Generate expressive speech audio using Google Gemini 3.8 TTS with emotion/audio tag support. Falls back to Edge TTS if Gemini is unavailable.
 
-**默认（2026-12-04 起）**：模型 `gemini-3.8-flash-lite-tts`、语言码 `zh-CN`、整段一次请求、
+**默认（2026-12-04 起）**：模型 `gemini-3.8-flash-tts`、语言码 `zh-CN`、整段一次请求、
 方括号情绪标签留在正文里（`--style-mode inline`）。可选 `--style "<一条短描述>"` 给整段加一个
-全局 `speech_metadata.style`。环境变量：`TTS_MODEL`（切回旗舰用 `gemini-3.8-flash-tts`）、
+全局 `speech_metadata.style`。Flash-Lite 快约 1/3，但实听方括号里的情绪基本丢了，所以不作默认。
+**换模型不用重启**：把模型名写进 `~/.closecrab/tts_model`（第一行），每次调用现读，
+bot 的流式语音和本脚本都生效；环境变量 `TTS_MODEL` 优先级更高，会把它钉死。其余环境变量：
 `TTS_LANG`（`auto` = 让模型自己判断语言）、`TTS_STYLE`、`TTS_STYLE_MODE`。
 缓存键带模型、语言和 style，切换任何一项都不会放旧音频。
 

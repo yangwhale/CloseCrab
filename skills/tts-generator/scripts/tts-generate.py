@@ -23,10 +23,29 @@ import wave
 
 CACHE_DIR = os.path.expanduser("~/.closecrab/tts-cache")
 
-# Default: 3.8 Flash-Lite TTS (official replacement for 3.1 preview, voice-assistant tier,
-# ~1/3 faster end-to-end than 3.8 Flash in our tests). Switch back with
-# TTS_MODEL=gemini-3.8-flash-tts. Keep in sync with closecrab/voice/gemini_tts.py.
-TTS_MODEL = os.environ.get("TTS_MODEL", "").strip() or "gemini-3.8-flash-lite-tts"
+# Default: 3.8 Flash TTS (2026-12-04: Flash-Lite was faster but dropped the emotion carried
+# by square-bracket tags). Resolution order, read per invocation, same as
+# closecrab/voice/gemini_tts.py: env TTS_MODEL > first line of ~/.closecrab/tts_model
+# (override path with TTS_MODEL_FILE) > default. Edit that file to switch without restarts.
+_DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
+
+
+def _resolve_tts_model() -> str:
+    env = os.environ.get("TTS_MODEL", "").strip()
+    if env:
+        return env
+    try:
+        with open(os.path.expanduser(os.environ.get("TTS_MODEL_FILE", "~/.closecrab/tts_model")),
+                  encoding="utf-8") as f:
+            name = f.readline().strip()
+        if name:
+            return name
+    except OSError:
+        pass
+    return _DEFAULT_TTS_MODEL
+
+
+TTS_MODEL = _resolve_tts_model()
 # BCP-47 language code sent as speechConfig.languageCode. With zh-CN, square-bracket
 # emotion tags were never read aloud in our tests (0/24); without it 3.8 Flash
 # occasionally spoke a tag word. Set TTS_LANG=auto to let the model auto-detect.
