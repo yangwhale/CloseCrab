@@ -60,6 +60,10 @@ DEFAULT_EDGE_VOICE = "xiaoxiao"
 
 
 def _cache_key(text: str, voice: str, engine: str) -> str:
+    # gemini: "wav2" invalidates entries written before the RIFF double-wrap fix
+    # (they start with a click).
+    if engine == "gemini":
+        engine = "gemini-wav2-inline"
     return hashlib.sha256(f"{engine}|{voice}|{text}".encode()).hexdigest()
 
 
@@ -78,7 +82,16 @@ def _cache_put(key: str, src_ogg: str) -> str:
 
 
 def _wav_write(path: str, pcm: bytes, rate: int = 24000):
-    """Write raw PCM data to a WAV file."""
+    """Write audio bytes to a WAV file.
+
+    Gemini 3.8 TTS unary responses are already a complete WAV (mime audio/wav,
+    44-byte RIFF header). Wrapping that again turns the inner header into
+    22 bogus PCM samples at the very start of the audio — an audible click.
+    Older models (3.1 preview) returned headerless PCM, so keep that path too."""
+    if pcm[:4] == b"RIFF" and pcm[8:12] == b"WAVE":
+        with open(path, "wb") as f:
+            f.write(pcm)
+        return
     with wave.open(path, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
