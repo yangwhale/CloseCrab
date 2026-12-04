@@ -107,8 +107,24 @@ def get_playback_progress():
 
 
 def _cache_key_for_batch(text: str, voice: str) -> str:
+    """缓存键必须带上**模型和风格**。
+
+    ⛔ 2026-12-04：原来的键只有「音色＋文本」。默认模型从 3.1 preview 换成 3.8 之后，
+    ≤30 字的短句（工具进度提示、开场白）照旧命中 3.1 时代的缓存 —— 同一条回复里
+    开头一句是旧模型的声音、后面是新模型的声音，听起来像换了个人。切换后 jarvis
+    几小时内命中旧缓存上百次。换模型 / 换 TTS_STYLE 都必须让旧缓存自然失效。
+    """
     import hashlib
-    return hashlib.sha256(f"48s|{voice.lower()}|{text}".encode()).hexdigest()
+    from .gemini_tts import tts_model, tts_style
+    model = tts_model()
+    return hashlib.sha256(
+        f"48s2|{model}|{tts_style()}|{voice.lower()}|{text}".encode()).hexdigest()
+
+
+def config_for_text(config, text: str, model: str):
+    """转发到 gemini_tts.config_for_text（懒导入，跟本模块其它 gemini_tts 用法一致）。"""
+    from .gemini_tts import config_for_text as _cft
+    return _cft(config, text, model)
 
 
 _CACHE_MAX_CHARS = 30
@@ -1439,7 +1455,8 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
             log.info("TTS API 调用 (prefetch): 批 #%d/%d, %dc, attempt %d",
                      idx, total, len(batch), attempt + 1)
             stream = await client.aio.models.generate_content_stream(
-                model=model, contents=batch, config=config
+                model=model, contents=batch,
+                config=config_for_text(config, batch, model),
             )
             _t_first_chunk = None
             async for chunk in stream:
@@ -1565,12 +1582,12 @@ async def _gemini_tts_stream(text: str):
     """
     import time as _t_mod
     from google.genai import types as gt
-    from .gemini_tts import _build_genai_client, _clean_text_for_tts
+    from .gemini_tts import _build_genai_client, _clean_text_for_tts, tts_model
 
     cleaned = _clean_text_for_tts(text)
     if not cleaned.strip():
         return
-    model = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
+    model = tts_model()
     voice = tts_voice()
     loop_id = id(asyncio.get_running_loop())
     client = _tts_client_per_loop.get(loop_id)
@@ -1682,7 +1699,8 @@ async def _gemini_tts_stream(text: str):
                         log.info("TTS API 调用: 批 #%d/%d, %dc, attempt %d",
                                  idx + 1, n, len(batch), attempt + 1)
                         stream = await client.aio.models.generate_content_stream(
-                            model=model, contents=batch, config=config
+                            model=model, contents=batch,
+                            config=config_for_text(config, batch, model),
                         )
                         _t_first_chunk = None
                         async for chunk in stream:
@@ -3402,9 +3420,9 @@ async def _start_agent_session(channel_id: int):
     if full_duplex:
         try:
             from .livekit_io import CloseCrabLLM
-            from .gemini_tts import GeminiTTS
+            from .gemini_tts import GeminiTTS, tts_model
             voice = tts_voice()
-            model = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
+            model = tts_model()
             llm = CloseCrabLLM(_feishu_ref, _feishu_loop, _feishu_open_id)
             tts = GeminiTTS(model=model, voice=voice)
         except Exception:

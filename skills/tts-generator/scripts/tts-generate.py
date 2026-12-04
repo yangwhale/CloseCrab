@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate speech audio using Gemini 3.8 Flash TTS (primary) or Edge TTS (fallback).
+"""Generate speech audio using Gemini 3.8 TTS (primary) or Edge TTS (fallback).
 
 Usage:
     tts-generate.py "你好世界"
@@ -22,6 +22,18 @@ import tempfile
 import wave
 
 CACHE_DIR = os.path.expanduser("~/.closecrab/tts-cache")
+
+# Default: 3.8 Flash-Lite TTS (official replacement for 3.1 preview, voice-assistant tier,
+# ~1/3 faster end-to-end than 3.8 Flash in our tests). Switch back with
+# TTS_MODEL=gemini-3.8-flash-tts. Keep in sync with closecrab/voice/gemini_tts.py.
+TTS_MODEL = os.environ.get("TTS_MODEL", "").strip() or "gemini-3.8-flash-lite-tts"
+# BCP-47 language code sent as speechConfig.languageCode. With zh-CN, square-bracket
+# emotion tags were never read aloud in our tests (0/24); without it 3.8 Flash
+# occasionally spoke a tag word. Set TTS_LANG=auto to let the model auto-detect.
+TTS_LANG = os.environ.get("TTS_LANG", "").strip() or "zh-CN"
+if TTS_LANG.lower() == "auto":
+    TTS_LANG = ""
+_LEGACY_TTS = TTS_MODEL.startswith(("gemini-2.5-", "gemini-3.1-flash-tts"))
 
 # ── Gemini voices ──
 
@@ -59,11 +71,13 @@ EDGE_VOICES = {
 DEFAULT_EDGE_VOICE = "xiaoxiao"
 
 
-def _cache_key(text: str, voice: str, engine: str, style_mode: str = "inline") -> str:
+def _cache_key(text: str, voice: str, engine: str, style_mode: str = "inline",
+               style: str = "") -> str:
     # gemini: "wav2" invalidates entries written before the RIFF double-wrap fix
-    # (they start with a click); metadata mode gets its own namespace.
+    # (they start with a click). Model / language / style are part of the key —
+    # otherwise switching any of them keeps serving audio made by the old setting.
     if engine == "gemini":
-        engine = f"gemini-wav2-{style_mode}"
+        engine = f"gemini-wav3-{TTS_MODEL}-{TTS_LANG}-{style_mode}-{style}"
     return hashlib.sha256(f"{engine}|{voice}|{text}".encode()).hexdigest()
 
 
@@ -144,9 +158,14 @@ def _mp3_to_ogg(mp3_path: str) -> str:
 def _build_prompt(text: str) -> str:
     """Build a prompt for Gemini TTS.
 
-    Single leading tag:  "[excitedly] 太好了！" → director instruction + clean transcript
-    Multiple inline tags or no tags: passed through as-is (Gemini natively handles inline audio tags)
+    3.8+: text is passed through verbatim, [tags] stay inline. 3.8 treats the text as a
+    transcript, so the old single-tag rewrite ("Say the following in Chinese, …") gets
+    read aloud (11/11 in our 2026-12-04 test) — only legacy models get that rewrite.
+
+    Legacy single leading tag: "[excitedly] 太好了！" → director instruction + transcript.
     """
+    if not _LEGACY_TTS:
+        return text
     tags = re.findall(r"\[[^\]]+\]", text)
     if len(tags) == 1:
         m = re.match(r"^\[([^\]]+)\]\s*", text)
@@ -157,13 +176,14 @@ def _build_prompt(text: str) -> str:
     return text
 
 
-# ── Style mode "metadata" (opt-in): Gemini 3.8 speech_metadata.style per segment ──
+# ── Style mode "metadata" (opt-in, A/B only): speech_metadata.style per segment ──
 #
 # Official 3.8 usage: text is a verbatim transcript; sustained emotion goes into
 # speech_metadata.style; when emotion changes mid-way, split into separate content
 # items each with its own style; only angle-bracket tags (<laugh>, <short pause>)
 # belong inline. "inline" mode (default) keeps the old [tag]-in-text behaviour,
-# which Chris confirmed also works on 3.8 — this mode exists for A/B.
+# which Chris confirmed also works on 3.8 and is the default again (2026-12-04:
+# one request per paragraph, tags inline). This mode only exists for A/B.
 
 STYLE_MODES = ("inline", "metadata")
 DEFAULT_STYLE = "natural, friendly, conversational"
@@ -290,15 +310,18 @@ def _generate_metadata_vertex(segments, voice_name: str) -> bytes | None:
         cred.refresh(google.auth.transport.requests.Request())
         body = {
             "contents": [{"role": "user", "parts": [
-                {"text": tx, "speechMetadata": {"style": st}} for st, tx in segments]}],
+                ({"text": tx, "speechMetadata": {"style": st}} if st else {"text": tx})
+                for st, tx in segments]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {"voiceConfig": {
                     "prebuiltVoiceConfig": {"voiceName": voice_name}}},
             },
         }
+        if TTS_LANG:
+            body["generationConfig"]["speechConfig"]["languageCode"] = TTS_LANG
         url = (f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/"
-               f"global/publishers/google/models/gemini-3.8-flash-tts:generateContent")
+               f"global/publishers/google/models/{TTS_MODEL}:generateContent")
         resp = _http_post_json(url, body, {"Authorization": f"Bearer {cred.token}"})
         b64 = resp["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
         return base64.b64decode(b64)
@@ -315,10 +338,11 @@ def _generate_metadata_dev(segments, voice_name: str, api_key: str) -> bytes | N
         return None
     try:
         body = {
-            "model": "gemini-3.8-flash-tts",
+            "model": TTS_MODEL,
             "input": [{"type": "user_input", "content": [
-                {"type": "text", "text": tx,
-                 "annotations": [{"type": "speech_metadata", "style": st}]}
+                ({"type": "text", "text": tx,
+                  "annotations": [{"type": "speech_metadata", "style": st}]}
+                 if st else {"type": "text", "text": tx})
                 for st, tx in segments]}],
             "response_format": {"type": "audio"},
             "generation_config": {"speech_config": [{"voice": voice_name}]},
@@ -379,7 +403,8 @@ def _tts_config(voice_name: str):
         speech_config=types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
-            )
+            ),
+            language_code=TTS_LANG or None,
         ),
     )
 
@@ -399,7 +424,7 @@ def _generate_gemini_sdk(text: str, voice_name: str, api_key: str) -> bytes | No
         from google import genai
         client = genai.Client(api_key=api_key)
         r = client.models.generate_content(
-            model="gemini-3.8-flash-tts",
+            model=TTS_MODEL,
             contents=text,
             config=_tts_config(voice_name),
         )
@@ -421,7 +446,7 @@ def _generate_gemini_vertex(text: str, voice_name: str) -> bytes | None:
         from google import genai
         client = genai.Client(vertexai=True, project=project, location="global")
         r = client.models.generate_content(
-            model="gemini-3.8-flash-tts",
+            model=TTS_MODEL,
             contents=text,
             config=_tts_config(voice_name),
         )
@@ -435,21 +460,20 @@ def _generate_gemini_vertex(text: str, voice_name: str) -> bytes | None:
 def _generate_gemini_curl(text: str, voice_name: str, api_key: str) -> bytes | None:
     """Last-resort fallback: curl REST API (bypasses gLinux ECP proxy)."""
     import json
+    speech_config = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}}
+    if TTS_LANG:
+        speech_config["languageCode"] = TTS_LANG
     payload = json.dumps({
         "contents": [{"parts": [{"text": text}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
-            "speechConfig": {
-                "voiceConfig": {
-                    "prebuiltVoiceConfig": {"voiceName": voice_name}
-                }
-            }
+            "speechConfig": speech_config,
         }
     })
     try:
         result = subprocess.run(
             ["curl", "-s",
-             "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",
+             f"https://generativelanguage.googleapis.com/v1beta/models/{TTS_MODEL}:generateContent",
              "-H", f"x-goog-api-key: {api_key}",
              "-H", "Content-Type: application/json",
              "-d", payload],
@@ -500,7 +524,7 @@ def _generate_beyond(text: str, voice_name: str) -> str | None:
     return wav_path
 
 
-def generate_gemini(text: str, voice: str, style_mode: str = "metadata") -> str:
+def generate_gemini(text: str, voice: str, style_mode: str = "inline", style: str = "") -> str:
     """Generate OGG Opus audio via Gemini 3.8 Flash TTS.
     Order: internal `generate` CLI (cloudtop only) → Vertex AI (ADC) →
     Developer API (api key) → curl REST.
@@ -510,6 +534,19 @@ def generate_gemini(text: str, voice: str, style_mode: str = "metadata") -> str:
     style_mode="metadata" first tries per-segment speech_metadata.style
     (Vertex → Dev API interactions); on failure falls through to inline."""
     voice_name = GEMINI_VOICES.get(voice, voice.capitalize())
+
+    if style_mode == "inline" and style and not _LEGACY_TTS:
+        # Whole paragraph in ONE part, [tags] kept inline, plus one global style.
+        data = _generate_metadata_vertex([(style, text)], voice_name)
+        if data is None:
+            _ensure_gemini_api_key()
+            data = _generate_metadata_dev([(style, text)], voice_name,
+                                          os.environ.get("GEMINI_API_KEY", ""))
+        if data is not None:
+            wav_path = tempfile.mktemp(suffix=".wav", prefix="tts-")
+            _wav_write(wav_path, data)
+            return _wav_to_ogg(wav_path)
+        print("[tts] inline+style failed, retrying without style", file=sys.stderr)
 
     if style_mode == "metadata":
         segments = _split_segments(text)
@@ -574,10 +611,15 @@ def main():
         help="Speech rate (Edge TTS only), e.g. '+20%%' or '-10%%'",
     )
     parser.add_argument(
-        "--style-mode", default=os.environ.get("TTS_STYLE_MODE", "metadata"),
+        "--style-mode", default=os.environ.get("TTS_STYLE_MODE", "inline"),
         choices=STYLE_MODES,
-        help="Gemini only. inline (default): [tag] text as before. metadata: split on "
-             "[tags] and send each segment with speech_metadata.style (env TTS_STYLE_MODE)",
+        help="Gemini only. inline (default): whole text in one request, [tags] kept inline. "
+             "metadata: split on [tags], one speech_metadata.style per segment (env TTS_STYLE_MODE)",
+    )
+    parser.add_argument(
+        "--style", default=os.environ.get("TTS_STYLE", ""),
+        help="inline mode: optional ONE short delivery description for the whole text "
+             "(speech_metadata.style), e.g. 'casual, friendly'. Env TTS_STYLE; empty = none",
     )
     parser.add_argument(
         "--list-voices", action="store_true",
@@ -587,7 +629,7 @@ def main():
 
     if args.list_voices:
         if args.engine == "gemini":
-            print("Gemini 3.8 Flash TTS voices:")
+            print(f"Gemini TTS voices ({TTS_MODEL}):")
             for short, full in GEMINI_VOICES.items():
                 print(f"  {short:16s} → {full}")
         else:
@@ -602,7 +644,8 @@ def main():
         voice = DEFAULT_GEMINI_VOICE if engine == "gemini" else DEFAULT_EDGE_VOICE
 
     style_mode = args.style_mode if engine == "gemini" else "inline"
-    key = _cache_key(args.text, voice, engine, style_mode)
+    style = args.style.strip() if style_mode == "inline" else ""
+    key = _cache_key(args.text, voice, engine, style_mode, style)
     cached = _cache_get(key)
     if cached:
         print(cached)
@@ -610,7 +653,7 @@ def main():
 
     if engine == "gemini":
         try:
-            ogg_path = generate_gemini(args.text, voice, style_mode)
+            ogg_path = generate_gemini(args.text, voice, style_mode, style)
         except Exception as e:
             import traceback
             print(f"Gemini TTS failed: {e}", file=sys.stderr)
