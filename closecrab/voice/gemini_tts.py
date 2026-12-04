@@ -142,7 +142,66 @@ def _clean_text_for_tts(text: str) -> str:
     return text.strip()
 
 
-# ⛔⛔ 2026-09-20 事故：当时的 `gemini-3.1-flash-tts-preview` 被 Vertex 下架后（12-04 起默认 `gemini-3.8-flash-tts`）
+# —— 模型与整段风格（2026-12-04）——
+#
+# 默认模型 gemini-3.8-flash-lite-tts：官方给 3.1 preview 指定的替代、面向语音助手，
+# 实测整段总耗时比 3.8 Flash 少约 1/3，Orus 的音色也更接近 3.1 时代
+# （说话人嵌入相似度：Lite↔3.1 0.933，Flash↔3.1 0.898；同模型两次生成之间 0.94–0.97）。
+# 要切回旗舰：TTS_MODEL=gemini-3.8-flash-tts（进程环境变量，改完重启）。
+#
+# 方括号情绪标签照旧留在正文里、整段一次请求（Chris 拍板）。官方文档说 3.8 只认
+# 尖括号的瞬时音效标签；实测带 zh-CN 语言码时方括号不会被念出来，语气照样受影响。
+# 这属于文档之外的行为，以后模型更新可能变 —— 出问题先查这里。
+#
+# TTS_STYLE（可选，默认空）：整段共用的一条短风格描述，走 speech_metadata.style。
+# 3.8 不接受 systemInstruction（实测 400），风格只能放这里。
+
+DEFAULT_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+_LEGACY_TTS_PREFIXES = ("gemini-2.5-", "gemini-3.1-flash-tts")
+
+
+def tts_model() -> str:
+    """当前 TTS 模型。所有 Gemini TTS 路径（流式 / LiveKit / 缓存键）都从这里取。"""
+    return os.environ.get("TTS_MODEL", "").strip() or DEFAULT_TTS_MODEL
+
+
+def is_legacy_tts_model(model: str) -> bool:
+    """2.5 / 3.1 preview：不认 speech_metadata 的老一代。"""
+    return model.startswith(_LEGACY_TTS_PREFIXES)
+
+
+def tts_style() -> str:
+    """整段共用的一条风格描述（speech_metadata.style）。空 = 不给 style。"""
+    return os.environ.get("TTS_STYLE", "").strip()
+
+
+def speech_http_options(text: str, model: str, style: str | None = None):
+    """要带 style 时，返回把 contents 换成带 speechMetadata 的 HttpOptions。
+
+    google-genai < 2.25 的 Part 没有 speech_metadata 字段，所以借 SDK 自带的
+    `extra_body` 覆盖请求体里的 contents（列表整体替换，不是合并）。
+    不需要 style（空串 / 旧模型）时返回 None，请求跟以前完全一样。
+    """
+    style = tts_style() if style is None else style
+    if not style or is_legacy_tts_model(model):
+        return None
+    # 请求级 http_options 要把超时再带上一遍，别让它把客户端的硬上限冲掉
+    # （没有超时的调用不会失败、只会一直等，见下方 09-20 事故）。
+    return genai_types.HttpOptions(timeout=_TTS_TIMEOUT_MS, extra_body={"contents": [{
+        "role": "user",
+        "parts": [{"text": text, "speechMetadata": {"style": style}}],
+    }]})
+
+
+def config_for_text(config, text: str, model: str):
+    """给某一段文本配好请求 config（需要 style 时挂上 extra_body）。"""
+    ho = speech_http_options(text, model)
+    if ho is None:
+        return config
+    return config.model_copy(update={"http_options": ho})
+
+
+# ⛔⛔ 2026-09-20 事故：当时的 `gemini-3.1-flash-tts-preview` 被 Vertex 下架后（12-04 起默认见 DEFAULT_TTS_MODEL）
 #   **不返回 404，而是挂住**。3 个字的请求实测跑了 81 秒才回来。
 #   后果不是「慢」，是**下游的 qwen3 / cloud_tts 兜底链永远走不到** ——
 #   ⭐ 没有超时的调用不会失败，它只会一直等；而「一直等」不触发任何 fallback。
@@ -180,7 +239,7 @@ class GeminiTTS(tts.TTS):
     def __init__(
         self,
         *,
-        model: str = "gemini-3.8-flash-tts",
+        model: str | None = None,
         voice: str = "Charon",
         api_key: str | None = None,
     ) -> None:
@@ -194,7 +253,7 @@ class GeminiTTS(tts.TTS):
             sample_rate=GEMINI_TTS_SAMPLE_RATE,
             num_channels=GEMINI_TTS_NUM_CHANNELS,
         )
-        self._opts = _TTSOptions(model=model, voice=voice)
+        self._opts = _TTSOptions(model=model or tts_model(), voice=voice)
         self._client = _build_genai_client(api_key)
 
     @property
@@ -268,7 +327,7 @@ class _GeminiChunkedStream(tts.ChunkedStream):
         stream = await client.aio.models.generate_content_stream(
             model=opts.model,
             contents=self._input_text,
-            config=config,
+            config=config_for_text(config, self._input_text, opts.model),
         )
         async for chunk in stream:
             for cand in getattr(chunk, "candidates", None) or []:

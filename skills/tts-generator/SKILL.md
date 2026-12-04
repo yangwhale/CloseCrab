@@ -1,11 +1,17 @@
 ---
 name: tts-generator
-description: Generate speech audio from text using Gemini 3.8 Flash TTS (with emotion control) or Edge TTS fallback. Use when the user says "/tts", "语音合成", "文字转语音", "念出来", "读出来", "生成语音", "帮我念", "说出来", or when asked to convert text to speech audio.
+description: Generate speech audio from text using Gemini 3.8 Flash-Lite TTS (with emotion control) or Edge TTS fallback. Use when the user says "/tts", "语音合成", "文字转语音", "念出来", "读出来", "生成语音", "帮我念", "说出来", or when asked to convert text to speech audio.
 ---
 
-# TTS Generator (Gemini 3.8 Flash TTS)
+# TTS Generator (Gemini 3.8 Flash-Lite TTS)
 
-Generate expressive speech audio using Google Gemini 3.8 Flash TTS with emotion/audio tag support. Falls back to Edge TTS if Gemini is unavailable.
+Generate expressive speech audio using Google Gemini 3.8 TTS with emotion/audio tag support. Falls back to Edge TTS if Gemini is unavailable.
+
+**默认（2026-12-04 起）**：模型 `gemini-3.8-flash-lite-tts`、语言码 `zh-CN`、整段一次请求、
+方括号情绪标签留在正文里（`--style-mode inline`）。可选 `--style "<一条短描述>"` 给整段加一个
+全局 `speech_metadata.style`。环境变量：`TTS_MODEL`（切回旗舰用 `gemini-3.8-flash-tts`）、
+`TTS_LANG`（`auto` = 让模型自己判断语言）、`TTS_STYLE`、`TTS_STYLE_MODE`。
+缓存键带模型、语言和 style，切换任何一项都不会放旧音频。
 
 ## Usage
 
@@ -43,9 +49,10 @@ rm -f "$OGG"
 
 Gemini TTS 支持 inline audio tags 控制情感和风格。**有两种工作模式**，行为不同：
 
-### 模式 A：单标签（director instruction）—— ⚠️ 在 3.8 上会把英文指令念出来
+### 模式 A：单标签（director instruction）—— ⚠️ 在 3.8 上会把英文指令念出来，现只对旧模型生效
 
-只有一个开头标签时，脚本把它改写成 `"Say the following in Chinese, casually:\n你好"`。
+（2026-12-04 起：3.8 及以后的模型不再做这个改写，单标签也原样透传。）
+只有一个开头标签时，旧版脚本把它改写成 `"Say the following in Chinese, casually:\n你好"`。
 **Gemini 3.8 把输入严格当逐字稿**，这句英文会被念出来。2026-12-04 实测
 （转写 + 时长）：单标签 11/11 次念出 `Say the following in Chinese, …` 或标签词，
 音频比同文本长约 2 秒。改成原样透传 `[seriously] 正文` 也不保险，3 次里 2 次念出 "Seriously"。`<voice-summary>[excitement] 搞定！…` 这类单标签语音总结
@@ -92,9 +99,9 @@ Gemini TTS 支持 inline audio tags 控制情感和风格。**有两种工作模
 # 整段一个标签，且 [casually] 不是官方词，多标签场景下还会被丢
 ```
 
-### `--style-mode metadata`（默认，官方 3.8 写法）
+### `--style-mode metadata`（可选，官方 3.8 按段 style 写法，仅供 A/B）
 
-2026-12-04 起默认 `metadata`（Chris 试听后拍板）。要退回旧写法用 `--style-mode inline` 或环境变量 `TTS_STYLE_MODE=inline`。旧写法里单个开头标签会被改写成英文指令、3.8 会把它念出来，这是切换的原因。
+12-04 上午曾短暂作为默认；当天 Chris 定回 inline：一段话里每 20 字左右换一个情绪标签、整段一次请求，不接受一句一个 style 的拆法。
 
 脚本按方括号标签把文本切段，每段一个 content 项，标签翻成英文 `speech_metadata.style`
 （映射表 `STYLE_MAP`，未知标签直接用原词），正文只留干净中文；开头没标签的段用
@@ -108,7 +115,7 @@ Gemini TTS 支持 inline audio tags 控制情感和风格。**有两种工作模
 | Developer API | `POST /v1beta/interactions`，`annotations[{type: speech_metadata, style}]` | 它的 `generateContent` 不认 `speechMetadata` |
 
 两条都走 REST，不依赖 google-genai 版本。都失败就退回 inline 链，最后 Edge。
-缓存 key 带模式名，两种写法不会串。
+缓存 key 带模型、语言、模式和 style，换任何一项都不会串到旧音频。
 
 ## Edge TTS Voices (fallback)
 
