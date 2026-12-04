@@ -144,10 +144,13 @@ def _clean_text_for_tts(text: str) -> str:
 
 # —— 模型与整段风格（2026-12-04）——
 #
-# 默认模型 gemini-3.8-flash-lite-tts：官方给 3.1 preview 指定的替代、面向语音助手，
-# 实测整段总耗时比 3.8 Flash 少约 1/3，Orus 的音色也更接近 3.1 时代
-# （说话人嵌入相似度：Lite↔3.1 0.933，Flash↔3.1 0.898；同模型两次生成之间 0.94–0.97）。
-# 要切回旗舰：TTS_MODEL=gemini-3.8-flash-tts（进程环境变量，改完重启）。
+# 默认模型 gemini-3.8-flash-tts（2026-12-04 15:0x Chris 定）：上午试过 3.8 Flash-Lite，
+# 快约 1/3、Orus 音色也更接近 3.1（说话人嵌入相似度 Lite↔3.1 0.933、Flash↔3.1 0.898，
+# 同模型两次生成之间 0.94–0.97），但实听方括号标签里的情绪基本丢了，Flash 能带出来。
+#
+# 运行时切换不用重启：模型名按 环境变量 TTS_MODEL > 文件 ~/.closecrab/tts_model（第一行）
+# > 默认值 的顺序每次调用现读。改那个文件，下一句话就生效；环境变量会把它钉死，别在
+# 进程环境里设。文件路径可用 TTS_MODEL_FILE 覆盖（测试用）。
 #
 # 方括号情绪标签照旧留在正文里、整段一次请求（Chris 拍板）。官方文档说 3.8 只认
 # 尖括号的瞬时音效标签；实测带 zh-CN 语言码时方括号不会被念出来，语气照样受影响。
@@ -156,13 +159,27 @@ def _clean_text_for_tts(text: str) -> str:
 # TTS_STYLE（可选，默认空）：整段共用的一条短风格描述，走 speech_metadata.style。
 # 3.8 不接受 systemInstruction（实测 400），风格只能放这里。
 
-DEFAULT_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
 _LEGACY_TTS_PREFIXES = ("gemini-2.5-", "gemini-3.1-flash-tts")
 
 
+def _tts_model_file() -> str:
+    return os.path.expanduser(os.environ.get("TTS_MODEL_FILE", "~/.closecrab/tts_model"))
+
+
 def tts_model() -> str:
-    """当前 TTS 模型。所有 Gemini TTS 路径（流式 / LiveKit / 缓存键）都从这里取。"""
-    return os.environ.get("TTS_MODEL", "").strip() or DEFAULT_TTS_MODEL
+    """当前 TTS 模型。所有 Gemini TTS 路径（流式 / LiveKit / 缓存键）都从这里取，每次现读。"""
+    env = os.environ.get("TTS_MODEL", "").strip()
+    if env:
+        return env
+    try:
+        with open(_tts_model_file(), encoding="utf-8") as f:
+            name = f.readline().strip()
+        if name:
+            return name
+    except OSError:
+        pass
+    return DEFAULT_TTS_MODEL
 
 
 def is_legacy_tts_model(model: str) -> bool:
@@ -253,7 +270,7 @@ class GeminiTTS(tts.TTS):
             sample_rate=GEMINI_TTS_SAMPLE_RATE,
             num_channels=GEMINI_TTS_NUM_CHANNELS,
         )
-        self._opts = _TTSOptions(model=model or tts_model(), voice=voice)
+        self._opts = _TTSOptions(model=model or tts_model(), voice=voice)  # LiveKit 插件按会话定型，换模型对新会话生效
         self._client = _build_genai_client(api_key)
 
     @property

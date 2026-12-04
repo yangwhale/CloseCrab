@@ -3,7 +3,7 @@
 
 ## 守的是哪几件事
 
-0. **默认模型 3.8 Flash-Lite，TTS_MODEL 可切；方括号情绪标签留在正文、整段一次请求**
+0. **默认模型 3.8 Flash，TTS_MODEL / ~/.closecrab/tts_model 可切；方括号情绪标签留在正文、整段一次请求**
    （Chris 2026-12-04 拍板）。
 1. **PCM 缓存键带模型和风格。** 2026-12-04 发现：键原来只有「音色＋文本」，
    默认模型从 3.1 preview 换到 3.8 后，≤30 字的短句（工具进度提示）一直命中
@@ -43,13 +43,20 @@ from closecrab.voice import gemini_tts as gt  # noqa: E402
 
 M38, M38L, M31 = "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"
 
-print("\n## 1. 默认模型 = 3.8 Flash-Lite，可用 TTS_MODEL 切换；方括号标签原样保留")
+print("\n## 1. 默认模型 = 3.8 Flash；TTS_MODEL > 文件 > 默认，每次现读；方括号标签原样保留")
+import tempfile  # noqa: E402
+_mf = os.path.join(tempfile.mkdtemp(), "tts_model")
+os.environ["TTS_MODEL_FILE"] = _mf
 os.environ.pop("TTS_MODEL", None)
-check("默认 3.8 Flash-Lite", gt.tts_model() == M38L, gt.tts_model())
-os.environ["TTS_MODEL"] = M38
-check("TTS_MODEL 能切回 Flash", gt.tts_model() == M38)
+check("默认 3.8 Flash", gt.tts_model() == M38, gt.tts_model())
+pathlib.Path(_mf).write_text(M38L + "\n")
+check("文件能切到 Lite（不用重启）", gt.tts_model() == M38L)
+os.environ["TTS_MODEL"] = M31
+check("环境变量优先于文件", gt.tts_model() == M31)
 os.environ["TTS_MODEL"] = "  "
-check("TTS_MODEL 空白 → 默认", gt.tts_model() == M38L)
+check("TTS_MODEL 空白 → 看文件", gt.tts_model() == M38L)
+os.remove(_mf)
+check("文件删掉 → 默认", gt.tts_model() == M38)
 os.environ.pop("TTS_MODEL", None)
 src = "[focus] 好，结果出来了。[thinking] 见 [1]。"
 check("_clean_text_for_tts 不动方括号情绪标签", gt._clean_text_for_tts(src) == src)
@@ -79,7 +86,7 @@ spec = importlib.util.find_spec("closecrab.voice.discord_voice_sidecar")
 sidecar_src = pathlib.Path(spec.origin).read_text()
 try:
     from closecrab.voice.discord_voice_sidecar import _cache_key_for_batch
-    os.environ.pop("TTS_MODEL", None)
+    os.environ["TTS_MODEL"] = M38L
     kdef = _cache_key_for_batch("跑条命令", "Orus")
     os.environ["TTS_MODEL"] = M38
     k38 = _cache_key_for_batch("跑条命令", "Orus")
@@ -112,7 +119,7 @@ calls = re.findall(r"generate_content_stream\(\s*model=model, contents=batch,\s*
 check("两处正式请求都用 config_for_text", len(calls) == 2 and all("config_for_text" in c for c in calls), calls)
 check("LiveKit GeminiTTS 默认也走 tts_model()", "model or tts_model()" in pathlib.Path(gt.__file__).read_text())
 
-print("\n## 5. tts-generate.py：默认 inline、Lite、zh-CN，3.8 上不再做单标签英文改写")
+print("\n## 5. tts-generate.py：默认 inline、3.8 Flash、zh-CN，3.8 上不再做单标签英文改写")
 for k in ("TTS_MODEL", "TTS_LANG", "TTS_STYLE", "TTS_STYLE_MODE"):
     os.environ.pop(k, None)
 p = ROOT / "skills/tts-generator/scripts/tts-generate.py"
@@ -122,19 +129,19 @@ def load_tg():
     spec2.loader.exec_module(m)
     return m
 tg = load_tg()
-check("默认模型 Flash-Lite", tg.TTS_MODEL == M38L, tg.TTS_MODEL)
+check("默认模型 3.8 Flash", tg.TTS_MODEL == M38, tg.TTS_MODEL)
 check("默认语言码 zh-CN", tg.TTS_LANG == "zh-CN", tg.TTS_LANG)
 check("⭐ 3.8：单标签原样透传（不改写成会被念出来的英文指令）",
       tg._build_prompt("[seriously] 显存不够了") == "[seriously] 显存不够了")
 check("多标签原样透传", tg._build_prompt("[a] 一。[b] 二。") == "[a] 一。[b] 二。")
 src_tg = p.read_text()
 check("命令行默认 style-mode 是 inline", 'os.environ.get("TTS_STYLE_MODE", "inline")' in src_tg)
-check("脚本里不再写死模型名（只在注释里提到）",
-      all("gemini-3.8-flash-tts" not in line or line.lstrip().startswith("#") or "rejects" in line
+check("脚本里不再写死模型名（只在注释和默认常量里）",
+      all("gemini-3.8-flash-tts" not in line or line.lstrip().startswith(("#", "_DEFAULT_TTS_MODEL")) or "rejects" in line
           for line in src_tg.splitlines()))
 ka = tg._cache_key("你好", "orus", "gemini", "inline", "")
 kb = tg._cache_key("你好", "orus", "gemini", "inline", "casual, friendly")
-os.environ["TTS_MODEL"] = M38
+os.environ["TTS_MODEL"] = M38L
 tg2 = load_tg()
 kc = tg2._cache_key("你好", "orus", "gemini", "inline", "")
 check("缓存键区分 style", ka != kb)
