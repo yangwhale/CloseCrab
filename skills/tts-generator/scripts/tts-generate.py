@@ -500,7 +500,7 @@ def _generate_beyond(text: str, voice_name: str) -> str | None:
     return wav_path
 
 
-def generate_gemini(text: str, voice: str, style_mode: str = "inline") -> str:
+def generate_gemini(text: str, voice: str, style_mode: str = "metadata") -> str:
     """Generate OGG Opus audio via Gemini 3.8 Flash TTS.
     Order: internal `generate` CLI (cloudtop only) → Vertex AI (ADC) →
     Developer API (api key) → curl REST.
@@ -574,7 +574,7 @@ def main():
         help="Speech rate (Edge TTS only), e.g. '+20%%' or '-10%%'",
     )
     parser.add_argument(
-        "--style-mode", default=os.environ.get("TTS_STYLE_MODE", "inline"),
+        "--style-mode", default=os.environ.get("TTS_STYLE_MODE", "metadata"),
         choices=STYLE_MODES,
         help="Gemini only. inline (default): [tag] text as before. metadata: split on "
              "[tags] and send each segment with speech_metadata.style (env TTS_STYLE_MODE)",
