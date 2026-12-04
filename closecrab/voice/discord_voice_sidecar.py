@@ -1570,7 +1570,7 @@ async def _gemini_tts_stream(text: str):
     cleaned = _clean_text_for_tts(text)
     if not cleaned.strip():
         return
-    model = os.environ.get("TTS_MODEL", "gemini-3.1-flash-tts-preview")
+    model = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
     voice = tts_voice()
     loop_id = id(asyncio.get_running_loop())
     client = _tts_client_per_loop.get(loop_id)
@@ -3404,7 +3404,7 @@ async def _start_agent_session(channel_id: int):
             from .livekit_io import CloseCrabLLM
             from .gemini_tts import GeminiTTS
             voice = tts_voice()
-            model = os.environ.get("TTS_MODEL", "gemini-3.1-flash-tts-preview")
+            model = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
             llm = CloseCrabLLM(_feishu_ref, _feishu_loop, _feishu_open_id)
             tts = GeminiTTS(model=model, voice=voice)
         except Exception:

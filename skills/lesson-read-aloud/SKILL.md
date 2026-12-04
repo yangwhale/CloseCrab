@@ -89,4 +89,4 @@ https://www.closecrab.com/pages/lesson-gs-p1-unit1.html
 ## Files
 
 - `scripts/generate.py` — JSON → page screenshots + per-lesson TTS → multi-tab HTML on CC Pages.
-- Dependencies: `pdftoppm` (poppler-utils), `tts-generator` skill (Gemini 3.1 Flash TTS).
+- Dependencies: `pdftoppm` (poppler-utils), `tts-generator` skill (Gemini 3.8 Flash TTS).

@@ -91,4 +91,4 @@ The first time you generate dictation for a particular student, suggest the user
 ## Files
 
 - `scripts/generate.py` — main entry, JSON → HTML+audio → CC Pages upload.
-- Dependencies: `ffmpeg`, `tts-generator` skill (Gemini 3.1 Flash TTS).
+- Dependencies: `ffmpeg`, `tts-generator` skill (Gemini 3.8 Flash TTS).

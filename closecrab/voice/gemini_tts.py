@@ -142,7 +142,7 @@ def _clean_text_for_tts(text: str) -> str:
     return text.strip()
 
 
-# ⛔⛔ 2026-09-20 事故：`gemini-3.1-flash-tts-preview` 被 Vertex 下架后
+# ⛔⛔ 2026-09-20 事故：当时的 `gemini-3.1-flash-tts-preview` 被 Vertex 下架后（12-04 起默认 `gemini-3.8-flash-tts`）
 #   **不返回 404，而是挂住**。3 个字的请求实测跑了 81 秒才回来。
 #   后果不是「慢」，是**下游的 qwen3 / cloud_tts 兜底链永远走不到** ——
 #   ⭐ 没有超时的调用不会失败，它只会一直等；而「一直等」不触发任何 fallback。
@@ -180,7 +180,7 @@ class GeminiTTS(tts.TTS):
     def __init__(
         self,
         *,
-        model: str = "gemini-3.1-flash-tts-preview",
+        model: str = "gemini-3.8-flash-tts",
         voice: str = "Charon",
         api_key: str | None = None,
     ) -> None:

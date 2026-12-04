@@ -110,7 +110,7 @@ BOT_NAME=$BOT_NAME python3 ~/CloseCrab/scripts/session-status.py
 ```
 用场: "画一张"/"生成个图"/"画 X 示意图"/需可视化讲解。返回 URL 直接插回复。
 
-### 语音（Gemini 3.1 Flash TTS）
+### 语音（Gemini 3.8 Flash TTS）
 ```bash
 OGG=$(~/CloseCrab/skills/tts-generator/scripts/tts-generate.py "[casually] 你好")
 echo "<voice-file>$OGG</voice-file>"

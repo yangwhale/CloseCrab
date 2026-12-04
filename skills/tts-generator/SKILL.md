@@ -1,11 +1,11 @@
 ---
 name: tts-generator
-description: Generate speech audio from text using Gemini 3.1 Flash TTS (with emotion control) or Edge TTS fallback. Use when the user says "/tts", "语音合成", "文字转语音", "念出来", "读出来", "生成语音", "帮我念", "说出来", or when asked to convert text to speech audio.
+description: Generate speech audio from text using Gemini 3.8 Flash TTS (with emotion control) or Edge TTS fallback. Use when the user says "/tts", "语音合成", "文字转语音", "念出来", "读出来", "生成语音", "帮我念", "说出来", or when asked to convert text to speech audio.
 ---
 
-# TTS Generator (Gemini 3.1 Flash TTS)
+# TTS Generator (Gemini 3.8 Flash TTS)
 
-Generate expressive speech audio using Google Gemini 3.1 Flash TTS with emotion/audio tag support. Falls back to Edge TTS if Gemini is unavailable.
+Generate expressive speech audio using Google Gemini 3.8 Flash TTS with emotion/audio tag support. Falls back to Edge TTS if Gemini is unavailable.
 
 ## Usage
 

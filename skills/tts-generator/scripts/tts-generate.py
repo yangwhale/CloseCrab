@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate speech audio using Gemini 3.1 Flash TTS (primary) or Edge TTS (fallback).
+"""Generate speech audio using Gemini 3.8 Flash TTS (primary) or Edge TTS (fallback).
 
 Usage:
     tts-generate.py "你好世界"
@@ -205,7 +205,7 @@ def _generate_gemini_sdk(text: str, voice_name: str, api_key: str) -> bytes | No
         from google import genai
         client = genai.Client(api_key=api_key)
         r = client.models.generate_content(
-            model="gemini-3.1-flash-tts-preview",
+            model="gemini-3.8-flash-tts",
             contents=text,
             config=_tts_config(voice_name),
         )
@@ -227,7 +227,7 @@ def _generate_gemini_vertex(text: str, voice_name: str) -> bytes | None:
         from google import genai
         client = genai.Client(vertexai=True, project=project, location="global")
         r = client.models.generate_content(
-            model="gemini-3.1-flash-tts-preview",
+            model="gemini-3.8-flash-tts",
             contents=text,
             config=_tts_config(voice_name),
         )
@@ -255,7 +255,7 @@ def _generate_gemini_curl(text: str, voice_name: str, api_key: str) -> bytes | N
     try:
         result = subprocess.run(
             ["curl", "-s",
-             "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent",
+             "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",
              "-H", f"x-goog-api-key: {api_key}",
              "-H", "Content-Type: application/json",
              "-d", payload],
@@ -307,7 +307,7 @@ def _generate_beyond(text: str, voice_name: str) -> str | None:
 
 
 def generate_gemini(text: str, voice: str) -> str:
-    """Generate OGG Opus audio via Gemini 3.1 Flash TTS.
+    """Generate OGG Opus audio via Gemini 3.8 Flash TTS.
     Order: internal `generate` CLI (cloudtop only) → Vertex AI (ADC) →
     Developer API (api key) → curl REST.
     Vertex is preferred because generativelanguage.googleapis.com is region-restricted
@@ -369,7 +369,7 @@ def main():
 
     if args.list_voices:
         if args.engine == "gemini":
-            print("Gemini 3.1 Flash TTS voices:")
+            print("Gemini 3.8 Flash TTS voices:")
             for short, full in GEMINI_VOICES.items():
                 print(f"  {short:16s} → {full}")
         else:
