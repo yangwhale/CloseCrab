@@ -92,9 +92,9 @@ Gemini TTS 支持 inline audio tags 控制情感和风格。**有两种工作模
 # 整段一个标签，且 [casually] 不是官方词，多标签场景下还会被丢
 ```
 
-### `--style-mode metadata`（可选开关，官方 3.8 写法）
+### `--style-mode metadata`（默认，官方 3.8 写法）
 
-`--style-mode metadata` 或环境变量 `TTS_STYLE_MODE=metadata`。默认仍是 `inline`（上面 A/B 两种模式）。
+2026-12-04 起默认 `metadata`（Chris 试听后拍板）。要退回旧写法用 `--style-mode inline` 或环境变量 `TTS_STYLE_MODE=inline`。旧写法里单个开头标签会被改写成英文指令、3.8 会把它念出来，这是切换的原因。
 
 脚本按方括号标签把文本切段，每段一个 content 项，标签翻成英文 `speech_metadata.style`
 （映射表 `STYLE_MAP`，未知标签直接用原词），正文只留干净中文；开头没标签的段用
