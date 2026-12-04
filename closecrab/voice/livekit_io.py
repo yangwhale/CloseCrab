@@ -151,7 +151,7 @@ def strip_voice_summary_and_file(text: str) -> str:
     return strip_ask_user(text).strip()
 
 
-# voice 模式情绪标签 — 匹配 Gemini 3.1 Flash TTS 的 inline audio tag 全集
+# voice 模式情绪标签 — 匹配 Gemini 3.8 Flash TTS 的 inline audio tag 全集
 # (官方 200+ 个标签, 全部小写英文单词形式 [foo] 或 [foo-bar])。
 # 用宽匹配: 任意 [lowercase-word] 模式。不会误匹配 markdown link 或代码下标
 # 因为 voice override 严禁列表 / 代码块 / [1] 风格。

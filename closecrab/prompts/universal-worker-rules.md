@@ -189,7 +189,7 @@ python3 ~/CloseCrab/scripts/session-status.py $BOT_NAME [--days N]
 # 图片生成（Gemini 3 Pro Image）
 ~/CloseCrab/skills/imagen-generator/scripts/imagen-generate.sh "prompt" --aspect 16:9
 
-# 语音生成（Gemini 3.1 Flash TTS，15 个声音 + 情绪标签）
+# 语音生成（Gemini 3.8 Flash TTS，15 个声音 + 情绪标签）
 OGG=$(~/CloseCrab/skills/tts-generator/scripts/tts-generate.py "[casually] hello")
 echo "<voice-file>$OGG</voice-file>"   # 飞书 channel 会自动上传为语音消息
 ```
