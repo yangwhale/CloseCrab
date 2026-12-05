@@ -91,7 +91,7 @@ python3 scripts/manager.py list | status laowang | fire laowang
 
 | 风险 | 处理 |
 |---|---|
-| 经理每次醒来都是一次 sonnet 调用，每分钟一次，一天约 1440 次 | 收件箱没有新行时，在探针启动前就短路（watch-task 加 `--skip-if-unchanged <文件>`，文件没变就不起模型）；实际只在有新汇报时花钱 |
+| 经理每次醒来都是一次 sonnet 调用，每分钟一次，一天约 1440 次 | 收件箱没有新行时，在探针启动前就短路（watch-task 加 `--skip-if-unchanged <文件>`，文件没变就不起模型）；实际只在有新汇报时花钱。实现时补了 `--skip-max-idle 600`：经理某轮决定「先攒着」而之后没有新行时，最多 10 分钟也会被叫醒一次（上线当天实测撞到过） |
 | 经理判断失误，把要紧的事压着不报 | `urgent` / `decision` 级别由写入方标注；经理对这两级只能「立刻转」，不能攒 |
 | 主 bot 和经理重复报 | `mark told/decided` + `reported.md`；模板里写死「看到标记就不报」 |
 | 经理被停（违约 / 到期）后没人发现 | `manager.py` 续建时检查上一次退出原因，违约就把最后一次输出写进经验，并告诉主 bot |

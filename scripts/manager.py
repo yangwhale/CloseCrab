@@ -51,6 +51,8 @@ DEFAULT_MAX_AGE = 86400
 # 经理每轮都只回 SKIP，watch-task 的停滞检测（连续 N 轮 SKIP 就往飞书贴「可能卡住了」）
 # 对它没有意义，只会制造一条噪音。设一个到不了的值把它关掉。
 NO_STALL = 10 ** 9
+# 收件箱没变时最多隔多久也叫醒经理一次（它可能上一轮决定先攒着）
+HOLD_MAX = 600
 
 
 def managers_root() -> Path:
@@ -255,10 +257,16 @@ def _run_watch(args: list[str], boss: str) -> dict:
 
 
 def start_watch(name: str, cfg: dict, force: bool = False) -> dict:
+    d = mdir(name)
     args = ["create", "--name", name, "--prompt", build_prompt(name, cfg),
             "--interval", str(cfg["interval"]), "--model", cfg["model"],
             "--notify-bot", cfg["boss_bot"], "--max-age", str(cfg["max_age"]),
             "--stall-after", str(NO_STALL)]
+    if cfg.get("skip_if_unchanged", True):
+        # 文件没变就不起模型；但经理可能这一轮决定「先攒着」——收件箱再没新行的话
+        # 它就永远醒不过来，所以最多隔 HOLD_MAX 秒强制叫醒一次（规范里「最多攒 10 分钟」）
+        args += ["--skip-if-unchanged", str(d / "inbox.jsonl"),
+                 "--skip-max-idle", str(HOLD_MAX)]
     if force:
         args.append("--force")
     return _run_watch(args, cfg["boss_bot"])
@@ -299,6 +307,7 @@ def cmd_hire(a):
         "interval": a.interval,
         "model": a.model,
         "max_age": a.max_age,
+        "skip_if_unchanged": not a.no_skip_if_unchanged,
         "hired_at": now_hkt().isoformat(timespec="seconds"),
     }
     created = []
@@ -365,6 +374,8 @@ def _status(name: str, recent: int) -> dict:
             "interval_sec": doc.get("interval_sec"), "fire_count": doc.get("fire_count"),
             "next_fire_hkt": wt()._hkt(doc.get("next_fire_at")),
             "created_hkt": wt()._hkt(doc.get("created_at")),
+            "skip_if_unchanged": doc.get("skip_if_unchanged"),
+            "unchanged_skips": doc.get("unchanged_skips"),
         })
     if kind != "running":
         out["hint"] = f"经理已停（{why}）。续建：python3 {Path(__file__).resolve()} rehire {name}"
@@ -416,7 +427,7 @@ def cmd_rehire(a):
     stamp = str((doc or {}).get("failed_at") or (doc or {}).get("done_at") or "")
     if kind == "violation" and stamp and stamp != cfg.get("last_learned_failure"):
         learned = append_experience(
-            a.name, f"系统记录：我违约被停（{why[:240]}）。规矩：回复只写 SKIP，汇报一律走命令。")
+            a.name, f"系统记录：{why[:260]}。规矩：回复只写 SKIP，汇报一律走命令。")
         cfg["last_learned_failure"] = stamp
     cfg["rehired_at"] = now_hkt().isoformat(timespec="seconds")
     save_config(a.name, cfg)
@@ -443,6 +454,8 @@ def main(argv=None):
     h.add_argument("--interval", type=int, default=DEFAULT_INTERVAL, help="秒，默认 60")
     h.add_argument("--model", default=DEFAULT_MODEL, help="haiku|sonnet|opus，默认 sonnet")
     h.add_argument("--max-age", type=int, default=DEFAULT_MAX_AGE, help="秒，默认 86400")
+    h.add_argument("--no-skip-if-unchanged", action="store_true",
+                   help="收件箱没变也每轮起模型（默认没变就不起）")
     h.add_argument("--force", action="store_true", help="同名 watch-task 在跑时覆盖")
     h.set_defaults(fn=cmd_hire)
 

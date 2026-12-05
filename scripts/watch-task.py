@@ -33,6 +33,7 @@
   watch-task.py create --name t80 --interval 120 --notify-bot jarvis \\
       --prompt "读 /tmp/t80.log 尾部，判断训练进度。跑完或失败时用 DONE。"
   watch-task.py create --name pool --interval 300 --model sonnet --prompt "..."
+  watch-task.py create --name mgr --interval 60 --skip-if-unchanged ~/inbox.jsonl --prompt "..."
   watch-task.py list
   watch-task.py tick            # cron-daemon 调，不用手动跑
   watch-task.py stop <name>
@@ -178,6 +179,19 @@ def _model_tier(v: str) -> str:
             "请改用 `cron-tool.py add`（见 design §6.5）")
     raise argparse.ArgumentTypeError(
         f"不支持的档位 {v!r}，只能是 {' / '.join(MODEL_TIERS)}")
+
+
+def file_sig(path: str) -> str:
+    """--skip-if-unchanged 用的文件指纹：mtime（纳秒）＋大小。文件不存在也是一种状态。
+
+    不读内容、不算哈希：每 30 秒一次 tick、文件可能几十 MB，stat 足够——
+    写入方追加一行、或探针 touch 一下，mtime 都会变。
+    """
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return "missing"
+    return f"{st.st_mtime_ns}:{st.st_size}"
 
 
 # ── 探针 ────────────────────────────────────────────────────────────────────
@@ -406,6 +420,11 @@ def cmd_create(args):
     }
     if args.test_run_id:
         doc["test_run_id"] = args.test_run_id
+    if args.skip_if_unchanged:
+        # 存绝对路径：tick 跑在 daemon 里，cwd 和 ~ 的展开时机都靠不住
+        doc["skip_if_unchanged"] = os.path.abspath(os.path.expanduser(args.skip_if_unchanged))
+        if args.skip_max_idle:
+            doc["skip_max_idle_sec"] = args.skip_max_idle
     if not claude_bin():
         print(json.dumps({
             "error": f"本机 ({this_host().split('.')[0]}) 找不到 claude 可执行文件，"
@@ -440,6 +459,8 @@ def cmd_create(args):
         "first_fire_hkt": _hkt(doc["next_fire_at"]),
         "notify_bot": doc["notify_bot"],
     }
+    if doc.get("skip_if_unchanged"):
+        out["skip_if_unchanged"] = doc["skip_if_unchanged"]
     if prev_owner and prev_owner != doc["sender"]:
         out["warn"] = (f"--force 顶掉了 {prev_owner} 建的同名任务。"
                        f"需要的话去跟 {prev_owner} 说一声。")
@@ -462,6 +483,9 @@ def cmd_list(args):
             "consecutive_skips": x.get("consecutive_skips"),
             "last_report": (x.get("last_report") or "")[:60],
         })
+        if x.get("skip_if_unchanged"):
+            out[-1]["skip_if_unchanged"] = x["skip_if_unchanged"]
+            out[-1]["unchanged_skips"] = x.get("unchanged_skips") or 0
     print(json.dumps({"tasks": out, "count": len(out)}, ensure_ascii=False))
 
 
@@ -696,10 +720,32 @@ def _run_one(d, name: str, task: dict, cutoff) -> dict:
             return {"name": name, "verdict": "EXPIRED"}
 
     skips = task.get("consecutive_skips") or 0
-    # 老任务库里没有 model 字段，按默认档跑，不需要数据迁移
-    verdict, body = run_probe(task["prompt"], task.get("last_report", ""), skips,
-                              task.get("model") or DEFAULT_MODEL)
-    upd = {"next_fire_at": NOW() + timedelta(seconds=task.get("interval_sec", 120))}
+    upd = {}
+    # --skip-if-unchanged：盯的文件跟上次探针跑时一模一样，就不起模型，直接按 SKIP 记。
+    # 汇报经理这类任务每分钟醒一次，绝大多数时候收件箱没有新行——每次都起一个
+    # sonnet 只为回一句 SKIP，一天一千多次。指纹在**探针启动前**取：探针跑的
+    # 十几秒里文件又变了（新来一行、或探针自己 touch 了），下一轮指纹对不上，照样会醒。
+    watch_file = task.get("skip_if_unchanged")
+    sig = file_sig(watch_file) if watch_file else None
+    # --skip-max-idle：文件再没变，距上次真跑探针超过这么久也起一次。给「探针这轮
+    # 决定先攒着、下一轮再说」的任务兜底——文件不再变的话，它就永远等不到下一轮。
+    max_idle = task.get("skip_max_idle_sec") or 0
+    last_probe = task.get("last_probe_at")
+    idle_due = bool(max_idle and last_probe is not None
+                    and (cutoff - last_probe).total_seconds() >= max_idle)
+    if sig is not None and sig == task.get("skip_sig") and not idle_due:
+        verdict, body, unchanged = "SKIP", "", True
+        upd["unchanged_skips"] = (task.get("unchanged_skips") or 0) + 1
+    else:
+        unchanged = False
+        # 老任务库里没有 model 字段，按默认档跑，不需要数据迁移
+        verdict, body = run_probe(task["prompt"], task.get("last_report", ""), skips,
+                                  task.get("model") or DEFAULT_MODEL)
+        # 探针确实跑完了才记指纹。TIMEOUT 不算：那一轮没看完，下一轮得再看。
+        if sig is not None and verdict in ("SKIP", "REPORT", "MALFORMED"):
+            upd["skip_sig"] = sig
+            upd["last_probe_at"] = NOW()
+    upd["next_fire_at"] = NOW() + timedelta(seconds=task.get("interval_sec", 120))
 
     if verdict == "DONE":
         # inbox 交接和「标记 done」必须一起成功或一起失败，否则两种坏结局二选一：
@@ -760,6 +806,8 @@ def _run_one(d, name: str, task: dict, cutoff) -> dict:
             upd["stall_notified"] = True
 
     ref.update(upd)
+    if unchanged:
+        return {"name": name, "verdict": verdict, "unchanged": True}
     return {"name": name, "verdict": verdict}
 
 
@@ -782,6 +830,10 @@ def main():
     c.add_argument("--test-run-id", help="打上就只在 --dry-run 里出现，绝不真跑（测试夹具专用）")
     c.add_argument("--force", action="store_true",
                    help="同名任务已在运行时覆盖它（默认拒绝，避免顶掉别人的任务）")
+    c.add_argument("--skip-if-unchanged", metavar="FILE",
+                   help="每轮先看这个文件的 mtime＋大小，跟上次探针跑时一样就直接记 SKIP、不起模型")
+    c.add_argument("--skip-max-idle", type=int, default=0, metavar="SEC",
+                   help="配合 --skip-if-unchanged：文件没变但距上次真跑探针已超过 SEC 秒，也起一次（默认 0＝不强制）")
     c.set_defaults(fn=cmd_create)
 
     l = sub.add_parser("list")
