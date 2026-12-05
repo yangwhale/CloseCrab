@@ -72,6 +72,8 @@ python3 scripts/subagent-parallel.py --inline '{"tasks":[{"label":"A","prompt":"
 python3 scripts/cron-tool.py add --target <bot> --in 10m|--cron "0 9 * * MON-FRI" --message "..."
 python3 scripts/cron-tool.py list|remove <id>|tick      # cron-daemon 由第一个 bot 的 run.sh 单例拉起，30s tick
 python3 scripts/session-status.py <bot> [--days N]
+python3 scripts/manager.py hire <name> --boss-bot <bot> | list | status <name> | fire|rehire <name>   # 汇报经理，见 docs/manager-pattern.md
+python3 scripts/manager.py report <name> <来源> info|decision|urgent "<正文>" | mark <name> told|decided "…" | learn <name> "…"
 
 # 运维 / 健康检查
 scripts/boot-autostart.sh [--check]          # 开机自启（三台机器的 @reboot 都调它）；幂等，随时可手动跑验证
