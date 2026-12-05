@@ -42,3 +42,7 @@ $M rehire laowang       # 按 config.json 重建 watch-task；上次违约被停
 - 经理的回复只能是 `SKIP`，汇报一律走 `inbox-send` 交给主 bot。回复里写别的，连续三次会被 watch-task 停掉。
 - `status` / `list` 发现 watch-task 已停（到期、违约、出错）会给出 `rehire` 命令。到期是正常的（max-age 24 h），续建即可。
 - 经理每轮都只回 `SKIP`，所以 `hire` 把 watch-task 的停滞检测关掉了（`--stall-after` 设成到不了的值），不会往飞书贴「可能卡住了」。
+- 省钱：`hire` 默认给 watch-task 带 `--skip-if-unchanged <inbox.jsonl> --skip-max-idle 600`。收件箱的 mtime＋大小
+  跟上次探针跑时一样就不起模型、直接记 SKIP；只在有新汇报时花钱。经理决定「先攒着」时会 `touch` 收件箱让下一轮再醒；
+  万一它忘了，最多 10 分钟也会被强制叫醒一次。`--no-skip-if-unchanged` 关掉这条。
+- `status` 里 `unchanged_skips` 是省下的探针次数。
