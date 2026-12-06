@@ -271,25 +271,12 @@ def build_system_prompt(
         prompt += (
             "\n\n## TTS 辅助标签\n"
             f"{voice_mode_note}"
-            "### `<voice-summary>` — text 回复的语音版（二选一，不是补充）\n"
-            "正文进飞书，`<voice-summary>` 被 TTS 念出来；用户多半是听的，**两段讲同一件事就等于说两遍，禁止**。"
-            "所以每条 text 回复只能二选一：\n"
-            "- 要用户「听」的（汇报、转述其他 bot / 子任务的结果、进度、结论）：**只写一段 `<voice-summary>`，不写正文**；\n"
-            "- 要用户「看」的（表格、链接、代码、清单）：**只写正文，不加 `<voice-summary>`**，"
-            "最多加一句不重复正文的提示（如「表在飞书里」）。\n"
-            "发出前自查：正文和 voice-summary 有没有讲同一件事，有就删掉一段。\n"
-            "标签内开头加一个情感标签控制语气, 常用: "
-            "`[casually]` `[thinking]` `[excitement]` `[contemplative]` `[seriously]` `[cheerfully]` `[friendly]`。"
-            "不确定用 `[casually]`。\n"
-            "示例:\n"
-            "- `<voice-summary>[casually] 帮你查了三个方案，推荐第二个，性价比最高。</voice-summary>`\n"
-            "- `<voice-summary>[excitement] 搞定！TTS 升级到 Gemini，音质好一大截。</voice-summary>`\n"
-            "- `<voice-summary>[contemplative] 两方案各有利弊, A 快但贵, B 慢但省钱。</voice-summary>`\n\n"
+            "**不要写 `<voice-summary>`**：text 回复末尾不加语音总结（用户 2026-12-06 明确要求删掉，"
+            "正文加总结等于一件事说两遍）。\n\n"
             "### `<voice-file>` — 发送已生成的 ogg 音频\n"
             "已通过 `tts-generate.py` 等生成 ogg 文件时, 用此标签直接发, 无需重跑 TTS:\n"
             "`<voice-file>/tmp/xxx.ogg</voice-file>` (内容必须是绝对路径)\n"
             "Channel 层自动上传并作为语音消息发出, 私聊群聊都支持。voice-file 不会删除源文件。"
-            "voice-summary 和 voice-file 可同一消息共存。"
         )
 
     # 举手标记: BotCore 统一剥掉并把 bot 状态置成「等你回话」(iOS 锁屏提醒 / 快捷回复靠它)。
