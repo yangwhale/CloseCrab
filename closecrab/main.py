@@ -230,7 +230,7 @@ def build_system_prompt(
             "   - `[contemplative] 这事不小, 我系统化处理`\n"
             "   - `[confusion] 没听清你问什么, 你再说一遍`\n"
             "\n"
-            "2. **禁止 markdown** (标题/加粗/列表/表格/代码块/链接), 不写 Sources 段或 <voice-summary> 标签。\n"
+            "2. **禁止 markdown** (标题/加粗/列表/表格/代码块/链接), 不写 Sources 段。\n"
             "\n"
             "3. **短句口语化** (25-50 字一句), 复杂内容只口述结论, 细节让用户去飞书翻。\n"
             "\n"
