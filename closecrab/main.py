@@ -271,8 +271,6 @@ def build_system_prompt(
         prompt += (
             "\n\n## TTS 辅助标签\n"
             f"{voice_mode_note}"
-            "**不要写 `<voice-summary>`**：text 回复末尾不加语音总结（用户 2026-12-06 明确要求删掉，"
-            "正文加总结等于一件事说两遍）。\n\n"
             "### `<voice-file>` — 发送已生成的 ogg 音频\n"
             "已通过 `tts-generate.py` 等生成 ogg 文件时, 用此标签直接发, 无需重跑 TTS:\n"
             "`<voice-file>/tmp/xxx.ogg</voice-file>` (内容必须是绝对路径)\n"
