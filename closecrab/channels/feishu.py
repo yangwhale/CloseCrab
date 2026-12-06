@@ -2417,6 +2417,9 @@ class FeishuChannel(Channel):
                     asyncio.create_task(self._send_voice_summary(chat_id, spoken))
             elif voice_text:
                 asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
+            elif result.strip():
+                asyncio.create_task(self._send_voice_summary(
+                    chat_id, self._markdown_to_speech(result)))
 
         # Inbox 回执允许 ~8000 字（firestore_inbox.mark_done 还会冸底到 10000）。
         # 以前是 2000，给 MCP 多源调研这种长结果会被切掉 sub-agent 报告末尾。
@@ -3323,6 +3326,9 @@ class FeishuChannel(Channel):
                     asyncio.create_task(self._send_voice_summary(chat_id, result))
                 elif voice_text:
                     asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
+                elif result:
+                    asyncio.create_task(self._send_voice_summary(
+                        chat_id, self._markdown_to_speech(result)))
                 await self._send_ask_options_card(chat_id, open_id)
 
         asyncio.run_coroutine_threadsafe(_handle(), self._loop)
@@ -4300,6 +4306,9 @@ class FeishuChannel(Channel):
                     asyncio.create_task(self._send_voice_summary(chat_id, result))
                 elif voice_text and user_key not in self._text_voice_mode_users:
                     asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
+                elif result:
+                    asyncio.create_task(self._send_voice_summary(
+                        chat_id, self._markdown_to_speech(result)))
                 # bot 举手且带了推荐答案：正文后面补一张按钮卡。
                 await self._send_ask_options_card(chat_id, user_key)
             else:
@@ -5049,6 +5058,31 @@ class FeishuChannel(Channel):
                     os.unlink(ogg_path)
                 except OSError:
                     pass
+
+    @staticmethod
+    def _markdown_to_speech(text: str) -> str:
+        """文字回复去掉格式后念出来（2026-12-06 起 text 回复不再写 <voice-summary>，由这里兜底出声）。
+
+        丢掉代码块、表格、分隔线和裸链接（念出来没意义，眼睛看飞书就行），
+        去掉标题井号、加粗 / 斜体 / 行内代码标记、列表前缀，[文字](链接) 只留文字。
+        """
+        if not text or not text.strip():
+            return ""
+        t = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+        lines = []
+        for line in t.splitlines():
+            s = line.strip()
+            if s.startswith("|") or s in ("---", "***", "___"):
+                continue
+            s = re.sub(r"\[([^\]]+)\]\((?:https?://)[^)]+\)", r"\1", s)
+            s = re.sub(r"https?://\S+", "", s)
+            s = re.sub(r"^#{1,6}\s*", "", s)
+            s = re.sub(r"^(?:[-*+]|\d+\.)\s+", "", s)
+            s = s.replace("**", "").replace("__", "").replace("`", "")
+            lines.append(s)
+        out = "\n".join(lines)
+        out = re.sub(r"\n{3,}", "\n\n", out).strip()
+        return out
 
     @staticmethod
     def _keep_tagged_paragraphs_for_tts(text: str) -> str:
@@ -6284,6 +6318,9 @@ class FeishuChannel(Channel):
             asyncio.create_task(self._send_voice_summary(chat_id, text))
         elif voice_text:
             asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
+        elif text:
+            asyncio.create_task(self._send_voice_summary(
+                chat_id, self._markdown_to_speech(text)))
 
     @property
     def restart_requested(self) -> bool:
