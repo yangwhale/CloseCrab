@@ -198,6 +198,7 @@ def build_prompt(name: str, cfg: dict) -> str:
     display = cfg.get("display_name") or name
     inbox, cursor, reported, profile = (d / "inbox.jsonl", d / "cursor", d / "reported.md",
                                         d / "profile.md")
+    roster = d / "team.md"
     send = (f'BOT_NAME={boss} python3 {INBOX_SEND} {boss} "[{display}汇报] <正文>"')
     style = f"\n额外口吻要求：{cfg['style']}。" if cfg.get("style") else ""
     return f"""【输出契约，最重要】你的回复第一行必须是且只能是四个字母 SKIP，前面不能有任何字、空行或标点。汇报一律通过执行命令发出，绝不写在回复正文里。违反契约三次你就会被系统停掉。
@@ -216,6 +217,7 @@ def build_prompt(name: str, cfg: dict) -> str:
 - 没有新行，或新行都属于「不说」类 → 执行 `echo N > {cursor}`（N 换成具体数字）。
 - 有值得说的 → 写好正文，执行上面的汇报命令，再往 {reported} 追加一行，再执行 `echo N > {cursor}`。lvl=urgent / decision 的行（未被第 4 条覆盖）必须这一轮就报，不能攒。
 - 想再攒一点 → 不更新 cursor，执行 `touch {inbox}`（收件箱没变化时系统不会叫醒你），同一批最多攒 10 分钟。
+- 巡检（收件箱有没有新行都要做）：若存在花名册 {roster}，看它末尾「巡检记录」最新一条的时间；距今 ≥ 10 分钟就按花名册「去哪看动静」逐条查每条线的最新信号，在巡检记录里追加一行「<时间> <线名>：<最新信号>，<有没有进展>」（只留最近 20 条）。某条线超过 30 分钟没有任何信号、作业排不上 / 反复被抢 / 失败、或看到风险（磁盘快满、预订快开始没排格、空余不够、结论矛盾）→ 用汇报命令发「【催】…」或「【风险】…」。距上次给老板的盘点 ≥ 30 分钟且没有别的汇报 → 发一段各线盘点（在干什么、卡在哪、何时出数）。
 做完以上动作后，回复只写：SKIP"""
 
 
