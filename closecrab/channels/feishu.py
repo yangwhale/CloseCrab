@@ -2420,6 +2420,10 @@ class FeishuChannel(Channel):
             elif result.strip():
                 asyncio.create_task(self._send_voice_summary(
                     chat_id, self._markdown_to_speech(result)))
+            # inbox / 定时器触发的回复里举手（<ask-user> 带推荐答案）也补按钮卡。
+            # 之前只有用户直接发消息、点卡片、后台回报三条路径会补，经理转来的「需拍板」
+            # 回复因此一直没有按钮（Chris 2026-12-06：「他怎么不弹出那个选择的按钮？」）。
+            await self._send_ask_options_card(chat_id, user_key)
 
         # Inbox 回执允许 ~8000 字（firestore_inbox.mark_done 还会冸底到 10000）。
         # 以前是 2000，给 MCP 多源调研这种长结果会被切掉 sub-agent 报告末尾。
