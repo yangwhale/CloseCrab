@@ -107,7 +107,7 @@
 
 | topic | 谁发 | 谁收 | 含义 | 客户端 |
 |---|---|---|---|---|
-| `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（16 kHz 单声道 AAC，`audio/mp4`，`.m4a`） | ✅ |
+| `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），以及 Apple Watch 大按钮（手表录好 → WatchConnectivity `transferFile` 给手机 → 手机 `CCVoiceNote.upload`）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（16 kHz 单声道 AAC，`audio/mp4`，`.m4a`） | ✅ |
 
 ⚠️ **2026-12-07 起：手机上的「按住说话」不再开麦给语音助手，改成录一段发给 bot。**
 跟飞书里直接推一条语音消息走同一条路：bot 进程里的 `livekit_out`
@@ -125,7 +125,8 @@
 - **没有回执**（字节流单向；RPC 的 15 KiB 上限装不下录音）。所以**转写失败时服务端主动说出来**：
   飞书里一行文字 ＋ 从这张嘴念一句「刚才那段语音没识别出来」—— App 里听得见。
 - topic 用 `cc.` 不用 `lk.`：`lk.*` 是 LiveKit 自家的命名空间。
-- Mac 全局热键和 Apple Watch 的按住说话**没改**，仍是开 / 闭麦（给语音助手）。
+- Apple Watch 大按钮同日也改成这条：手表本地录、经手机转发，服务端看到的跟手机说话条完全一样（同一个 app identity、同一个 topic）。
+- 只有 Mac 全局热键**没改**，仍是开 / 闭麦（给语音助手）。
 
 ---
 
