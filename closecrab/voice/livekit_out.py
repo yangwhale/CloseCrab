@@ -934,8 +934,51 @@ def _archive_app_voice(path: str, root: str | None = None, keep: int | None = No
         return None
 
 
-async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool:  # noqa: ANN001
-    """【在飞书的 loop 里跑】存档 → 转写 → 回显 → 注入。失败要说出来。返回是否注入了。临时文件最后删。"""
+#: 转写结果回给发送方 App 的数据消息 topic（2026-12-07：App 聊天框里把文字挂到对应的语音气泡下面）。
+#: 载荷 JSON `{"id": <App 发来时的字节流 id>, "status": "ok"|"no_voice"|"failed", "text": "..."}`，
+#: reliable，只发给那位发送方。
+_TRANSCRIPT_TOPIC = "cc.voice.transcript"
+
+
+def _transcript_payload(clip_id: str, status: str, text: str) -> str:
+    return _json.dumps({"id": clip_id, "status": status, "text": text if status == "ok" else ""},
+                       ensure_ascii=False, separators=(",", ":"))
+
+
+def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> None:
+    """【任意线程】把转写结果发回给发送方 App。没连上 / 没有 id 就算了（这一路是旁路）。"""
+    if not clip_id or not _connected or _loop is None or _loop.is_closed():
+        return
+    payload = _transcript_payload(clip_id, status, text)
+
+    async def _do() -> None:
+        try:
+            await _room.local_participant.publish_data(
+                payload.encode("utf-8"), reliable=True, topic=_TRANSCRIPT_TOPIC,
+                destination_identities=[sender])
+        except Exception as e:  # noqa: BLE001
+            log.warning("转写结果回传 App 失败: %s", e)
+
+    try:
+        _loop.call_soon_threadsafe(lambda: _loop.create_task(_do()) if _room is not None else None)
+    except RuntimeError:
+        pass
+
+
+async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str, notify=None) -> bool:  # noqa: ANN001
+    """【在飞书的 loop 里跑】存档 → 转写 → 回显 → 注入。失败要说出来。返回是否注入了。临时文件最后删。
+
+    `notify(status, text)`：转写一出结果就调（回传给 App 聊天框，见 `_publish_transcript`），
+    ok / no_voice / failed 都调；它自己负责线程切换，异常不影响主流程。
+    """
+    def _tell_app(status: str, text: str) -> None:
+        if notify is None:
+            return
+        try:
+            notify(status, text)
+        except Exception as e:  # noqa: BLE001
+            log.warning("转写结果回传回调异常: %s", e)
+
     try:
         try:
             await asyncio.get_running_loop().run_in_executor(None, _archive_app_voice, path)
@@ -949,6 +992,7 @@ async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool: 
             text, status = "", "failed"
         if status == "ok" and not text:
             status = "no_voice"
+        _tell_app(status, text)
         if status != "ok":
             # 没人声（静音判据或 STT 返回空）和转写失败分开说；两种都**不注入** ——
             # 2026-12-07 一段静音被转写成一大段无关解说词，注入进去 bot 就认真回答了一段幻觉。
@@ -1056,7 +1100,8 @@ async def _deliver_voice(reader, sender: str) -> bool:  # noqa: ANN001
         log.warning("App 语音落盘失败: %s", e)
         return False
 
-    coro = _voice_to_bot(feishu, open_id, chat_id, path)
+    coro = _voice_to_bot(feishu, open_id, chat_id, path,
+                         notify=lambda st, tx: _publish_transcript(sender, sid, st, tx))
     try:
         fut = asyncio.run_coroutine_threadsafe(coro, f_loop)
     except Exception as e:      # noqa: BLE001  —— 飞书 loop 已关等
