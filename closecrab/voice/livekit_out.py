@@ -954,9 +954,6 @@ async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool: 
             # 2026-12-07 一段静音被转写成一大段无关解说词，注入进去 bot 就认真回答了一段幻觉。
             no_voice = status == "no_voice"
             log.warning("App 语音%s: %s", "没人声" if no_voice else "转写失败", path)
-            if no_voice:
-                # 12-07 负责人定：没人声就静默，飞书不写、嘴不念（App 端自己会提示「没听到声音」）。
-                return False
             written = ("🎤 CloseCrab App 这段语音里没听到声音" if no_voice
                        else "⚠️ CloseCrab App 的语音没识别出来，请再说一遍或改打字")
             try:
@@ -964,7 +961,8 @@ async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool: 
             except Exception as e:  # noqa: BLE001
                 log.warning("App 语音失败提示发飞书失败: %s", e)
             speak = getattr(feishu, "_send_voice_summary", None)
-            if speak is not None:
+            # 12-07 负责人定：没人声只在飞书写一行，不念（不往 App 推语音）；转写失败才念。
+            if speak is not None and not no_voice:
                 try:
                     await speak(chat_id, _VOICE_NO_VOICE_SPOKEN if no_voice else _VOICE_FAIL_SPOKEN)
                 except Exception as e:  # noqa: BLE001

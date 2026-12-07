@@ -3561,8 +3561,8 @@ class FeishuChannel(Channel):
                 # 传统 worker：下载并 STT
                 voice_text = await self._process_audio(message)
                 if voice_text is None:
-                    # 没人声就静默（12-07 负责人定）：不回提示、不进对话，只留日志
-                    log.info("飞书语音没人声，静默忽略 (chat=%s)", chat_id)
+                    if chat_id:
+                        await self._async_send_text(chat_id, "🎤 没听到声音（这段语音里没有清晰的人声）")
                     return ""
                 if voice_text:
                     if chat_id:
