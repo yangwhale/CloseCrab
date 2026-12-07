@@ -947,22 +947,42 @@ def _transcript_payload(clip_id: str, status: str, text: str) -> str:
 
 def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> None:
     """【任意线程】把转写结果发回给发送方 App。没连上 / 没有 id 就算了（这一路是旁路）。"""
-    if not clip_id or not _connected or _loop is None or _loop.is_closed():
+    if not _connected or _loop is None or _loop.is_closed():
         return
-    payload = _transcript_payload(clip_id, status, text)
+    payload = _transcript_payload(clip_id, status, text) if clip_id else None
 
     async def _do() -> None:
         try:
-            await _room.local_participant.publish_data(
-                payload.encode("utf-8"), reliable=True, topic=_TRANSCRIPT_TOPIC,
-                destination_identities=[sender])
+            if payload is not None:   # 老版 App 不带 id：只发下面那行聊天框回显
+                await _room.local_participant.publish_data(
+                    payload.encode("utf-8"), reliable=True, topic=_TRANSCRIPT_TOPIC,
+                    destination_identities=[sender])
         except Exception as e:  # noqa: BLE001
             log.warning("转写结果回传 App 失败: %s", e)
+        # 12-07 负责人：飞书里回显什么，App 聊天框左边（bot 一侧）就显示什么。
+        # 走 LiveKit 的 lk.transcription 文本流 —— App 的聊天框（session.messages）本来就收它，
+        # 不用改 App。
+        line = _echo_line(status, text)
+        try:
+            await _room.local_participant.send_text(
+                line, topic="lk.transcription", destination_identities=[sender],
+                attributes={"lk.transcription_final": "true", "lk.segment_id": f"ccv-{clip_id or id(line)}"})
+        except Exception as e:  # noqa: BLE001
+            log.warning("回显到 App 聊天框失败: %s", e)
 
     try:
         _loop.call_soon_threadsafe(lambda: _loop.create_task(_do()) if _room is not None else None)
     except RuntimeError:
         pass
+
+
+def _echo_line(status: str, text: str) -> str:
+    """App 聊天框里那行回显，跟飞书里的写法一致。"""
+    if status == "ok" and text:
+        return f"📱🎤 CloseCrab 语音：{text}"
+    if status == "no_voice":
+        return "🎤 CloseCrab App 这段语音里没听到声音"
+    return "⚠️ CloseCrab App 的语音没识别出来，请再说一遍或改打字"
 
 
 async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str, notify=None) -> bool:  # noqa: ANN001
