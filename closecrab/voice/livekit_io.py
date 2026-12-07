@@ -916,7 +916,7 @@ def _build_stt():
         kwargs = dict(
             model=os.environ.get("STT_MODEL", "chirp_3"),
             languages=[os.environ.get("STT_LANGUAGE", "cmn-Hans-CN")],
-            location=os.environ.get("STT_LOCATION", "asia-southeast1"),
+            location=os.environ.get("STT_LOCATION", "us"),
             interim_results=True,
             use_streaming=True,
             spoken_punctuation=False,
@@ -934,8 +934,9 @@ def _build_stt():
         return _lk_google.STT(**kwargs)
 
     if provider == "chirp3":
-        # asia-southeast1 是 chirp_3 + 中文当前唯一可用 region (2026-05 实测确认).
-        # global / us-* 都报 "model does not exist", 别动除非确认你的语种在别处可用.
+        # 2026-12-07 起默认 us: chirp_3 中文在 asia-southeast1 已返回 403 "no longer generally
+        # available in region asia-southeast1"; us（us-speech.googleapis.com）同步和流式都实测可用。
+        # (2026-05 时还只有 asia-southeast1 能用 —— 可用区会变, 403 就先换区再查别的.)
         # STT_PHRASE_BOOST: "1" / "true" / "default" → 上 chirp_phrases.default_phrases()
         # 内置词表 (Gemini/Claude/Higcp/粤海街道 等); 其他值或 unset → 关掉 adaptation.
         boost_flag = (os.environ.get("STT_PHRASE_BOOST") or "").strip().lower()
@@ -944,7 +945,7 @@ def _build_stt():
             model=os.environ.get("STT_MODEL", "chirp_3"),
             language=os.environ.get("STT_LANGUAGE", "cmn-Hans-CN"),
             project=os.environ.get("GOOGLE_CLOUD_PROJECT"),
-            location=os.environ.get("STT_LOCATION", "asia-southeast1"),
+            location=os.environ.get("STT_LOCATION", "us"),
             phrases=phrases,
         )
     if provider == "funasr":

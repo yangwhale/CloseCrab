@@ -880,9 +880,67 @@ _VOICE_FAIL_SPOKEN = "[seriously] 刚才那段语音没识别出来，麻烦再�
 _VOICE_NO_VOICE_SPOKEN = "[casually] 没听到声音，你再按住说一遍。"
 
 
-async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool:  # noqa: ANN001
-    """【在飞书的 loop 里跑】转写 → 回显 → 注入。失败要说出来。返回是否注入了。临时文件最后删。"""
+#: App 语音原件留最近多少段（复盘「静音被编成一段话」这类误判用）。
+_VOICE_ARCHIVE_KEEP = 20
+_VOICE_ARCHIVE_ROOT = os.path.expanduser("~/voice-regression/audio")
+
+
+def _archive_app_voice(path: str, root: str | None = None, keep: int | None = None) -> str | None:
+    """把 App 发来的一段原样存一份，**总共只留最近 `keep` 段**。返回存下的 wav 路径，失败 None。
+
+    规格跟飞书语音语料（`FeishuChannel._archive_voice_corpus`）一样：`app-<日期>/NNN.wav` ＋
+    `NNN.json`，48 kHz 单声道，**先 wav 后 json**（推送进程拿 json 当 wav 写完的判据）；
+    另外留一份原始 m4a（`NNN.m4a`），重放到 STT 时跟线上收到的字节完全一样。
+    2026-12-07 静音被转写成解说词那几段没留下来，没法复盘 —— 这个就是补那个洞。不受 STT_AB_DEBUG 控制。
+    """
+    import glob
+    import json as _j
+    import shutil
+    import subprocess
+    import wave
+    from datetime import datetime
+    root = root or _VOICE_ARCHIVE_ROOT
+    keep = _VOICE_ARCHIVE_KEEP if keep is None else keep
     try:
+        day = datetime.now().strftime("%Y%m%d")
+        out = os.path.join(root, f"app-{day}")
+        os.makedirs(out, exist_ok=True)
+        # 序号取已有最大值 + 1，不能数文件个数 —— 删旧的之后个数会变小，新的就覆盖了别人
+        nums = [int(os.path.basename(f)[:3]) for f in glob.glob(os.path.join(out, "[0-9][0-9][0-9].json"))]
+        seq = max(nums, default=0) + 1
+        wav = os.path.join(out, f"{seq:03d}.wav")
+        subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", path,
+                        "-ac", "1", "-ar", "48000", wav], check=True, timeout=30)
+        shutil.copyfile(path, os.path.join(out, f"{seq:03d}{os.path.splitext(path)[1] or '.m4a'}"))
+        with wave.open(wav) as w:
+            dur = w.getnframes() / w.getframerate()
+        with open(os.path.join(out, f"{seq:03d}.json"), "w") as f:
+            _j.dump({"seq": seq, "dur_sec": round(dur, 2), "source": "closecrab-app",
+                     "bytes": os.path.getsize(path),
+                     "wall": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, f)
+        # 只留最近 keep 段：按 json 的修改时间排（跨日期目录）
+        metas = sorted(glob.glob(os.path.join(root, "app-*", "*.json")), key=os.path.getmtime)
+        for m in metas[:-keep] if keep > 0 else metas:
+            base = m[:-5]
+            for f in glob.glob(base + ".*"):
+                try:
+                    os.unlink(f)
+                except OSError:
+                    pass
+        log.info("App 语音已存档: %s (%.1fs)", wav, dur)
+        return wav
+    except Exception as e:  # noqa: BLE001
+        log.warning("App 语音存档失败（不影响转写）: %s", e)
+        return None
+
+
+async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool:  # noqa: ANN001
+    """【在飞书的 loop 里跑】存档 → 转写 → 回显 → 注入。失败要说出来。返回是否注入了。临时文件最后删。"""
+    try:
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, _archive_app_voice, path)
+        except Exception as e:  # noqa: BLE001
+            log.warning("App 语音存档异常: %s", e)
         try:
             text, status = await feishu.transcribe_audio_file(path)
             text = (text or "").strip()
