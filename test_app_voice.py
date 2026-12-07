@@ -247,19 +247,19 @@ def test_content_pure():
 
 # ── 6. 失败路径 ────────────────────────────────────────────────────────
 
-def test_no_voice_is_told_and_not_injected():
-    """2026-12-07：静音被转写成一大段无关解说词 —— 没人声必须说「没听到声音」、绝不注入。"""
+def test_no_voice_is_silent_and_not_injected():
+    """2026-12-07：静音被转写成一大段无关解说词 —— 没人声绝不注入；负责人定：也不提示、不念，静默。"""
+    import time
     for fk in (FakeFeishu(stt="", status="no_voice"), FakeFeishu(stt="  "), FakeFeishu(stt=None),
                FakeFeishu(stt="", status="ok")):          # 状态说 ok 但文字是空 ⇒ 也当没人声
         reset()
         b = Bridge(feishu=fk)
         try:
             assert deliver()[0] is True
-            assert b.wait(lambda: fk.spoken)
+            assert b.wait(lambda: fk.paths and not os.path.exists(fk.paths[0][0]))   # 处理完（临时文件已清）
+            time.sleep(0.2)
             assert fk.calls == []
-            assert any("没听到声音" in t for _, t in fk.sent), fk.sent
-            assert fk.spoken[0][1] == M._VOICE_NO_VOICE_SPOKEN and fk.spoken[0][1].startswith("[")
-            assert b.wait(lambda: not os.path.exists(fk.paths[0][0]))
+            assert fk.sent == [] and fk.spoken == []
         finally:
             b.close()
 
