@@ -970,10 +970,13 @@ async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool: 
             return False
         # 回显跟飞书语音消息那行「🎤 语音识别: …」同一个用意：合成消息不进聊天记录，
         # 不回显的话飞书里只看得见 bot 的回复，看不见自己说了什么、识别得对不对。
-        try:
-            await feishu.send_message(chat_id, f"📱🎤 CloseCrab 语音：{text}")
-        except Exception as e:  # noqa: BLE001
-            log.warning("App 语音回显到飞书失败（不影响注入）: %s", e)
+        # 回显不挡注入：实测飞书发消息约 0.85 s，串行等它会让 bot 晚 0.85 s 才开始想。
+        async def _echo():
+            try:
+                await feishu.send_message(chat_id, f"📱🎤 CloseCrab 语音：{text}")
+            except Exception as e:  # noqa: BLE001
+                log.warning("App 语音回显到飞书失败（不影响注入）: %s", e)
+        asyncio.create_task(_echo())
         await feishu.inject_synthetic_text(open_id, chat_id, _voice_content(text, _hkt_now()),
                                            source="closecrab-app-voice", voice=True)
         return True
