@@ -109,6 +109,10 @@ class Bridge:
         self.loop.close()
 
 
+import tempfile as _tf
+M._VOICE_ARCHIVE_ROOT = _tf.mkdtemp(prefix="cc-voice-archive-test-")   # 别往真语料目录里写
+
+
 def reset():
     M.set_chat_bridge(None)
     M._voice_seen = None
@@ -310,6 +314,38 @@ def test_feishu_side_wiring():
     assert "in_voice_mode = _injected_voice or user_key in self._text_voice_mode_users" in src
     assert "if not _injected_voice:" in src
     assert "if in_voice_mode and result:" in src
+
+
+def _m4a(path, sec=1.0, freq=440):
+    import subprocess
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"sine=frequency={freq}:duration={sec}", "-ac", "1", "-ar", "16000", "-c:a", "aac", path],
+                   check=True)
+
+
+def test_archive_keeps_last_n(tmp_path):
+    import glob
+    import json as _json
+    src = str(tmp_path / "in.m4a")
+    _m4a(src)
+    root = str(tmp_path / "arch")
+    for _ in range(5):
+        assert M._archive_app_voice(src, root=root, keep=3)
+        time.sleep(0.02)
+    metas = sorted(glob.glob(os.path.join(root, "app-*", "*.json")))
+    assert len(metas) == 3
+    d = os.path.dirname(metas[0])
+    names = sorted(os.listdir(d))
+    assert names == ["003.json", "003.m4a", "003.wav", "004.json", "004.m4a", "004.wav",
+                     "005.json", "005.m4a", "005.wav"], names
+    meta = _json.load(open(metas[-1]))
+    assert meta["source"] == "closecrab-app" and 0.9 < meta["dur_sec"] < 1.2
+
+
+def test_archive_failure_is_none(tmp_path):
+    p = tmp_path / "bad.m4a"
+    p.write_bytes(b"junk")
+    assert M._archive_app_voice(str(p), root=str(tmp_path / "a")) is None
 
 
 def test_contract_doc():

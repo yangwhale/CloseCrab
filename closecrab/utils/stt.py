@@ -76,9 +76,8 @@ def pcm_has_voice(samples, rate: int = VAD_RATE) -> bool:
     return loud >= VOICE_MIN_DBFS and (loud - quiet) >= VOICE_MIN_DYNAMIC_DB
 
 
-def audio_has_voice(file_path: str):
-    """解码音频文件判有没有人声。返回 True / False；判不了（ffmpeg 失败等）返回 None，调用方当有声处理。"""
-    import array
+def decode_pcm16k(file_path: str):
+    """任意音频 → 16 kHz 单声道 s16le 字节。失败返回 None。"""
     import subprocess
     try:
         r = subprocess.run(
@@ -87,17 +86,36 @@ def audio_has_voice(file_path: str):
             capture_output=True, timeout=30, check=True,
         )
     except Exception as e:  # noqa: BLE001
-        log.warning("静音判定：解码失败，当有声处理: %s", e)
+        log.warning("解码失败: %s", e)
         return None
     pcm = r.stdout
+    return pcm[: len(pcm) // 2 * 2]
+
+
+def pcm_voice_verdict(pcm: bytes) -> bool:
+    """s16le 字节判有没有人声，**每段都打一行日志**（时长、p95、p10、结论）—— 判错时复盘靠它。"""
+    import array
     samples = array.array("h")
-    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    samples.frombytes(pcm)
+    db = sorted(frame_dbfs(samples))
     voiced = pcm_has_voice(samples)
-    if not voiced:
-        db = sorted(frame_dbfs(samples))
-        log.info("静音判定：无人声 (%.1fs, p95=%.1f dBFS, p10=%.1f dBFS)",
-                 len(samples) / VAD_RATE, _percentile(db, 0.95), _percentile(db, 0.10))
+    log.info("静音判定：%s (%.1fs, p95=%.1f dBFS, p10=%.1f dBFS, 门槛 p95>=%.0f 且起伏>=%.0f dB)",
+             "有声" if voiced else "无人声", len(samples) / VAD_RATE,
+             _percentile(db, 0.95), _percentile(db, 0.10), VOICE_MIN_DBFS, VOICE_MIN_DYNAMIC_DB)
     return voiced
+
+
+def audio_has_voice(file_path: str):
+    """解码音频文件判有没有人声。返回 True / False；判不了（ffmpeg 失败等）返回 None，调用方当有声处理。
+
+    ⚠️ 2026-12-07 实测这道能量门**拦不住手机录的静音**：手机麦克风的自动增益把安静房间的底噪
+    放大到 p95 过 -45、起伏也过 8 dB。所以它只是「省一次调用」的前置，真正判无人声靠
+    chirp_3（静音、白噪声都返回空，见 `_transcribe_chirp3`）。
+    """
+    pcm = decode_pcm16k(file_path)
+    if pcm is None:
+        return None
+    return pcm_voice_verdict(pcm)
 
 
 #: 模型被要求「没有人声就输出空字符串」时，偶尔会把这句话字面输出。这些都当空。
@@ -107,6 +125,34 @@ _EMPTY_ECHOES = {'""', "''", "“”", "空字符串", "空", "（空）", "(空
 def normalize_transcript(text) -> str:
     t = (text or "").strip()
     return "" if t in _EMPTY_ECHOES else t
+
+
+_chirp_adaptation_cache = None
+_chirp_clients: dict = {}
+
+
+def _chirp_adaptation():
+    """`closecrab/voice/chirp_phrases.py` 的内置术语表 → SpeechAdaptation（跟实时语音那条同一份词表）。"""
+    global _chirp_adaptation_cache
+    if _chirp_adaptation_cache is None:
+        import importlib.util
+        import os
+        from google.cloud.speech_v2.types import cloud_speech
+        # 直接按文件加载，不 import closecrab.voice 包（那个包的模块会拉 livekit 依赖）。
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "voice", "chirp_phrases.py")
+        spec = importlib.util.spec_from_file_location("_cc_chirp_phrases", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        phrases = []
+        for value, boost in mod.default_phrases():
+            kw = {"value": value}
+            if boost is not None:
+                kw["boost"] = float(boost)
+            phrases.append(cloud_speech.PhraseSet.Phrase(**kw))
+        _chirp_adaptation_cache = cloud_speech.SpeechAdaptation(phrase_sets=[
+            cloud_speech.SpeechAdaptation.AdaptationPhraseSet(
+                inline_phrase_set=cloud_speech.PhraseSet(phrases=phrases, boost=10.0))])
+    return _chirp_adaptation_cache
 
 
 # Lazy-loaded model singletons
@@ -178,6 +224,8 @@ class STTEngine:
                 return self._transcribe_whisper(file_path), False
             elif self._engine == "gemini":
                 return self._transcribe_gemini(file_path), False
+            elif self._engine == "chirp3":
+                return self._transcribe_chirp3(file_path), False
             elif self._engine == "funasr":
                 return self._transcribe_funasr(file_path), False
             else:
@@ -185,6 +233,15 @@ class STTEngine:
         except Exception as e:
             log.warning(f"Transcription failed ({self._engine}): {e}")
             # fallback chain
+            if self._engine == "chirp3":
+                # chirp3 出错（不是返回空）才兜底到 Gemini。返回空 = 没人声，不兜底 ——
+                # 兜底给大模型就又给了它编的机会。
+                log.info("Falling back to Gemini...")
+                try:
+                    return self._transcribe_gemini(file_path), False
+                except Exception as e2:
+                    log.warning(f"Gemini fallback also failed: {e2}")
+                return "", True
             if self._engine == "gemini":
                 log.info("Falling back to Chirp 2...")
                 try:
@@ -277,6 +334,55 @@ class STTEngine:
         log.info(f"Chirp 2 transcribed: {text[:100]}...")
         return text
 
+    def _transcribe_chirp3(self, file_path: str) -> str:
+        """Speech-to-Text v2 的 chirp_3（同步 recognize），带 `chirp_phrases` 术语提示。
+
+        2026-12-07 换上它的理由：Gemini 是大模型，没人声时会编（静音、底噪都被编成过一大段
+        Claude Code 的「教程」）；chirp_3 是正经 ASR，纯静音、-35 / -25 dB 白噪声都返回空串，
+        真实语音反而转得更准（「CCTW」都对）。**返回空 = 没人声**，调用方不兜底。
+
+        - location 默认 `us`（`CHIRP3_LOCATION` 可改）：chirp_3 中文在 asia-southeast1 已返回 403
+          「no longer generally available」
+        - 先用 ffmpeg 解成 16 kHz LINEAR16 再送，不依赖服务端认不认 m4a
+        - 同步 recognize 上限 60 秒音频；超了抛异常走 Gemini 兜底（App 最长录 120 秒）
+        """
+        import os
+        from google.api_core.client_options import ClientOptions
+        from google.cloud import speech_v2
+        from google.cloud.speech_v2.types import cloud_speech
+
+        pcm = decode_pcm16k(file_path)
+        if pcm is None:
+            raise RuntimeError("chirp3: 解码失败")
+        if len(pcm) == 0:
+            return ""
+        if len(pcm) > 60 * VAD_RATE * 2:
+            raise RuntimeError(f"chirp3: 音频 {len(pcm) / VAD_RATE / 2:.0f}s 超过同步识别 60s 上限")
+
+        loc = os.environ.get("CHIRP3_LOCATION", "us")
+        # 客户端复用：每次新建要重做 gRPC 握手，实测多 0.5 s 上下。
+        key = (loc, self._project)
+        client = _chirp_clients.get(key)
+        if client is None:
+            client = speech_v2.SpeechClient(client_options=ClientOptions(
+                api_endpoint=f"{loc}-speech.googleapis.com", quota_project_id=self._project))
+            _chirp_clients[key] = client
+        config = cloud_speech.RecognitionConfig(
+            explicit_decoding_config=cloud_speech.ExplicitDecodingConfig(
+                encoding=cloud_speech.ExplicitDecodingConfig.AudioEncoding.LINEAR16,
+                sample_rate_hertz=VAD_RATE, audio_channel_count=1),
+            language_codes=["cmn-Hans-CN"],
+            model="chirp_3",
+            features=cloud_speech.RecognitionFeatures(enable_automatic_punctuation=True),
+            adaptation=_chirp_adaptation(),
+        )
+        resp = client.recognize(request=cloud_speech.RecognizeRequest(
+            recognizer=f"projects/{self._project}/locations/{loc}/recognizers/_",
+            config=config, content=pcm))
+        text = "".join(r.alternatives[0].transcript for r in resp.results if r.alternatives).strip()
+        log.info(f"Chirp 3 transcribed: {text[:100]}..." if text else "Chirp 3 transcribed: <无人声>")
+        return text
+
     def _transcribe_gemini(self, file_path: str) -> str:
         """用 Gemini 3 Flash 多模态模型转写音频文件（理解语义，自动纠正同音字）。"""
         from google import genai
@@ -306,7 +412,10 @@ class STTEngine:
         prompt = (
             "请将这段语音精确转录为简体中文文字。"
             "只输出转录文字，不要加任何解释、标点符号说明或额外内容。"
-            "如果语音中包含英文技术术语（如 GPU、TPU、Claude Code 等），保留英文原文。"
+            # ⚠️ 别在这里举具体术语当例子（原来写了「GPU、TPU、Claude Code 等」）：
+            # 2026-12-07 静音 / 底噪被编成的几段话全围着「Claude Code」转 —— 模型没东西可转时
+            # 会顺着提示词里的词往下编。
+            "英文技术术语保留英文原文。"
             # 2026-12-07：静音被「转写」成一大段无关解说词。没人声时必须明确允许它什么都不说。
             "如果音频里没有清晰的人声（只有静音、噪声、音乐），只输出空字符串，不要编造任何内容。"
         )

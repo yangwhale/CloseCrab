@@ -231,3 +231,99 @@ def test_feishu_voice_message_uses_checked():
 
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__]))
+
+
+# ── chirp3（2026-12-07 改用正经 ASR：静音 / 白噪声返回空，不编） ─────────
+
+class C3(S.STTEngine):
+    def __init__(self, chirp="你好", chirp_raises=False, gemini="大模型编的"):
+        super().__init__(engine="chirp3", project="p")
+        self.chirp, self.chirp_raises, self.gemini = chirp, chirp_raises, gemini
+        self.calls = []
+
+    def _transcribe_chirp3(self, path):
+        self.calls.append("chirp3")
+        if self.chirp_raises:
+            raise RuntimeError("403")
+        return self.chirp
+
+    def _transcribe_gemini(self, path):
+        self.calls.append("gemini")
+        return self.gemini
+
+    def _transcribe_chirp2(self, path):
+        raise AssertionError("chirp3 不该落到 chirp2")
+
+    def _transcribe_whisper(self, path):
+        raise AssertionError("chirp3 不该落到 whisper")
+
+
+def test_chirp3_ok(monkeypatch):
+    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    e = C3()
+    assert e.transcribe_checked("x") == ("你好", "ok") and e.calls == ["chirp3"]
+
+
+def test_chirp3_empty_is_no_voice_and_never_asks_gemini(monkeypatch):
+    """⭐ 空 = 没人声。绝不兜底给 Gemini —— 兜底就又给了大模型编的机会。"""
+    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    e = C3(chirp="")
+    assert e.transcribe_checked("x") == ("", "no_voice")
+    assert e.calls == ["chirp3"]
+
+
+def test_chirp3_error_falls_back_to_gemini_only(monkeypatch):
+    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    e = C3(chirp_raises=True, gemini="兜底结果")
+    assert e.transcribe_checked("x") == ("兜底结果", "ok")
+    assert e.calls == ["chirp3", "gemini"]
+
+
+def test_chirp3_error_and_gemini_error_is_failed(monkeypatch):
+    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+
+    class C3b(C3):
+        def _transcribe_gemini(self, path):
+            raise RuntimeError("vertex down")
+    assert C3b(chirp_raises=True).transcribe_checked("x") == ("", "failed")
+
+
+def test_chirp3_long_audio_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "decode_pcm16k", lambda p: b"\0\0" * (61 * 16000))
+    with pytest.raises(RuntimeError, match="60s"):
+        S.STTEngine(engine="chirp3", project="p")._transcribe_chirp3("x")
+
+
+def test_chirp3_source_pins():
+    src = open("closecrab/utils/stt.py", encoding="utf-8").read()
+    seg = src[src.index("def _transcribe_chirp3"):src.index("def _transcribe_gemini")]
+    assert 'model="chirp_3"' in seg and '"cmn-Hans-CN"' in seg
+    assert 'os.environ.get("CHIRP3_LOCATION", "us")' in seg      # asia-southeast1 已 403
+    assert "adaptation=_chirp_adaptation()" in seg
+    assert "LINEAR16" in seg
+
+
+def test_chirp_adaptation_loads_builtin_phrases():
+    a = S._chirp_adaptation()
+    phrases = [p.value for p in a.phrase_sets[0].inline_phrase_set.phrases]
+    assert len(phrases) > 100 and "CloseCrab" in phrases
+
+
+def test_gemini_prompt_has_no_concrete_term_examples():
+    """静音被编成的几段话全围着「Claude Code」转 —— 提示词里不许再举具体术语。"""
+    src = open("closecrab/utils/stt.py", encoding="utf-8").read()
+    seg = src[src.index("prompt = ("):src.index("audio_part = ")]
+    prompt_lines = [ln for ln in seg.splitlines() if ln.strip().startswith('"')]
+    joined = "".join(prompt_lines)
+    for w in ("Claude Code", "GPU", "TPU"):
+        assert w not in joined, w
+    assert "英文技术术语保留英文原文" in joined
+
+
+def test_every_clip_logged(caplog):
+    import logging as _l
+    with caplog.at_level(_l.INFO, logger="closecrab.utils.stt"):
+        S.pcm_voice_verdict(speechlike().tobytes())
+        S.pcm_voice_verdict(silence().tobytes())
+    msgs = [r.getMessage() for r in caplog.records if "静音判定" in r.getMessage()]
+    assert len(msgs) == 2 and "有声" in msgs[0] and "无人声" in msgs[1] and "p95=" in msgs[0]
