@@ -81,6 +81,7 @@
 | topic | 谁发 | 谁收 | 含义 |
 |---|---|---|---|
 | `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹 |
+| `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
 

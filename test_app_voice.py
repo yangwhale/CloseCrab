@@ -359,3 +359,39 @@ def test_contract_doc():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main(["-q", __file__]))
+
+
+# ── 转写结果回传 App（cc.voice.transcript，App 聊天框把文字挂到语音气泡下面）──────
+
+def test_transcript_sent_back_for_each_status(monkeypatch):
+    for fk, want in [(FakeFeishu(stt="帮我看下明天天气"), ("ok", "帮我看下明天天气")),
+                     (FakeFeishu(stt="", status="no_voice"), ("no_voice", "")),
+                     (FakeFeishu(stt="", status="failed"), ("failed", ""))]:
+        reset()
+        got = []
+        monkeypatch.setattr(M, "_publish_transcript", lambda s, i, st, tx: got.append((s, i, st, tx)))
+        b = Bridge(feishu=fk)
+        try:
+            assert deliver(sid="CLIP-1")[0] is True
+            assert b.wait(lambda: got)
+            assert got == [(GOOD, "CLIP-1", want[0], want[1])], got
+        finally:
+            b.close()
+
+
+def test_transcript_payload_shape():
+    import json as _j
+    assert _j.loads(M._transcript_payload("A", "ok", "你好")) == {"id": "A", "status": "ok", "text": "你好"}
+    assert _j.loads(M._transcript_payload("A", "no_voice", "幻觉")) == {"id": "A", "status": "no_voice", "text": ""}
+    assert M._TRANSCRIPT_TOPIC == "cc.voice.transcript"
+
+
+def test_publish_transcript_noop_when_not_connected():
+    M._connected = False
+    M._publish_transcript(GOOD, "A", "ok", "x")          # 不抛
+    M._publish_transcript(GOOD, "", "ok", "x")
+
+
+def test_contract_doc_has_transcript_topic():
+    doc = open("docs/livekit-cross-end-contract.md", encoding="utf-8").read()
+    assert "`cc.voice.transcript`" in doc
