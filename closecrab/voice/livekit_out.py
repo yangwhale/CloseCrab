@@ -959,9 +959,11 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
                     destination_identities=[sender])
         except Exception as e:  # noqa: BLE001
             log.warning("转写结果回传 App 失败: %s", e)
-        # 12-07 负责人：飞书里回显什么，App 聊天框左边（bot 一侧）就显示什么。
-        # 走 LiveKit 的 lk.transcription 文本流 —— App 的聊天框（session.messages）本来就收它，
-        # 不用改 App。
+        # 新版 App（带 clip id）把转写直接写进自己那个语音气泡里，再回显一行就是同一句话两遍
+        # （负责人 12-07 22:51 要去重）。只给老版 App（不带 id、收不到上面那条）补聊天框回显。
+        if payload is not None:
+            return
+        # 走 LiveKit 的 lk.transcription 文本流 —— 老版 App 的聊天框（session.messages）本来就收它。
         line = _echo_line(status, text)
         try:
             await _room.local_participant.send_text(
