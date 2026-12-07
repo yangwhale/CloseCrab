@@ -978,6 +978,40 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
         pass
 
 
+_TAG_RE = re.compile(r"\[[^\[\]\n]{1,24}\]\s*")
+
+
+def _reply_line(text: str) -> str:
+    """App 聊天框左边显示的那条回复：把念给 TTS 的情感标签剥掉。"""
+    s = re.sub(r"[ \t]+", " ", _TAG_RE.sub("", text))
+    return re.sub(r"\n\s*\n\s*", "\n\n", s).strip()
+
+
+def publish_reply_text(text: str, fid: str) -> None:
+    """【任意线程】bot 一条完整回复开播时，把文字也发进 App 聊天框（左边、bot 一侧）。
+
+    负责人 12-07 23:0x：聊天框里只有自己的语音条、看不到 bot 回了什么，像在自言自语。
+    走 `lk.transcription` 文本流（App 的 session.messages 本来就收），发给房间里所有人。
+    没连上就算了，这一路是旁路。
+    """
+    line = _reply_line(text)
+    if not line or not _connected or _loop is None or _loop.is_closed():
+        return
+
+    async def _do() -> None:
+        try:
+            await _room.local_participant.send_text(
+                line, topic="lk.transcription",
+                attributes={"lk.transcription_final": "true", "lk.segment_id": f"ccr-{fid}"})
+        except Exception as e:  # noqa: BLE001
+            log.warning("回复文字发到 App 聊天框失败: %s", e)
+
+    try:
+        _loop.call_soon_threadsafe(lambda: _loop.create_task(_do()) if _room is not None else None)
+    except RuntimeError:
+        pass
+
+
 def _echo_line(status: str, text: str) -> str:
     """App 聊天框里那行回显，跟飞书里的写法一致。"""
     if status == "ok" and text:

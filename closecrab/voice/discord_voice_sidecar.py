@@ -2241,6 +2241,14 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
         _tts_active = False
         return
 
+    # 一条完整回复（有 fid）开播时，文字也进 App 聊天框（工具提示音那一档不发）。
+    if fid and outs["livekit"]:
+        try:
+            from . import livekit_out
+            livekit_out.publish_reply_text(text, fid)
+        except Exception:
+            log.debug("回复文字发 App 失败", exc_info=True)
+
     def _fanout(stereo: bytes) -> None:
         playback.feed(stereo)
 
