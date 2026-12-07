@@ -698,6 +698,10 @@ class FeishuChannel(Channel):
         # (b) 整段 reply 文本走 TTS 合成一条 ogg 语音消息发飞书
         # 跟 /voice livekit 通话是两套独立流程, 这套不需要 webrtc / 浏览器.
         self._text_voice_mode_users: set[str] = self._load_voice_mode_users()
+        # 外部注入时声明「这条是用嘴说的」的合成消息 id（CloseCrab App 按住说话）。
+        # 处理时按语音模式走（[channel: voice] + 整段 TTS），不管主人有没有开文字语音模式；
+        # 处理到就移除。见 inject_synthetic_text(voice=True)。
+        self._voice_injected_ids: set[str] = set()
         # user_key -> asyncio.Future（交互式工具回复等待）
         self._pending_input: dict[str, asyncio.Future] = {}
         # 缓存最近的审批/问题卡片（按钮点击后用于保留内容）
@@ -1802,16 +1806,23 @@ class FeishuChannel(Channel):
         await self._handle_message_async(synthetic_event)
 
     async def inject_synthetic_text(self, open_id: str, chat_id: str, text: str,
-                                    source: str = "zello-stt"):
+                                    source: str = "zello-stt", voice: bool = False):
         """外部注入一条文字消息到消息处理流程，当作 open_id 在 chat_id 里发的一条私聊。
 
-        通用接口，调用方有 Zello PTT（`zello_voice_sidecar`）和 CloseCrab App 的文字消息
-        （`livekit_out`，LiveKit `lk.chat`）。`source` 只用来拼合成消息 id 和打日志，
-        方便在日志里分清是谁注入的；默认值保持 Zello 原来的 `zello-stt-<毫秒>`。
+        通用接口，调用方有 Zello PTT（`zello_voice_sidecar`）、CloseCrab App 的文字消息
+        （`livekit_out`，LiveKit `lk.chat`）和 App 的按住说话（`livekit_out`，`cc.voice`）。
+        `source` 只用来拼合成消息 id 和打日志，方便在日志里分清是谁注入的；
+        默认值保持 Zello 原来的 `zello-stt-<毫秒>`。
+
+        `voice=True`：这条是用嘴说的（已经过 STT），`text` 自带完整的头
+        （`[channel: voice]` 开头）。处理时强制走语音模式 —— 不再套一层
+        `[channel: ...]` 头、整段回复送 TTS —— 跟主人有没有开文字语音模式无关。
         """
         import time as _t
         _t0 = _t.monotonic()
         synthetic_id = f"{source}-{int(_t.time() * 1000)}"
+        if voice:
+            self._voice_injected_ids.add(synthetic_id)
         fake_data = {
             "schema": "2.0",
             "header": {
@@ -3919,12 +3930,19 @@ class FeishuChannel(Channel):
             # voice mode → [channel: voice] 走口语 + 情绪标签 + TTS;
             # 否则     → [channel: text]  走正常 markdown 文字.
             # 时刻都有标签, 避免"有时有有时无"让模型困惑.
-            in_voice_mode = user_key in self._text_voice_mode_users
-            _channel_tag = "voice" if in_voice_mode else "text"
-            from datetime import datetime, timezone, timedelta
-            _hkt = datetime.now(timezone(timedelta(hours=8)))
-            _hkt_str = _hkt.strftime("%Y-%m-%d %H:%M HKT")
-            content = f"[channel: {_channel_tag}]\n[当前时间: {_hkt_str}]\n" + content
+            #
+            # 例外: 外部注入、声明了「用嘴说的」的合成消息 (App 按住说话, 见
+            # inject_synthetic_text(voice=True)) 自带完整的 [channel: voice] 头,
+            # 这里强制语音模式且不再套第二层头 —— 套了第一行就成了 [channel: text]。
+            _injected_voice = message_id in self._voice_injected_ids
+            self._voice_injected_ids.discard(message_id)
+            in_voice_mode = _injected_voice or user_key in self._text_voice_mode_users
+            if not _injected_voice:
+                _channel_tag = "voice" if in_voice_mode else "text"
+                from datetime import datetime, timezone, timedelta
+                _hkt = datetime.now(timezone(timedelta(hours=8)))
+                _hkt_str = _hkt.strftime("%Y-%m-%d %H:%M HKT")
+                content = f"[channel: {_channel_tag}]\n[当前时间: {_hkt_str}]\n" + content
 
             # 日志
             _log = self._log_buffer
@@ -4305,10 +4323,10 @@ class FeishuChannel(Channel):
                 # summary 退化为可选副产品.
                 # 注: result 已 strip 掉 <voice-summary> / <voice-file> 标签
                 # (extract_* 已在上面调过), 这里拿到的是干净正文.
-                if user_key in self._text_voice_mode_users and result:
+                if in_voice_mode and result:
                     # voice mode: 主回复本身就是语音输出，不再额外推 voice-summary
                     asyncio.create_task(self._send_voice_summary(chat_id, result))
-                elif voice_text and user_key not in self._text_voice_mode_users:
+                elif voice_text and not in_voice_mode:
                     asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
                 elif result:
                     asyncio.create_task(self._send_voice_summary(
@@ -5312,6 +5330,17 @@ class FeishuChannel(Channel):
             log.info(f"Voice file sent to {chat_id}: {file_path}")
         except Exception as e:
             log.warning(f"Voice file send failed: {e}")
+
+    async def transcribe_audio_file(self, path: str) -> str:
+        """转写一个本地音频文件 —— 跟飞书语音消息同一个 STT 引擎、同一条语料存档旁路。
+
+        给 CloseCrab App 的按住说话用（`livekit_out`，LiveKit `cc.voice`）：App 录好一段
+        发过来，走的就是飞书语音消息那条「下载 → 存档 → STT」的后半段。
+        失败返回空串（STTEngine 自己有 fallback 链，链也走完了才是空）。不删文件，调用方删。
+        """
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._archive_voice_corpus, path)
+        return (await loop.run_in_executor(None, self._stt.transcribe, path)) or ""
 
     async def _process_audio(self, message) -> str:
         """下载并转写语音消息。"""

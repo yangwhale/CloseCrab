@@ -103,6 +103,30 @@
 - 两边都开着（语音助手没重启、还在接 `lk.chat`）时，**同一句话会被两边各处理一次**。
   部署顺序：先重启语音助手关掉它那边，再重启 bot。
 
+## 3c. 字节流（LiveKit byte stream，带 topic）
+
+| topic | 谁发 | 谁收 | 含义 | 客户端 |
+|---|---|---|---|---|
+| `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（16 kHz 单声道 AAC，`audio/mp4`，`.m4a`） | ✅ |
+
+⚠️ **2026-12-07 起：手机上的「按住说话」不再开麦给语音助手，改成录一段发给 bot。**
+跟飞书里直接推一条语音消息走同一条路：bot 进程里的 `livekit_out`
+（`_register_voice_stream` → `_deliver_voice`）收下、落临时文件，在飞书频道的 loop 里用
+**飞书语音消息同一个 STT 引擎**（`FeishuChannel.transcribe_audio_file`，按 bot 配置的
+`stt_engine`）转文字，飞书里回显一行 `📱🎤 CloseCrab 语音：…`，再用
+`inject_synthetic_text(..., voice=True)` 注入，头部
+`[channel: voice]` / `[当前时间: …]` / `[from: CloseCrab App · 按住说话]`。
+`voice=True` 让飞书频道**强制按语音模式处理这一条**（不再套第二层 `[channel: text]` 头、
+整段回复送 TTS），跟主人有没有开文字语音模式无关。回复的呈现跟 `lk.chat` 一样
+（飞书文字 ＋ TTS 从这张嘴播回 App）。
+
+- 发送方校验、按 stream id 10 分钟去重，跟 `lk.chat` 同一套（去重账本分开记）。
+- < 512 字节当空录音丢；> 5 MB 整段丢、飞书里说一声。客户端自己丢 < 0.5 秒的、最长录 120 秒。
+- **没有回执**（字节流单向；RPC 的 15 KiB 上限装不下录音）。所以**转写失败时服务端主动说出来**：
+  飞书里一行文字 ＋ 从这张嘴念一句「刚才那段语音没识别出来」—— App 里听得见。
+- topic 用 `cc.` 不用 `lk.`：`lk.*` 是 LiveKit 自家的命名空间。
+- Mac 全局热键和 Apple Watch 的按住说话**没改**，仍是开 / 闭麦（给语音助手）。
+
 ---
 
 ## 怎么选：RPC / 属性 / 数据消息
