@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
+import re
 import os
 import subprocess
 import sys
@@ -98,6 +100,9 @@ def main() -> None:
     ap.add_argument("--to", help="open_id / chat_id，默认取 voice_mode_users[0]")
     ap.add_argument("--id-type", default=None, help="open_id 或 chat_id，默认按 --to 前缀推断")
     ap.add_argument("--voice", help="ogg/opus 文件，作为语音消息发出（可与文本同时给）")
+    ap.add_argument("--card", action="store_true",
+                    help="按 markdown 渲染成卡片（表格转原生表格）；正文含 markdown 表格时自动开启")
+    ap.add_argument("--plain", action="store_true", help="强制纯文本（要原样复制的草稿用这个）")
     args = ap.parse_args()
 
     text = sys.stdin.read() if args.text == "-" else args.text
@@ -129,12 +134,22 @@ def main() -> None:
         .app_id(cfg["app_id"]).app_secret(cfg["app_secret"]) \
         .log_level(lark.LogLevel.ERROR).build()
     if text:
+        # 纯文本消息里飞书不渲染 markdown，表格会变成一堆竖线；含表格就走 bot 回复同款卡片
+        has_table = re.search(r"^\s*\|.*\|\s*$\n^\s*\|[\s:|-]+\|\s*$", text, re.M) is not None
+        if (args.card or has_table) and not args.plain:
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+            from closecrab.channels.feishu import FeishuChannel
+            msg_type = "interactive"
+            content = json.dumps(FeishuChannel._build_reply_card(text), ensure_ascii=False)
+        else:
+            msg_type = "text"
+            content = json.dumps({"text": text}, ensure_ascii=False)
         req = CreateMessageRequest.builder() \
             .receive_id_type(id_type) \
             .request_body(
                 CreateMessageRequestBody.builder()
-                .receive_id(target).msg_type("text")
-                .content(json.dumps({"text": text}, ensure_ascii=False)).build()
+                .receive_id(target).msg_type(msg_type)
+                .content(content).build()
             ).build()
         resp = client.im.v1.message.create(req)
         if not resp.success():
