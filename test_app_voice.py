@@ -216,14 +216,15 @@ def test_suffix():
 
 # ── 5. 成功路径 ────────────────────────────────────────────────────────
 
-def test_success_echo_then_inject_and_file_removed():
+def test_success_inject_and_echo_and_file_removed():
     reset()
     b = Bridge(open_id="ou_owner", chat_id="oc_dm")
     try:
         assert deliver(mime="audio/mp4")[0] is True
-        assert b.wait(lambda: b.feishu.calls)
+        assert b.wait(lambda: b.feishu.calls and b.feishu.sent)
         f = b.feishu
-        assert f.order == ["stt", "send", "inject"]
+        # 回显改成后台任务、不挡注入：先转写，注入和回显都要发生（先后不限）
+        assert f.order[0] == "stt" and sorted(f.order[1:]) == ["inject", "send"]
         path, data = f.paths[0]
         assert data == AUDIO and path.endswith(".m4a")
         assert b.wait(lambda: not os.path.exists(path))
