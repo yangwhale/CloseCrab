@@ -247,8 +247,8 @@ def test_content_pure():
 
 # ── 6. 失败路径 ────────────────────────────────────────────────────────
 
-def test_no_voice_is_silent_and_not_injected():
-    """2026-12-07：静音被转写成一大段无关解说词 —— 没人声绝不注入；负责人定：也不提示、不念，静默。"""
+def test_no_voice_text_only_not_spoken_not_injected():
+    """2026-12-07：静音被转写成一大段无关解说词 —— 没人声绝不注入；负责人定：飞书写一行、但不念（不往 App 推语音）。"""
     import time
     for fk in (FakeFeishu(stt="", status="no_voice"), FakeFeishu(stt="  "), FakeFeishu(stt=None),
                FakeFeishu(stt="", status="ok")):          # 状态说 ok 但文字是空 ⇒ 也当没人声
@@ -259,7 +259,9 @@ def test_no_voice_is_silent_and_not_injected():
             assert b.wait(lambda: fk.paths and not os.path.exists(fk.paths[0][0]))   # 处理完（临时文件已清）
             time.sleep(0.2)
             assert fk.calls == []
-            assert fk.sent == [] and fk.spoken == []
+            assert any("没听到声音" in t for _, t in fk.sent), fk.sent   # 飞书写一行
+            assert fk.spoken == []                                      # 但不念
+
         finally:
             b.close()
 
