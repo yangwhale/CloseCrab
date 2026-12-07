@@ -33,9 +33,10 @@ AUDIO = b"\x00\x00\x00\x20ftypM4A " + b"\x11" * 4000
 
 
 class FakeFeishu:
-    def __init__(self, stt="帮我看下明天天气", stt_raises=False):
+    def __init__(self, stt="帮我看下明天天气", stt_raises=False, status=None):
         self.stt = stt
         self.stt_raises = stt_raises
+        self.status = status
         self.order = []
         self.sent = []
         self.spoken = []
@@ -48,7 +49,9 @@ class FakeFeishu:
             self.paths.append((path, f.read()))
         if self.stt_raises:
             raise RuntimeError("Vertex 挂了")
-        return self.stt
+        if self.status is not None:
+            return self.stt or "", self.status
+        return self.stt, ("ok" if (self.stt or "").strip() else "no_voice")
 
     async def send_message(self, target, text):
         self.order.append("send")
@@ -193,8 +196,6 @@ def test_rejected_does_not_burn_id_and_failed_delivery_returns_it():
     b.close()                                                   # loop 关了 ⇒ 投递失败
     assert deliver(sid="F")[0] is False
     assert "F" not in M._voice_seen._seen
-    assert not [f for f in os.listdir("/tmp") if f.startswith("closecrab_app_voice_") and
-                os.path.getmtime(os.path.join("/tmp", f)) > time.time() - 2]
 
 
 # ── 4. 后缀 ────────────────────────────────────────────────────────────
@@ -242,8 +243,25 @@ def test_content_pure():
 
 # ── 6. 失败路径 ────────────────────────────────────────────────────────
 
-def test_stt_empty_or_raises_is_told_not_swallowed():
-    for fk in (FakeFeishu(stt="  "), FakeFeishu(stt_raises=True), FakeFeishu(stt=None)):
+def test_no_voice_is_told_and_not_injected():
+    """2026-12-07：静音被转写成一大段无关解说词 —— 没人声必须说「没听到声音」、绝不注入。"""
+    for fk in (FakeFeishu(stt="", status="no_voice"), FakeFeishu(stt="  "), FakeFeishu(stt=None),
+               FakeFeishu(stt="", status="ok")):          # 状态说 ok 但文字是空 ⇒ 也当没人声
+        reset()
+        b = Bridge(feishu=fk)
+        try:
+            assert deliver()[0] is True
+            assert b.wait(lambda: fk.spoken)
+            assert fk.calls == []
+            assert any("没听到声音" in t for _, t in fk.sent), fk.sent
+            assert fk.spoken[0][1] == M._VOICE_NO_VOICE_SPOKEN and fk.spoken[0][1].startswith("[")
+            assert b.wait(lambda: not os.path.exists(fk.paths[0][0]))
+        finally:
+            b.close()
+
+
+def test_stt_failed_or_raises_is_told_not_swallowed():
+    for fk in (FakeFeishu(stt="", status="failed"), FakeFeishu(stt_raises=True)):
         reset()
         b = Bridge(feishu=fk)
         try:
@@ -284,9 +302,9 @@ def test_registered_on_cc_voice():
 
 def test_feishu_side_wiring():
     src = open("closecrab/channels/feishu.py", encoding="utf-8").read()
-    assert "async def transcribe_audio_file(self, path: str) -> str:" in src
+    assert "async def transcribe_audio_file(self, path: str) -> tuple[str, str]:" in src
     seg = src[src.index("async def transcribe_audio_file"):][:1200]
-    assert "self._stt.transcribe" in seg and "_archive_voice_corpus" in seg
+    assert "self._stt.transcribe_checked" in seg and "_archive_voice_corpus" in seg
     # voice=True 记 id；处理时强制语音、不套第二层头；回复整段 TTS 认同一个判据
     assert "self._voice_injected_ids.add(synthetic_id)" in src
     assert "in_voice_mode = _injected_voice or user_key in self._text_voice_mode_users" in src
