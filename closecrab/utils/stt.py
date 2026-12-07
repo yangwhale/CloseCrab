@@ -23,6 +23,92 @@ from pathlib import Path
 
 log = logging.getLogger("closecrab.utils.stt")
 
+# ── 整段静音判定（STT 之前） ─────────────────────────────────────────────
+#
+# 2026-12-07 实测：App 按住说话只开了麦没说话，Gemini 把这段静音「转写」成一大段
+# 介绍 Claude Code 的解说词 —— 大模型做语音识别的典型幻觉：没有人声时它照样要输出点什么。
+# 所以在调 STT 之前先看一眼能量，整段没有人声就直接判「没听到声音」，不让模型有机会编。
+#
+# 判据只用能量（不引新依赖、不做真正的 VAD），两条都满足才算「有人声」：
+#   1. 最响的那些帧（95 分位）不低于 VOICE_MIN_DBFS —— 排除静音和底噪；
+#   2. 最响帧比最安静帧（10 分位）高出 VOICE_MIN_DYNAMIC_DB —— 排除「一直很响但没起伏」的
+#      稳态噪声（风扇、白噪声）。人说话有音节起伏、句间停顿，帧能量的起伏远大于这个数。
+# 宁可放过（交给 STT，提示词那层还会兜），不可错杀：判不了（解码失败）时一律当有声。
+
+#: 帧长。20 ms 是语音处理的惯用帧长，一个音节 100–300 ms，能分辨出起伏。
+VAD_FRAME_MS = 20
+#: 95 分位帧 RMS 低于这个当没有人声。正常对着手机说话帧 RMS 在 -30 ~ -10 dBFS；
+#: 安静房间的底噪在 -60 ~ -50 dBFS。-45 留在两者中间，偏向放过。
+VOICE_MIN_DBFS = -45.0
+#: 95 分位比 10 分位至少高这么多 dB 才算有起伏。稳态噪声的帧能量起伏只有 1–3 dB。
+VOICE_MIN_DYNAMIC_DB = 8.0
+#: 解码采样率。只看能量，16 kHz 足够。
+VAD_RATE = 16000
+
+
+def _percentile(sorted_vals: list, q: float) -> float:
+    if not sorted_vals:
+        return float("-inf")
+    i = min(len(sorted_vals) - 1, max(0, int(round(q * (len(sorted_vals) - 1)))))
+    return sorted_vals[i]
+
+
+def frame_dbfs(samples, rate: int = VAD_RATE, frame_ms: int = VAD_FRAME_MS) -> list:
+    """s16 采样序列 → 每帧 RMS 的 dBFS（满幅 32768 = 0 dBFS；全零帧记 -120）。"""
+    import math
+    n = max(1, rate * frame_ms // 1000)
+    out = []
+    for i in range(0, len(samples) - n + 1, n):
+        acc = 0
+        for v in samples[i:i + n]:
+            acc += v * v
+        rms = math.sqrt(acc / n)
+        out.append(20 * math.log10(rms / 32768.0) if rms > 0 else -120.0)
+    return out
+
+
+def pcm_has_voice(samples, rate: int = VAD_RATE) -> bool:
+    """纯函数：这段 s16 单声道采样里有没有人声（按上面两条能量判据）。"""
+    db = sorted(frame_dbfs(samples, rate))
+    if not db:
+        return False
+    loud, quiet = _percentile(db, 0.95), _percentile(db, 0.10)
+    return loud >= VOICE_MIN_DBFS and (loud - quiet) >= VOICE_MIN_DYNAMIC_DB
+
+
+def audio_has_voice(file_path: str):
+    """解码音频文件判有没有人声。返回 True / False；判不了（ffmpeg 失败等）返回 None，调用方当有声处理。"""
+    import array
+    import subprocess
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", file_path,
+             "-ac", "1", "-ar", str(VAD_RATE), "-f", "s16le", "-"],
+            capture_output=True, timeout=30, check=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("静音判定：解码失败，当有声处理: %s", e)
+        return None
+    pcm = r.stdout
+    samples = array.array("h")
+    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    voiced = pcm_has_voice(samples)
+    if not voiced:
+        db = sorted(frame_dbfs(samples))
+        log.info("静音判定：无人声 (%.1fs, p95=%.1f dBFS, p10=%.1f dBFS)",
+                 len(samples) / VAD_RATE, _percentile(db, 0.95), _percentile(db, 0.10))
+    return voiced
+
+
+#: 模型被要求「没有人声就输出空字符串」时，偶尔会把这句话字面输出。这些都当空。
+_EMPTY_ECHOES = {'""', "''", "“”", "空字符串", "空", "（空）", "(空)", "(empty)", "empty", "[]", "无"}
+
+
+def normalize_transcript(text) -> str:
+    t = (text or "").strip()
+    return "" if t in _EMPTY_ECHOES else t
+
+
 # Lazy-loaded model singletons
 _whisper_model = None
 _funasr_model = None
@@ -58,36 +144,60 @@ class STTEngine:
             self._whisper_model_name = whisper_model
 
     def transcribe(self, file_path: str) -> str:
-        """根据配置选择引擎转写，含 fallback chain。
+        """根据配置选择引擎转写，含 fallback chain。失败和无人声都返回空串（老接口）。"""
+        return self._transcribe_with_fallback(file_path)[0]
+
+    def transcribe_checked(self, file_path: str) -> tuple[str, str]:
+        """先判有没有人声，再转写。返回 `(文字, 状态)`，状态是：
+
+        - `"ok"`：转出了文字
+        - `"no_voice"`：没人声 —— 能量判据判出整段静音（**不调 STT**），或者 STT 按提示词返回了空
+        - `"failed"`：主引擎和 fallback 全都抛了异常
+
+        飞书语音消息和 App 按住说话（`cc.voice`）都走这个。调用方对 `no_voice` 回一句
+        「没听到声音」、**不注入对话** —— 让 bot 去回答一段幻觉出来的话比不回答糟得多。
+        """
+        if audio_has_voice(file_path) is False:
+            return "", "no_voice"
+        text, failed = self._transcribe_with_fallback(file_path)
+        if failed:
+            return "", "failed"
+        text = normalize_transcript(text)
+        return (text, "ok") if text else ("", "no_voice")
+
+    def _transcribe_with_fallback(self, file_path: str) -> tuple[str, bool]:
+        """返回 `(文字, 是否全部失败)`。
 
         Fallback 顺序: 主引擎 -> Chirp2 -> Whisper (gemini 主引擎时)
                        主引擎 -> Whisper (chirp2 主引擎时)
+        **只在异常时 fallback**：主引擎正常返回空（没人声）就是结果，不去问下一个 ——
+        Whisper 在静音上最爱编。
         """
         try:
             if self._engine.startswith("whisper"):
-                return self._transcribe_whisper(file_path)
+                return self._transcribe_whisper(file_path), False
             elif self._engine == "gemini":
-                return self._transcribe_gemini(file_path)
+                return self._transcribe_gemini(file_path), False
             elif self._engine == "funasr":
-                return self._transcribe_funasr(file_path)
+                return self._transcribe_funasr(file_path), False
             else:
-                return self._transcribe_chirp2(file_path)
+                return self._transcribe_chirp2(file_path), False
         except Exception as e:
             log.warning(f"Transcription failed ({self._engine}): {e}")
             # fallback chain
             if self._engine == "gemini":
                 log.info("Falling back to Chirp 2...")
                 try:
-                    return self._transcribe_chirp2(file_path)
+                    return self._transcribe_chirp2(file_path), False
                 except Exception as e2:
                     log.warning(f"Chirp 2 fallback also failed: {e2}")
             if not self._engine.startswith("whisper"):
                 log.info("Falling back to Whisper...")
                 try:
-                    return self._transcribe_whisper(file_path)
+                    return self._transcribe_whisper(file_path), False
                 except Exception as e2:
                     log.warning(f"Whisper fallback also failed: {e2}")
-            return ""
+            return "", True
 
     def _transcribe_whisper(self, file_path: str) -> str:
         """用本地 Whisper 模型转写音频文件。"""
@@ -197,6 +307,8 @@ class STTEngine:
             "请将这段语音精确转录为简体中文文字。"
             "只输出转录文字，不要加任何解释、标点符号说明或额外内容。"
             "如果语音中包含英文技术术语（如 GPU、TPU、Claude Code 等），保留英文原文。"
+            # 2026-12-07：静音被「转写」成一大段无关解说词。没人声时必须明确允许它什么都不说。
+            "如果音频里没有清晰的人声（只有静音、噪声、音乐），只输出空字符串，不要编造任何内容。"
         )
         audio_part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type)
         text_part = types.Part.from_text(text=prompt)
@@ -213,8 +325,10 @@ class STTEngine:
             ),
         )
 
-        text = response.text.strip()
-        log.info(f"Gemini transcribed: {text[:100]}...")
+        # 没人声时模型按提示词输出空 —— response.text 可能是 None。这是正常结果不是故障，
+        # 不能抛异常：一抛就走 fallback 链，而 Whisper 恰恰是静音上最爱编的那个。
+        text = normalize_transcript(response.text)
+        log.info(f"Gemini transcribed: {text[:100]}..." if text else "Gemini transcribed: <无人声>")
         return text
 
     def _transcribe_funasr(self, file_path: str) -> str:

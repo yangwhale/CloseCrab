@@ -3560,6 +3560,10 @@ class FeishuChannel(Channel):
             else:
                 # 传统 worker：下载并 STT
                 voice_text = await self._process_audio(message)
+                if voice_text is None:
+                    if chat_id:
+                        await self._async_send_text(chat_id, "🎤 没听到声音（这段语音里没有清晰的人声）")
+                    return ""
                 if voice_text:
                     if chat_id:
                         await self._async_send_text(chat_id, f"🎤 语音识别: {voice_text}")
@@ -5331,19 +5335,20 @@ class FeishuChannel(Channel):
         except Exception as e:
             log.warning(f"Voice file send failed: {e}")
 
-    async def transcribe_audio_file(self, path: str) -> str:
+    async def transcribe_audio_file(self, path: str) -> tuple[str, str]:
         """转写一个本地音频文件 —— 跟飞书语音消息同一个 STT 引擎、同一条语料存档旁路。
 
         给 CloseCrab App 的按住说话用（`livekit_out`，LiveKit `cc.voice`）：App 录好一段
         发过来，走的就是飞书语音消息那条「下载 → 存档 → STT」的后半段。
-        失败返回空串（STTEngine 自己有 fallback 链，链也走完了才是空）。不删文件，调用方删。
+        返回 `(文字, 状态)`，状态 `ok` / `no_voice`（整段静音或 STT 判无人声）/ `failed`，
+        见 `STTEngine.transcribe_checked`。不删文件，调用方删。
         """
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._archive_voice_corpus, path)
-        return (await loop.run_in_executor(None, self._stt.transcribe, path)) or ""
+        return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
 
-    async def _process_audio(self, message) -> str:
-        """下载并转写语音消息。"""
+    async def _process_audio(self, message) -> Optional[str]:
+        """下载并转写语音消息。返回文字；失败返回 ""；**没人声返回 None**（调用方回「没听到声音」）。"""
         tmp_path = None
         try:
             # 解析 content 获取 file_key
@@ -5381,8 +5386,10 @@ class FeishuChannel(Channel):
             log.info(f"Audio downloaded: {tmp_path}")
             await loop.run_in_executor(None, self._archive_voice_corpus, tmp_path)
 
-            # STT 转写
-            text = await loop.run_in_executor(None, self._stt.transcribe, tmp_path)
+            # STT 转写（先判静音：整段没人声就不调 STT，免得模型编一段话出来）
+            text, status = await loop.run_in_executor(None, self._stt.transcribe_checked, tmp_path)
+            if status == "no_voice":
+                return None
 
             # Debug: 同时用 FunASR 转写做 A/B 对比
             log.info("[STT-AB] check: STT_AB_DEBUG=%s, tmp=%s exists=%s",

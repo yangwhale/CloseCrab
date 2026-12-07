@@ -876,26 +876,36 @@ def _voice_content(text: str, now_hkt: str) -> str:
 
 #: 转写失败时念给 App 听的那句（要带情绪标签，`_send_voice_summary` 只念带标签的段落）。
 _VOICE_FAIL_SPOKEN = "[seriously] 刚才那段语音没识别出来，麻烦再说一遍，或者打字发我。"
+#: 整段没人声时念的那句。
+_VOICE_NO_VOICE_SPOKEN = "[casually] 没听到声音，你再按住说一遍。"
 
 
 async def _voice_to_bot(feishu, open_id: str, chat_id: str, path: str) -> bool:  # noqa: ANN001
     """【在飞书的 loop 里跑】转写 → 回显 → 注入。失败要说出来。返回是否注入了。临时文件最后删。"""
     try:
         try:
-            text = (await feishu.transcribe_audio_file(path) or "").strip()
+            text, status = await feishu.transcribe_audio_file(path)
+            text = (text or "").strip()
         except Exception as e:  # noqa: BLE001
             log.warning("App 语音转写异常: %s", e)
-            text = ""
-        if not text:
-            log.warning("App 语音转写为空（STT 失败或没说话）: %s", path)
+            text, status = "", "failed"
+        if status == "ok" and not text:
+            status = "no_voice"
+        if status != "ok":
+            # 没人声（静音判据或 STT 返回空）和转写失败分开说；两种都**不注入** ——
+            # 2026-12-07 一段静音被转写成一大段无关解说词，注入进去 bot 就认真回答了一段幻觉。
+            no_voice = status == "no_voice"
+            log.warning("App 语音%s: %s", "没人声" if no_voice else "转写失败", path)
+            written = ("🎤 CloseCrab App 这段语音里没听到声音" if no_voice
+                       else "⚠️ CloseCrab App 的语音没识别出来，请再说一遍或改打字")
             try:
-                await feishu.send_message(chat_id, "⚠️ CloseCrab App 的语音没识别出来，请再说一遍或改打字")
+                await feishu.send_message(chat_id, written)
             except Exception as e:  # noqa: BLE001
                 log.warning("App 语音失败提示发飞书失败: %s", e)
             speak = getattr(feishu, "_send_voice_summary", None)
             if speak is not None:
                 try:
-                    await speak(chat_id, _VOICE_FAIL_SPOKEN)
+                    await speak(chat_id, _VOICE_NO_VOICE_SPOKEN if no_voice else _VOICE_FAIL_SPOKEN)
                 except Exception as e:  # noqa: BLE001
                     log.warning("App 语音失败提示念不出来: %s", e)
             return False
