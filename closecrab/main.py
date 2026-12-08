@@ -573,6 +573,10 @@ def main():
             sys.exit(0)
         os.setsid()
 
+    # 同一个 bot 只许一个实例（daemon fork 之后拿，锁跟着真正干活的那个进程）。
+    from .utils import instance_lock
+    instance_lock.acquire(cfg["state_dir"], bot_name)
+
     log.info(f"Starting CloseCrab '{bot_name}'...")
     log.info(f"  model: {cfg['model']}")
     log.info(f"  state_dir: {cfg['state_dir']}")
