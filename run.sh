@@ -20,6 +20,12 @@
 
 # 工作目录设为 HOME，这样 Claude Code 继承 ~/CLAUDE.md 等配置
 # PYTHONPATH 指向 CloseCrab 目录，让 python3 -m closecrab 能找到模块
+# stdin 一律接 /dev/null（2026-12-08）：常见启动方式是在交互终端里
+# `nohup ./run.sh tommy >/dev/null 2>&1 &` —— 只重定向了输出，stdin 还连着终端。
+# 整棵进程树都在这个后台作业的进程组里，任何子进程碰终端（TTS 里的 ffmpeg 会
+# 对 stdin 做 tcsetattr）都会触发 SIGTTOU，**整组被挂起**，bot 看起来就是「卡死了」，
+# 终端里显示 `suspended (tty output)`。
+exec </dev/null
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export PYTHONPATH="$SCRIPT_DIR:$PYTHONPATH"
 cd "$HOME"

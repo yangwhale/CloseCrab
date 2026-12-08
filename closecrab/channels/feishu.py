@@ -5007,6 +5007,7 @@ class FeishuChannel(Channel):
             # 生成 ogg opus 文件
             proc = await asyncio.create_subprocess_exec(
                 "python3", tts_script, text, "--voice", tts_voice(),
+                stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
