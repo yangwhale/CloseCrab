@@ -137,7 +137,7 @@ def _wav_to_ogg(wav_path: str) -> str:
     ogg_path = wav_path.replace(".wav", ".ogg")
     subprocess.run(
         [
-            "ffmpeg", "-y", "-i", wav_path,
+            "ffmpeg", "-nostdin", "-y", "-i", wav_path,
             "-c:a", "libopus",
             "-b:a", "48k",
             "-ar", "48000",
@@ -145,6 +145,7 @@ def _wav_to_ogg(wav_path: str) -> str:
             "-application", "voip",
             ogg_path,
         ],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=True,
@@ -158,7 +159,7 @@ def _mp3_to_ogg(mp3_path: str) -> str:
     ogg_path = mp3_path.replace(".mp3", ".ogg")
     subprocess.run(
         [
-            "ffmpeg", "-y", "-i", mp3_path,
+            "ffmpeg", "-nostdin", "-y", "-i", mp3_path,
             "-c:a", "libopus",
             "-b:a", "48k",
             "-ar", "48000",
@@ -166,6 +167,7 @@ def _mp3_to_ogg(mp3_path: str) -> str:
             "-application", "voip",
             ogg_path,
         ],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=True,
