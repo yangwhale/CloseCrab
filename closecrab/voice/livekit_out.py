@@ -1012,6 +1012,156 @@ def publish_reply_text(text: str, fid: str) -> None:
         pass
 
 
+# ── 每段回复的完整音频 → App 本地缓存（字节流 `cc.reply-audio`）─────────────
+#
+# 2026-12-09 加。Chris 12-09：每段语音回复的完整音频推到 App，App 本地存最近 20 段，
+# 气泡上的重播 / ±10 秒 / 暂停**本地有文件就本地播，没有才照旧发 RPC 控制远程**。
+# 正在直播的那段一旦收到完整文件，用户点它的按钮时 App 从当前位置切本地播、
+# 把远程推来的声音在本端静音 —— **服务器这边什么都不用配合**（不 pause、不 stop）。
+#
+# 预期的调用方：`discord_voice_sidecar._do_speak` 在整段 PCM 落盘写完（`playback.end()`）
+# 之后调 `publish_reply_audio(fid, path)`；接收方是 App 的 `CCReplyAudioStore`。
+#
+# 格式：48k/stereo/s16 的落盘 PCM → AAC-LC m4a，单声道 24 kHz、32 kbps，`+faststart`
+# （moov 放前面，AVAudioPlayer 直接 `init(data:)` 就能播）。一分钟约 240 KB ——
+# 原始 PCM 是 11 MB，直接发不现实。
+#
+# 只发给 app 用户（`_app_sender_ok` 那条 identity 规则）：语音助手 agent、别的 bot
+# 收了也没用，白占 SFU 带宽。房间里一个 app 都没有就不编码。
+#
+# 全程旁路：编码 / 发送失败只记 warning，不影响正在播的声音 —— App 拿不到文件
+# 就退回远程 RPC 那条老路，用户最多感觉不到这功能。
+
+_REPLY_AUDIO_TOPIC = "cc.reply-audio"
+_REPLY_AUDIO_RATE = 24000          # 人声 24 kHz 足够；32 kbps 下比 48 kHz 编出来干净
+_REPLY_AUDIO_BITRATE = "32k"
+_REPLY_AUDIO_SRC_BPS = 48000 * 2 * 2   # 落盘 PCM：48k × 立体声 × s16 = 192000 B/s
+#: 编码后超过这个就不发（32 kbps 下约 30 分钟）。正常回复几分钟、几百 KB，
+#: 真碰上就是哪里出了岔子（比如落盘文件被别的东西写坏），别往 SFU 灌。
+_REPLY_AUDIO_MAX_BYTES = 8 * 1024 * 1024
+_REPLY_AUDIO_FID_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")   # 跟 sidecar `_FID_RE` 同一条
+_reply_audio_tasks: set = set()    # 留强引用防被 GC
+
+
+def _reply_audio_ffmpeg_cmd(src_pcm: str, dst_m4a: str) -> list[str]:
+    """落盘 PCM（48k/stereo/s16le）→ AAC m4a（单声道 24k/32 kbps，moov 前置）。"""
+    return [
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", src_pcm,
+        "-ac", "1", "-ar", str(_REPLY_AUDIO_RATE),
+        "-c:a", "aac", "-b:a", _REPLY_AUDIO_BITRATE,
+        "-movflags", "+faststart", "-f", "mp4", dst_m4a,
+    ]
+
+
+def _encode_reply_m4a(src_pcm: str) -> bytes | None:
+    """【阻塞，放 executor 里跑】编码成 m4a 字节；失败返回 None 并记 warning。"""
+    import subprocess
+
+    fd, dst = tempfile.mkstemp(prefix="cc-reply-", suffix=".m4a")
+    os.close(fd)
+    try:
+        r = subprocess.run(_reply_audio_ffmpeg_cmd(src_pcm, dst),
+                           capture_output=True, timeout=120)
+        if r.returncode != 0:
+            log.warning("回复音频编码失败 rc=%s: %s", r.returncode,
+                        r.stderr.decode("utf-8", "replace")[-300:])
+            return None
+        with open(dst, "rb") as f:
+            return f.read()
+    except Exception as e:  # noqa: BLE001
+        log.warning("回复音频编码异常: %s", e)
+        return None
+    finally:
+        try:
+            os.remove(dst)
+        except OSError:
+            pass
+
+
+def _app_identities(room) -> list[str]:  # noqa: ANN001
+    """房间里所有 app 用户的 identity（`_app_sender_ok` 那条规则）。"""
+    try:
+        parts = list((room.remote_participants or {}).values())
+    except Exception:  # noqa: BLE001
+        return []
+    return [p.identity for p in parts if _app_sender_ok(getattr(p, "identity", None))]
+
+
+def _reply_audio_attributes(fid: str, duration: float) -> dict[str, str]:
+    # attributes 只能是 str→str。fid 跟 `lk.segment_id = "ccr-{fid}"` 去掉前缀那个一致。
+    return {"fid": fid, "duration": f"{duration:.2f}"}
+
+
+async def _send_reply_audio(fid: str, pcm_path: str) -> bool:
+    """【livekit loop 内】编码 + 用字节流发给房间里的 app。成功返回 True。"""
+    room = _room
+    if room is None or not _connected:
+        return False
+    dests = _app_identities(room)
+    if not dests:
+        log.debug("房间里没有 app，回复音频不发 fid=%s", fid)
+        return False
+    try:
+        src_size = os.path.getsize(pcm_path)
+    except OSError as e:
+        log.warning("回复音频源文件不在 fid=%s: %s", fid, e)
+        return False
+    if src_size <= 0:
+        return False
+    duration = src_size / _REPLY_AUDIO_SRC_BPS
+
+    data = await asyncio.get_running_loop().run_in_executor(None, _encode_reply_m4a, pcm_path)
+    if not data:
+        return False
+    if len(data) > _REPLY_AUDIO_MAX_BYTES:
+        log.warning("回复音频太大不发 fid=%s: %d 字节 (%.0fs)", fid, len(data), duration)
+        return False
+    room = _room                     # 编码期间可能重连过，取最新的
+    if room is None or not _connected:
+        return False
+    try:
+        writer = await room.local_participant.stream_bytes(
+            f"{fid}.m4a",
+            total_size=len(data),
+            mime_type="audio/mp4",
+            attributes=_reply_audio_attributes(fid, duration),
+            destination_identities=dests,
+            topic=_REPLY_AUDIO_TOPIC,
+        )
+        await writer.write(data)
+        await writer.aclose()
+    except Exception as e:  # noqa: BLE001
+        log.warning("回复音频发 App 失败 fid=%s: %s", fid, e)
+        return False
+    log.info("回复音频已发 App fid=%s: %.1fs → %d KB, %d 个接收方",
+             fid, duration, len(data) // 1024, len(dests))
+    return True
+
+
+def publish_reply_audio(fid: str, pcm_path: str) -> None:
+    """【任意线程】一段完整回复的 PCM 落盘写完后调：编码成 m4a 推给 App。fire-and-forget。
+
+    没连上 / fid 不合法就算了 —— 这一路是旁路，App 拿不到就走远程 RPC。
+    """
+    if not fid or not _REPLY_AUDIO_FID_RE.match(fid) or not pcm_path:
+        return
+    if not _connected or _loop is None or _loop.is_closed():
+        return
+
+    def _spawn() -> None:
+        if _room is None or _loop is None:
+            return
+        task = _loop.create_task(_send_reply_audio(fid, pcm_path))
+        _reply_audio_tasks.add(task)
+        task.add_done_callback(_reply_audio_tasks.discard)
+
+    try:
+        _loop.call_soon_threadsafe(_spawn)
+    except RuntimeError:
+        log.debug("livekit loop 已关，回复音频不发 fid=%s", fid)
+
+
 def _echo_line(status: str, text: str) -> str:
     """App 聊天框里那行回显，跟飞书里的写法一致。"""
     if status == "ok" and text:

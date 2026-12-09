@@ -109,6 +109,16 @@
 | topic | 谁发 | 谁收 | 含义 | 客户端 |
 |---|---|---|---|---|
 | `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），以及 Apple Watch 大按钮（手表录好 → WatchConnectivity `transferFile` 给手机 → 手机 `CCVoiceNote.upload`）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（16 kHz 单声道 AAC，`audio/mp4`，`.m4a`） | ✅ |
+| `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（24 kHz 单声道 AAC 32 kbps，`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串） | ✅ |
+
+⚠️ **2026-12-09 起：气泡上的播放控制「本地有文件走本地，没有走 RPC」**（Chris 12-09）。
+App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<fid>.m4a`，只留最近 20 段。
+点某个气泡的重播 / ±10 秒 / 暂停：本地有该 fid → `CCLocalReplyPlayer` 本地播；没有 → 照旧 `cc.playback.*`。
+正在直播那段若已收到完整文件，点按钮时先 `progress` 拿 `played`，从那里本地接着播，
+**远程音轨在 App 本端 `volume = 0`**（不发 pause/stop，不干预服务器推流）；本地停了或远程换段时恢复。
+
+- 被 barge-in 打断的那段只写了半截，**不发** —— App 那段就退回 RPC。
+- 房间里没有 app 不编码；编码 / 发送失败只记 warning（这一路是旁路）。编码后 > 8 MB 不发。
 
 ⚠️ **2026-12-07 起：手机上的「按住说话」不再开麦给语音助手，改成录一段发给 bot。**
 跟飞书里直接推一条语音消息走同一条路：bot 进程里的 `livekit_out`
