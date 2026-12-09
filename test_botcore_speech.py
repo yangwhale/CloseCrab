@@ -313,6 +313,52 @@ def test_notify_session_spoken_goes_through_botcore():
     assert [t for t, _ in vc.said] == ["[seriously] 念的"] and ch.speech[0][1] == "[seriously] 念的"
 
 
+# ── 4b. 飞书私聊 → App 反向同步（Chris 12-09 20:55） ────────────────────
+
+class Mirror(Rec):
+    def __init__(self):
+        super().__init__()
+        self.users, self.replies = [], []
+
+    async def show_user_message(self, user_key, msg):
+        self.users.append(msg.metadata.get("display_text"))
+
+    async def show_bot_reply(self, user_key, text):
+        self.replies.append(text)
+
+
+def test_mirror_user_message_skips_source():
+    async def go():
+        core = _core()
+        feishu, app = Mirror(), Mirror()
+        await core.on_channel_ready(feishu)
+        core.attach_channel(app)
+        m = _msg()
+        m.metadata["display_text"] = "喂喂喂"
+        await core.mirror_user_message(m, feishu)
+        await asyncio.sleep(0)
+        return feishu, app
+    (feishu, app), _ = _run(go)
+    assert app.users == ["喂喂喂"] and feishu.users == []
+
+
+def test_finish_reply_mirrors_only_when_not_on_player():
+    async def go(route, shown):
+        core = _core()
+        feishu, app = Mirror(), Mirror()
+        await core.on_channel_ready(feishu)
+        core.attach_channel(app)
+        restore = install_voice_client(FakeVoiceClient(route=route))
+        try:
+            r = await core.finish_reply(_msg(speech="voice"), REPLY, feishu, shown=shown)
+        finally:
+            restore()
+        return r, feishu.replies, app.replies
+    assert asyncio.run(go("player", "好的")) == ("player", [], [])     # 播放器推过了，不重复
+    assert asyncio.run(go("", "好的")) == ("", [], ["好的"])            # 没出口在线 ⇒ 补文字
+    assert asyncio.run(go("", None)) == ("", [], [])                   # 不是主人私聊 ⇒ 不同步
+
+
 # ── 5. 飞书不再调 Voice Client 的说话入口 ──────────────────────────────
 
 def test_feishu_does_not_call_voice_client_speak():
@@ -325,7 +371,7 @@ def test_feishu_does_not_call_voice_client_speak():
     # 显示用的东西留在飞书
     assert "def _build_voice_control_card" in src and "async def on_bot_speech" in src
     # 回复显示完交给 BotCore 念
-    assert code.count("self._core.speak_reply(") == 4
+    assert code.count("self._core.speak_reply(") + code.count("self._core.finish_reply(") == 4
 
 
 def test_botcore_is_the_one_calling_say():

@@ -66,6 +66,10 @@ class Channel(ABC):
         """显示一行别的通道发生的提示（例如「App 的语音没识别出来」）。默认不显示。"""
         return None
 
+    async def show_bot_reply(self, user_key: str, text: str) -> None:
+        """显示 bot 在**别的通道**里给的一条回复（那一轮没念出来时才调；念了的由播放器推）。默认不显示。"""
+        return None
+
     async def host_turn(self, msg: "UnifiedMessage") -> bool:
         """由这个通道来跑一轮别的通道进来的消息（进度、回复、语音都按它自己的流程）。
 

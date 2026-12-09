@@ -216,6 +216,34 @@ class BotCore:
             # 回显失败不挡处理（原来就是这样）。
             log.warning("同步用户消息到 %s 失败（不影响处理）: %s", type(ch).__name__, e)
 
+    async def mirror_user_message(self, msg: UnifiedMessage, source: "Channel") -> None:
+        """主通道里主人自己发的一条（飞书私聊），同步显示到副通道（App）。不挡处理。
+
+        Chris 12-09 20:55：App 说的话飞书看得见，飞书说的话 App 里什么都没有 —— 补上反方向。
+        """
+        for ch in self._channels:
+            if ch is not source:
+                asyncio.ensure_future(self._show_user_message(ch, msg))
+
+    async def finish_reply(self, msg: UnifiedMessage, result: str, source: "Channel",
+                           shown: Optional[str] = None) -> str:
+        """主通道显示完一轮回复之后调：先按语音模式念（`speak_reply`），
+        `shown` 给了（这一轮是主人在主通道私聊里发的）就再同步到副通道。
+
+        念了且统一播放器收下的，回复文字由播放器开播时推进 App（`publish_reply_text`），
+        这里再发一遍就是同一句两个气泡，所以只在没进播放器时发。
+        """
+        route = await self.speak_reply(msg, result)
+        if shown and route != "player":
+            for ch in self._channels:
+                if ch is source:
+                    continue
+                try:
+                    await ch.show_bot_reply(msg.user_id, shown)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("回复同步到 %s 失败: %s", type(ch).__name__, e)
+        return route
+
     async def notify_session(self, user_key: str, text: str, source: "Channel",
                              spoken: str = "") -> None:
         """副通道里发生了一件要让人知道的事（例如「App 的语音没识别出来」），同步到其他通道显示。

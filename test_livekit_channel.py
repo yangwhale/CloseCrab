@@ -356,6 +356,48 @@ def test_non_feishu_primary_voice_failure_does_not_crash():
         env.close()
 
 
+def _feishu_event(text, message_id="om_real1"):
+    from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
+    import json as _j
+    return P2ImMessageReceiveV1({
+        "schema": "2.0", "header": {"event_type": "im.message.receive_v1", "token": "", "app_id": "a",
+                                    "tenant_key": ""},
+        "event": {"sender": {"sender_id": {"open_id": OWNER}, "sender_type": "user", "tenant_key": ""},
+                  "message": {"message_id": message_id, "chat_id": CHAT, "chat_type": "p2p",
+                              "message_type": "text", "content": _j.dumps({"text": text}),
+                              "mentions": []}}})
+
+
+def test_feishu_owner_message_and_reply_mirrored_to_app(monkeypatch):
+    """Chris 12-09 20:55：飞书私聊里说的话和没念出来的回复，App 聊天框里也要有（ccu- 右边，ccm- 左边）。"""
+    got = []
+    monkeypatch.setattr(L, "_publish_line", lambda line, sid: got.append((line, sid)))
+    p = Pipeline()
+    p.vc.route = ""      # 一个出口都不在线 ⇒ 播放器没推文字，由同步补上
+    try:
+        asyncio.run_coroutine_threadsafe(
+            p.feishu._handle_message_async(_feishu_event("喂喂喂")), p.loop).result(5)
+        assert p.wait(lambda: len(got) >= 2)
+        assert got[0][0] == "💬 飞书：喂喂喂" and got[0][1].startswith("ccu-")
+        assert got[1][1].startswith("ccm-") and "好的" in got[1][0] and "[casually]" not in got[1][0]
+    finally:
+        p.close()
+
+
+def test_app_message_not_mirrored_back_to_app(monkeypatch):
+    got = []
+    monkeypatch.setattr(L, "_publish_line", lambda line, sid: got.append((line, sid)))
+    p = Pipeline()
+    p.vc.route = ""
+    try:
+        assert asyncio.run(p.lk._deliver_chat(TextReader("按照你的想法来", "S1"), GOOD)) is True
+        assert p.wait(lambda: p.handled and p.feishu.out_sent)
+        time.sleep(0.2)
+        assert got == []
+    finally:
+        p.close()
+
+
 def test_livekit_reply_publishes_to_app(monkeypatch):
     """BotCore 自己跑时回复交回 LiveKit 通道 → 发进 App 聊天框（lk.transcription，ccr-<fid>）。"""
     from closecrab.voice import livekit_out as M

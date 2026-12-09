@@ -4154,6 +4154,15 @@ class FeishuChannel(Channel):
                 metadata["is_team_task"] = True
                 metadata["from_bot"] = sender_open_id
 
+            # 主人在私聊里亲手发的（真飞书消息 om_…，不是 App 注入 / inbox / 卡片按钮）→ 同步到 App。
+            _mirror = (chat_type == "p2p" and not is_team_msg and bool(raw_content)
+                       and str(message_id or "").startswith("om_")
+                       and user_key == self._core.session_key())
+            if _mirror:
+                metadata["display_text"] = raw_content
+                metadata["source"] = "feishu"
+                metadata["voice"] = msg_type == "audio"
+
             msg = UnifiedMessage(
                 channel_type="feishu",
                 user_id=user_key,
@@ -4161,6 +4170,8 @@ class FeishuChannel(Channel):
                 reply=reply_fn,
                 metadata=metadata,
             )
+            if _mirror:
+                await self._core.mirror_user_message(msg, self)
             # 用户开口了：之前还挂着的推荐答案卡收起按钮（从 app / 通知 / 打字回答都走到这里）。
             await self._close_ask_card(user_key, content)
 
@@ -4314,7 +4325,9 @@ class FeishuChannel(Channel):
 
                 # 回复显示完了 → BotCore 按 metadata["speech"] 决定念不念、念哪段
                 # （语音模式整段念；否则念 <voice-summary> 或去格式的正文）。2026-12-09 第 3 步。
-                asyncio.create_task(self._core.speak_reply(msg, raw_result))
+                # 主人私聊里的这一轮再同步到 App（没念出来的那种，念了的由播放器推）。
+                asyncio.create_task(self._core.finish_reply(
+                    msg, raw_result, self, shown=result if _mirror else None))
                 # bot 举手且带了推荐答案：正文后面补一张按钮卡。
                 await self._send_ask_options_card(chat_id, user_key)
             else:
