@@ -1,0 +1,13 @@
+	# ── App 的签票接口 → 本机 cc-native-token（2026-12-09 从 cc-tw 的 Next.js 搬来）──
+	# 只摘 token / rooms / avatar 三条；/native/lk/* 信令和下面的 /native/* 兜底不动。
+	# 必须排在 `handle_path /native/*` 前面。X-CC-Entry 照旧由这里覆盖写成 native，
+	# 服务端没看到这个头直接 403（它没有 Next.js 那条「IAP 免签」分支）。
+	# avatar 那条服务端固定回 404（数字人已归档），留着路由是为了不落到 Next.js。
+	@native_token path /native/api/token /native/api/rooms /native/api/avatar/*
+	handle @native_token {
+		uri strip_prefix /native
+		reverse_proxy 127.0.0.1:3001 {
+			header_up X-CC-Entry native
+		}
+	}
+

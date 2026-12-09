@@ -1,0 +1,25 @@
+[Unit]
+Description=CloseCrab App native token service (HMAC-gated /api/token, /api/rooms; behind Caddy /native/api/*)
+Documentation=https://github.com/yangwhale/CloseCrab/tree/main/infra/native-token
+After=network-online.target livekit-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ccnative
+Group=ccnative
+# root:root 0600 —— systemd 以 root 读完再降权，服务用户本身读不到这个文件
+EnvironmentFile=/etc/cc-native-token/token.env
+ExecStart=/usr/bin/python3 /opt/cc-native-token/token_server.py
+Restart=always
+RestartSec=3
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
