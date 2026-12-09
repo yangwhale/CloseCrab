@@ -136,6 +136,22 @@ def _refresh_rooms_once() -> None:
         _rooms_cache = names
 
 
+_last_forced = 0.0
+FORCED_REFRESH_MIN_GAP = 10.0
+
+
+def _refresh_rooms_now() -> bool:
+    """名单里查不到某个房间时当场刷新一次。最多每 10 秒一次（这个入口对公网开放，防被刷）。返回是否真刷了。"""
+    global _last_forced
+    now = time.monotonic()
+    with _rooms_lock:
+        if now - _last_forced < FORCED_REFRESH_MIN_GAP:
+            return False
+        _last_forced = now
+    _refresh_rooms_once()
+    return True
+
+
 def _rooms_refresher() -> None:
     while True:
         time.sleep(ROOMS_REFRESH_SECONDS)
@@ -333,6 +349,10 @@ class Handler(BaseHTTPRequestHandler):
             allowed = allowed_rooms()
             if not allowed:
                 return self._send(500, "ALLOWED_ROOMS is not defined but ?room= was requested")
+            if room not in allowed and _refresh_rooms_now():
+                # 名单里没有：可能是刚在 Firestore 打开 LiveKit、还没到每分钟那次刷新。
+                # 当场再读一次（有节流），省得新 bot 刚上线 App 要干等一分钟。
+                allowed = allowed_rooms()
             if room not in allowed:
                 return self._send(400, f"room not allowed: {room}")
         else:
