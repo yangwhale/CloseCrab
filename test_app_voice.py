@@ -12,7 +12,7 @@
   3. 按 stream id 去重，被拒的不占 id，投递失败把 id 还回去；跟文字那条的 id 互不影响
   4. 落盘后缀按 mime（优先）/ 文件名定，认不出当 m4a
   5. 转写成功：先转写、再回显 + 注入（回显不挡注入）；content 以 `[channel: voice]` 开头、source / voice=True 对
-  6. 转写失败 / 异常：不注入，飞书里一行文字 + 念一句（带情绪标签），不静默；没人声只写不念
+  6. 转写失败 / 异常：不注入，飞书里一行文字 + 念一句（带情绪标签，第 3 步起由 BotCore 念），不静默；没人声只写不念
   7. 临时文件无论成败都删；STT 前先存档（App 原件 ＋ STT_AB_DEBUG 语料旁路）
   8. 接线：处理器注册在 `cc.voice` 上、跟文字那条同一处；voice=True 的合成消息不再套第二层头；契约表有这条
 
@@ -31,9 +31,16 @@ from _livekit_harness import GOOD, ByteReader, Env, FakeFeishu, FakeSTT  # noqa:
 
 AUDIO = b"\x00\x00\x00\x20ftypM4A " + b"\x11" * 4000
 
-L._VOICE_ARCHIVE_ROOT = _tf.mkdtemp(prefix="cc-voice-archive-test-")   # 别往真语料目录里写
+import pytest  # noqa: E402
+
 _CORPUS = []                                                            # STT_AB_DEBUG 语料旁路：只记账
-L.archive_voice_corpus = lambda p: _CORPUS.append(p)
+
+
+@pytest.fixture(autouse=True)
+def _sandbox(monkeypatch):
+    """别往真语料目录里写。用 monkeypatch：import 时改模块会漏到同一进程里的别的测试文件。"""
+    monkeypatch.setattr(L, "_VOICE_ARCHIVE_ROOT", _tf.mkdtemp(prefix="cc-voice-archive-test-"))
+    monkeypatch.setattr(L, "archive_voice_corpus", lambda p: _CORPUS.append(p))
 
 
 def deliver(env, data=AUDIO, sender=GOOD, **kw):
@@ -77,7 +84,7 @@ def test_too_big_dropped_and_told(monkeypatch):
         assert ok is False and r.drained
         assert env.wait(lambda: env.feishu.sent)
         assert env.feishu.sent[0][0] == "oc_p2p" and "太长" in env.feishu.sent[0][1]
-        assert env.feishu.calls == [] and env.feishu.spoken == []
+        assert env.feishu.calls == [] and env.vc.said == []
         assert deliver(env, b"y" * 3000)[0] is True          # 恰好上限收
     finally:
         env.close()
@@ -160,7 +167,7 @@ def test_success_inject_and_echo_and_file_removed():
         assert re.fullmatch(r"\[当前时间: \d{4}-\d{2}-\d{2} \d{2}:\d{2} HKT\]", lines[1])
         assert lines[2] == "[from: CloseCrab App · 按住说话]"
         assert lines[3:] == ["帮我看下明天天气"]
-        assert f.spoken == []
+        assert f.spoken == [] and env.vc.said == []
     finally:
         env.close()
 
@@ -183,7 +190,7 @@ def test_no_voice_text_only_not_spoken_not_injected():
             time.sleep(0.2)
             assert env.feishu.calls == [] and env.handled == []
             assert any("没听到声音" in t for _, t in env.feishu.sent), env.feishu.sent   # 飞书写一行
-            assert env.feishu.spoken == []                                            # 但不念
+            assert env.vc.said == [] and env.feishu.spoken == []                      # 但不念
         finally:
             env.close()
 
@@ -193,11 +200,13 @@ def test_stt_failed_or_raises_is_told_not_swallowed():
         env = Env(stt=stt)
         try:
             assert deliver(env)[0] is True
-            assert env.wait(lambda: env.feishu.spoken)
-            assert env.feishu.calls == [] and env.handled == []
+            # 2026-12-09 第 3 步：念由 BotCore 调 Voice Client（不再借飞书的 _send_voice_summary）
+            assert env.wait(lambda: env.vc.said and env.feishu.speech)
+            assert env.feishu.calls == [] and env.handled == [] and env.feishu.spoken == []
             assert any("没识别出来" in t for _, t in env.feishu.sent)
-            assert env.feishu.spoken[0] == ("oc_p2p", L._VOICE_FAIL_SPOKEN)
-            assert env.feishu.spoken[0][1].startswith("[")                 # 带情绪标签才会被念
+            assert env.vc.said[0][0] == L._VOICE_FAIL_SPOKEN               # 带情绪标签才会被念
+            assert re.fullmatch(r"[0-9a-f]+", env.vc.said[0][1])          # 正式那一档（带 fid）
+            assert env.feishu.speech[0][:3] == ("ou_chris", L._VOICE_FAIL_SPOKEN, env.vc.said[0][1])
             assert env.wait(lambda: not os.path.exists(stt.paths[0][0]))
         finally:
             env.close()
@@ -208,7 +217,7 @@ def test_no_stt_engine_is_failed():
     env.lk._stt = None
     try:
         assert deliver(env)[0] is True
-        assert env.wait(lambda: env.feishu.spoken)
+        assert env.wait(lambda: env.vc.said)
         assert env.feishu.calls == []
     finally:
         env.close()
@@ -365,5 +374,4 @@ def test_contract_doc_has_transcript_topic():
 
 
 if __name__ == "__main__":
-    import pytest
     sys.exit(pytest.main(["-q", __file__]))

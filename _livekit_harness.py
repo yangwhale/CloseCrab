@@ -32,8 +32,11 @@ class FakeFeishu(FeishuChannel):
         self.echo_fails = echo_fails
         self.calls = []       # inject_synthetic_text 的参数
         self.sent = []        # send_message 的 (target, text)
-        self.spoken = []      # _send_voice_summary 的 (chat_id, text)
+        self.spoken = []      # _send_voice_summary 的 (chat_id, text)（第 3 步起飞书不再念，应一直为空）
+        self.speech = []      # on_bot_speech 收到的 (user_key, text, fid, heard_live)
         self.order = []
+        self._voice_io = None
+        self._voice_cards = {}
 
     async def send_message(self, target, text):
         self.order.append("send")
@@ -49,9 +52,48 @@ class FakeFeishu(FeishuChannel):
         self.order.append("speak")
         self.spoken.append((chat_id, text))
 
+    async def on_bot_speech(self, user_key, text, *, fid="", heard_live=False, msg=None):
+        self.speech.append((user_key, text, fid, heard_live))
+        await super().on_bot_speech(user_key, text, fid=fid, heard_live=heard_live, msg=msg)
+
     @property
     def echoes(self):
         return list(self.sent)
+
+
+class FakeVoiceClient:
+    """假的 Voice Client（`bot_voice_client.get_client()` 换成它）：只记账。"""
+
+    def __init__(self, route="player", hint_ok=True, listeners=None):
+        self.route, self.hint_ok = route, hint_ok
+        self.listeners = listeners or {"discord": False, "livekit": False}
+        self.said = []        # say_route 的 (text, fid)
+        self.hints = []       # say 的 (text, zello_fallback)
+
+    def say_route(self, text, fid="", backend="", *, zello_fallback=True):
+        self.said.append((text, fid))
+        return self.route
+
+    def say(self, text, fid="", backend="", *, zello_fallback=True):
+        self.hints.append((text, zello_fallback))
+        return bool(self.route)
+
+    def hint_allowed(self):
+        return (True, "") if self.hint_ok else (False, "正式输出正在播")
+
+    def live_listeners(self):
+        return dict(self.listeners)
+
+
+def install_voice_client(vc):
+    """把 get_client 换成 vc；返回还原函数。"""
+    from closecrab.voice import bot_voice_client as B
+    orig = B.get_client
+    B.get_client = lambda: vc
+
+    def restore():
+        B.get_client = orig
+    return restore
 
 
 class FakeSTT:
@@ -92,6 +134,8 @@ class Env:
             asyncio.run_coroutine_threadsafe(self.core.on_channel_ready(main), self.loop).result(2)
         else:
             self.core._loop = self.loop     # 主通道没就绪也要有 loop 的场景由各测试自己改
+        self.vc = FakeVoiceClient()
+        self._restore_vc = install_voice_client(self.vc)
         self.stt = stt or FakeSTT()
         self.lk = L.LiveKitChannel(self.core, stt=self.stt, bot_name="jarvis")
 
@@ -109,6 +153,7 @@ class Env:
         return pred()
 
     def close(self):
+        self._restore_vc()
         if not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.loop.stop)
             self.th.join(timeout=2)

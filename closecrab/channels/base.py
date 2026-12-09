@@ -73,6 +73,12 @@ class Channel(ABC):
         """
         return False
 
-    async def speak_notice(self, user_key: str, text: str) -> bool:
-        """把一句提示念出来（text 带情绪标签）。念了返回 True；默认不念。"""
-        return False
+    async def on_bot_speech(self, user_key: str, text: str, *, fid: str = "",
+                            heard_live: bool = False, msg: "UnifiedMessage | None" = None) -> None:
+        """BotCore 刚念了一段（说话归 BotCore，见 `BotCore.speak_text` / `_speak_hint`）。
+
+        通道自己决定要不要显示点什么（飞书：播放控制卡片）。`fid` 非空是正式回复
+        （可重播、上进度条），空是中间播报；`heard_live` 是有没有真人正在流式听；
+        `msg` 是这一轮的消息（没有就是 None，例如提示音）。默认什么都不做。
+        """
+        return None

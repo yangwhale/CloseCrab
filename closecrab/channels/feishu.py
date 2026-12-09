@@ -72,6 +72,7 @@ from .base import Channel
 from ..constants import G
 from ..core.types import UnifiedMessage
 from ..core.playback_commands import is_control_reply
+from ..core.speech import SPEECH_SUMMARY, SPEECH_VOICE, extract_voice_file, extract_voice_summary
 from ..utils.stt import STTEngine, archive_voice_corpus
 from ..utils.text_chunking import chunk_text_for_outbound
 from ..utils.model_display import shorten_model_name as _shorten_model_name
@@ -95,45 +96,12 @@ _STOP_KEYWORDS = {"停", "停停", "停停停", "停止", "停止执行", "停�
 # 文本指令
 _TEXT_COMMANDS = {"/status", "/end", "/restart", "/stop", "/docs", "/context", "/sessions", "/voice", "/cmp", "/low", "/medium", "/high", "/xhigh", "/model", "/think", "/mode", "/mcp", "/discordon", "/discordoff", "/zelloon", "/zellooff", "/hlson", "/hlsoff", "/lkon", "/lkoff"}
 
-# 语音情绪标签: Gemini TTS 用的 [casually] / [thinking] 这种，全小写、不跟 "(".
-# 用全小写排除标题里的 [External]；用 (?!\() 排除 markdown 链接 [title](url)。
-# voice mode 下「带标签的段落才念」，不带标签的（链接/列表/表格/纯展示文本）只给眼睛看。
-_RE_VOICE_EMOTION_TAG = re.compile(r"\[[a-z][a-z _-]*\](?!\()")
-
 # inbox sender 带这个后缀 = 语音助理替真人转交的，不是 bot-to-bot 派活。
 # 两者处理方式完全不同（见 _on_inbox_message_impl 里的 is_voice_src 分支）：
 # bot 派活是工单，语音转交是**真人在说话**，要按 voice 用户消息对待。
 # 后缀由 gemini_live_bridge._ask_owner 写死（env BOT_NAME = f"{BOT_NAME}-voice"）。
 _VOICE_SENDER_SUFFIX = "-voice"
 
-
-def _heard_live(*, streaming: bool, zello_took: bool,
-                discord_connected: bool, livekit_listener: bool) -> bool:
-    """这条回复有没有**真人正在流式听**。决定要不要跳过飞书那条 ogg 兜底。
-
-    抽成纯函数是因为这个判断很容易写歪，而写歪的两种方式后果都不响：
-
-    - **拿「播放器收下了」当「有人听见了」。** `stream_speak_text` 的闸门
-      2026-09-14 放宽到也认 LiveKit 之后，`streaming` 会因为 `<bot>-speaker`
-      那条**常驻**音轨在线而恒为 True —— 那条轨不管房间里有没有人都连着（空房
-      被 SFU 关掉，看门狗还会连回来）。照它判，ogg 就被永久静音了，而用户多数
-      时候根本没开那个 app：回复凭空消失，日志里一切正常。
-    - **反过来，只看房间里有没有人。** 没跑 Discord sidecar 的 bot
-      （只挂飞书的那几个就是）`stream_speak_text` 在第一道门就返回 False，
-      一个字节都没进队列 —— 这时候房间里有人反而会把 ogg 也跳掉，两头都不出声。
-
-    所以是两级：先问**有没有人收下**（`streaming` / `zello_took`），
-    再问**收下的那头有没有人在听**。三个出口的「有人听」判据不一样：
-
-    - Discord / Zello —— 连着就算。人先在频道里，bot 才进去。
-    - LiveKit —— 必须真去数房间里有没有非 agent 的参与者（`has_listener()`）。
-
-    Zello 走的是 `_send_voice_summary` 里那条独立分支、不经统一播放器，
-    所以它自己认账，不看 `streaming`。
-    """
-    if zello_took:
-        return True
-    return bool(streaming and (discord_connected or livekit_listener))
 
 # Model 简写 map (chris 的约定: O/S/H + 版本数字)
 # 用于 /model 命令: `/model O46` 等价于 `/model claude-opus-4-6`
@@ -1900,12 +1868,66 @@ class FeishuChannel(Channel):
         if chat_id:
             await self.send_message(chat_id, text)
 
-    async def speak_notice(self, user_key: str, text: str) -> bool:
-        chat_id = self._owner_chat(user_key)
+    async def on_bot_speech(self, user_key: str, text: str, *, fid: str = "",
+                            heard_live: bool = False, msg: Optional[UnifiedMessage] = None) -> None:
+        """BotCore 念了一段（2026-12-09 第 3 步：说话挪到 BotCore，飞书只管显示）。
+
+        原来 `_send_voice_summary` 里「念」之后的那半段，一个字没改：
+          - 正式回复（fid 非空）：**有人真在听**才发暂停/继续/重播控制卡片（控制的是服务器侧
+            那个统一播放器，Discord 和 LiveKit 的听众都归它管），再推一份给 LiveKit broadcast page；
+          - 中间播报（fid 空）：只推 broadcast page（不等）。
+        发到哪个聊天：这一轮消息自己的 chat（群里派活就回群里），没有就主人的私聊。
+        """
+        if not fid:
+            # 路径 B: LiveKit broadcast（AgentSession 自己那条 FIFO 队列）
+            if self._voice_io is not None and self._voice_io.has_active_session(user_key):
+                asyncio.create_task(self._voice_io.say_to_user(user_key, text))
+            return
+        chat_id = ""
+        if msg is not None and msg.channel_type == "feishu":
+            chat_id = msg.metadata.get("chat_id", "") or ""
+        chat_id = chat_id or self._owner_chat(user_key)
         if not chat_id:
-            return False
-        await self._send_voice_summary(chat_id, text)
-        return True
+            return
+        # 反查 open_id (供控制卡片签名 + LiveKit 推送复用)
+        open_id = next(
+            (oid for oid, cid in self._user_chats.items() if cid == chat_id), None
+        )
+        if heard_live and fid not in self._voice_cards:
+            try:
+                card = self._build_voice_control_card(open_id, chat_id, fid=fid)
+                card_id = await self._async_send_card_with_id(chat_id, card)
+                if card_id:
+                    self._voice_cards[fid] = card_id
+                    asyncio.create_task(
+                        self._voice_progress_updater(fid, card_id, open_id, chat_id)
+                    )
+            except Exception:
+                log.exception("发送语音控制卡片失败")
+
+        # ── LiveKit broadcast (浏览器收音机, 开着 /broadcast page 才推) ──
+        # 串行: 把最终回复推到 broadcast 并等播完 (drain opener + tool hints + 这条)。
+        # AgentSession 是 FIFO 队列, await 最后一句的 wait_for_playout 就意味着前面
+        # 排队的 hint 都已播完。没开 broadcast 时 say_to_user 立刻 return False。
+        if self._voice_io is not None and text and text.strip():
+            if open_id and self._voice_io.has_active_session(open_id):
+                # ⚠️ **播之前先举旗。** 这条路（AgentSession.say）跟统一播放器
+                #    是两条互不知情的队列，而中间播报的闸门原来只看播放器那条 ——
+                #    于是「最终回复正在这儿播」对闸门是不可见的，
+                #    步骤提示照样挤进来。2026-09-22 的真因就是这个。
+                #
+                # ⚠️ `try/finally` 不能省：漏掉落旗会把中间播报**永久静音**，
+                #    而那是个没有任何报错的静默故障。
+                try:
+                    from ..voice.discord_voice_sidecar import set_broadcast_reply
+                    set_broadcast_reply(True)
+                except Exception:
+                    set_broadcast_reply = None  # type: ignore[assignment]
+                try:
+                    await self._voice_io.say_to_user(open_id, text, wait_for_playout=True)
+                finally:
+                    if set_broadcast_reply is not None:
+                        set_broadcast_reply(False)
 
     async def host_turn(self, msg: UnifiedMessage) -> bool:
         """把 App 进来的这条当成主人在私聊里发的一条，走飞书自己的整条处理路径。
@@ -2472,27 +2494,19 @@ class FeishuChannel(Channel):
             await reply_fn(str(result))
             self._kick_voice_progress(result, user_key, chat_id)
         elif result:
+            raw_result = result
             result, voice_file = self._extract_voice_file(result)
             result, voice_text = self._extract_voice_summary(result)
             await reply_fn(result)
             if voice_file:
                 asyncio.create_task(self._send_voice_file(chat_id, voice_file))
-            # 语音来源：念**整段**，不是只念末尾摘要。
-            # 之前这里两条路共用 voice_text，语音用户听到的只有最后两三句，
-            # 前面全部内容有嘴说不出来。voice 模式下正文本身就是口语稿
-            # （system prompt 禁 markdown），整段送 TTS 才是对的。
-            # _send_voice_summary 内部的 _keep_tagged_paragraphs_for_tts 会
-            # 丢掉表格/代码块并给漏标签的段落补 [casually]，所以整段传安全。
-            # 兜底：模型只写了 <voice-summary> 没写正文时，退回念摘要。
-            if is_voice_src:
-                spoken = result.strip() or (voice_text or "")
-                if spoken:
-                    asyncio.create_task(self._send_voice_summary(chat_id, spoken))
-            elif voice_text:
-                asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
-            elif result.strip():
-                asyncio.create_task(self._send_voice_summary(
-                    chat_id, self._markdown_to_speech(result)))
+            # 念不念、念哪段交给 BotCore（2026-12-09 第 3 步）。
+            # 语音来源：念**整段**，不是只念末尾摘要 —— 之前两条路共用 voice_text，
+            # 语音用户听到的只有最后两三句。voice 模式下正文本身就是口语稿，整段送 TTS 才对；
+            # 滤表格/代码块、给漏标签的段落补 [casually] 在 BotCore 那边（speech.keep_tagged_paragraphs_for_tts）。
+            # 这条路原来没有中间播报，所以语音模式只在这里传、不挂到 metadata 上。
+            asyncio.create_task(self._core.speak_reply(
+                msg, raw_result, speech=SPEECH_VOICE if is_voice_src else SPEECH_SUMMARY))
             # inbox / 定时器触发的回复里举手（<ask-user> 带推荐答案）也补按钮卡。
             # 之前只有用户直接发消息、点卡片、后台回报三条路径会补，经理转来的「需拍板」
             # 回复因此一直没有按钮（Chris 2026-12-06：「他怎么不弹出那个选择的按钮？」）。
@@ -3391,6 +3405,7 @@ class FeishuChannel(Channel):
                 await self._send_long(chat_id, str(result))
                 self._kick_voice_progress(result, open_id, chat_id)
             elif result:
+                raw_result = result
                 result, voice_file = self._extract_voice_file(result)
                 result, voice_text = self._extract_voice_summary(result)
                 await self._send_long(chat_id, result)
@@ -3398,14 +3413,10 @@ class FeishuChannel(Channel):
                     asyncio.create_task(self._send_voice_file(chat_id, voice_file))
                 # 语音模式的用户点卡片按钮回答，回复也要整段念出来 —— 跟文字主路径同一条规则。
                 # 原来这里只念 <voice-summary>，语音模式下回复里没有这个标签，于是点完按钮就没声音了
-                # （Chris 2026-10-06：「为啥不输出音频呢」）。
-                if open_id in self._text_voice_mode_users and result:
-                    asyncio.create_task(self._send_voice_summary(chat_id, result))
-                elif voice_text:
-                    asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
-                elif result:
-                    asyncio.create_task(self._send_voice_summary(
-                        chat_id, self._markdown_to_speech(result)))
+                # （Chris 2026-10-06：「为啥不输出音频呢」）。念交给 BotCore（第 3 步）。
+                asyncio.create_task(self._core.speak_reply(
+                    msg, raw_result,
+                    speech=SPEECH_VOICE if open_id in self._text_voice_mode_users else SPEECH_SUMMARY))
                 await self._send_ask_options_card(chat_id, open_id)
 
         asyncio.run_coroutine_threadsafe(_handle(), self._loop)
@@ -4123,95 +4134,9 @@ class FeishuChannel(Channel):
                     log.error(f"Team msg from {sender_open_id} but no known users, dropping")
                     return
 
-            # voice mode 中间过程播报: opener + tool hint 同时推两条 TTS 通道 ——
-            #   路径 A: 统一播放器 (sidecar)。**无 fid = 只出声那一档** ——
-            #           Discord / Zello / LiveKit 房间三个在线出口都到得了，
-            #           但不落盘、不可回放、不占进度条。
-            #           ⚠️ 09-13 换统一播放器后这条曾整整哑了一天: 那边把「没名字」
-            #           当成「建不了文件 → 跳过」, 单日丢 623 条且只打 WARNING,
-            #           听感是「中间过程一声不吭」而日志看着一切正常。
-            #   路径 B: LiveKit broadcast (bot 自己那套实时会话, 需 _voice_io +
-            #           has_active_session)。跟路径 A 里的 LiveKit 出口**不是**
-            #           一回事: 那个是 /lkon 往房间推流, 这个是 broadcast page。
-            # 之前只推 B, 导致 Chris 用 Discord 常驻频道听时听不到中间过程, 只有最终 ogg。
-            # dedup 复刻 voice call (livekit_io.py:447): 同 tool 连发 ≥2 次跳过, 两路共用。
-            _last_tool_hint = [None]
-            _tool_hint_repeat = [0]
-
-            def _broadcast_intermediate(text: str, *, is_opener: bool):
-                """中间步骤的低优先级播报。**正式回复在播的时候整条丢掉。**
-
-                Chris 2026-09-22 08:25：
-                「长的播报代表他正在忙着；中间那个步骤的语音是为了在闲着的时候
-                 告诉我他正在干活。所以有语音播报的时候，不需要中间步骤的输出。」
-
-                ⚠️ **两条路径都要问闸门，这是这次改动的全部内容。**
-                以前只有路径 A 问（判断写在 `_enqueue_speak` 里面），
-                路径 B 直接 `say_to_user`，**完全绕过** ——
-                而两条队列互不知情、最终进的是同一双耳朵。
-                于是「长回复播到一半蹦出一句『我看看啊』」就发生了。
-
-                ⇒ 在**这里**统一挡掉，而不是各自挡各自的：
-                  判断只此一份，复制一份迟早分叉，
-                  而分叉的表现是「有时候挡得住有时候挡不住」，最难查。
-                """
-                if not text or not text.strip():
-                    return
-
-                try:
-                    from ..voice.bot_voice_client import get_client
-                    ok, why = get_client().hint_allowed()
-                except Exception:
-                    # 问不到就照原样放行 —— 闸门坏掉不该让中间播报整个哑掉。
-                    ok, why = True, ""
-                if not ok:
-                    log.info("中间播报丢弃（%s）: %s", why, text[:30])
-                    return
-
-                # 路径 A: 统一播放器（无 fid → 不进 buffer 不可重播, 中间过程不需要）
-                try:
-                    from ..voice.bot_voice_client import get_client
-                    # 中间播报原来就不走 Zello 独立路径，照旧。
-                    get_client().say(text, zello_fallback=False)
-                except Exception:
-                    pass
-                # 路径 B: LiveKit broadcast（AgentSession 自己那条 FIFO 队列）
-                if self._voice_io is not None and self._voice_io.has_active_session(user_key):
-                    asyncio.create_task(self._voice_io.say_to_user(user_key, text))
-
-            async def on_tool_use(tool_name: str, _tool_input: dict):
-                if not in_voice_mode:
-                    return
-                if tool_name == _last_tool_hint[0]:
-                    _tool_hint_repeat[0] += 1
-                    if _tool_hint_repeat[0] >= 2:
-                        return
-                else:
-                    _last_tool_hint[0] = tool_name
-                    _tool_hint_repeat[0] = 0
-                try:
-                    from ..voice.tool_voice_phrases import pick_tool_voice_phrase
-                    phrase = pick_tool_voice_phrase(tool_name)
-                except Exception as e:
-                    log.debug(f"pick_tool_voice_phrase failed: {e}")
-                    return
-                if not phrase:
-                    return
-                log.info(f"text-voice broadcast hint: tool={tool_name} → {phrase!r}")
-                _broadcast_intermediate(phrase, is_opener=False)
-
-            async def on_voice_opening_text(text: str):
-                if not in_voice_mode:
-                    return
-                # 兜底：中途开场白是「先说一句我在干嘛」，不会有几千字。超长的多半
-                # 是混进流里的非回复文本（后台 agent 的报告），念出来就是十几分钟
-                # 噪音（2026-11-06：5504 字念了 16 分半）。不念，留给最终回复。
-                if len(text) > 2000:
-                    log.warning(f"text-voice broadcast opening skipped: {len(text)}c "
-                                f"too long for an opener: {text[:60]!r}")
-                    return
-                log.info(f"text-voice broadcast opening: {text[:60]!r}")
-                _broadcast_intermediate(text, is_opener=True)
+            # voice mode 中间过程播报（开场白 + 工具提示）2026-12-09 起由 BotCore 念：
+            # 它看 metadata["speech"] == "voice" 自己装回调、自己问闸门、自己调 Voice Client，
+            # 飞书只在 on_bot_speech 里推 LiveKit broadcast page（路径 B）。见 BotCore._speak_hint。
 
             # 构造 UnifiedMessage
             metadata = {
@@ -4221,8 +4146,9 @@ class FeishuChannel(Channel):
                 "on_input_needed": on_input_needed,
                 "on_log": on_log if _log else None,
                 "on_text_chunk": on_text_chunk,
-                "on_tool_use": on_tool_use,
-                "on_voice_opening_text": on_voice_opening_text,
+                # 语音模式标记（BotCore 据此念回复、念中间播报）：语音模式整段念；
+                # 否则念 <voice-summary> 或去格式的正文（2026-12-06 起的现行为）。
+                "speech": SPEECH_VOICE if in_voice_mode else SPEECH_SUMMARY,
             }
             if is_team_msg:
                 metadata["is_team_task"] = True
@@ -4350,6 +4276,7 @@ class FeishuChannel(Channel):
                 asyncio.create_task(_done_reaction())
 
             if result:
+                raw_result = result
                 result, voice_file = self._extract_voice_file(result)
                 result, voice_text = self._extract_voice_summary(result)
 
@@ -4385,19 +4312,9 @@ class FeishuChannel(Channel):
                 if voice_file:
                     asyncio.create_task(self._send_voice_file(chat_id, voice_file))
 
-                # 文字 voice mode: 整段 reply (带情绪标签的 result) 走 TTS,
-                # 优先于 <voice-summary> 标签 — 因为 voice mode 下整段就是给 TTS 的,
-                # summary 退化为可选副产品.
-                # 注: result 已 strip 掉 <voice-summary> / <voice-file> 标签
-                # (extract_* 已在上面调过), 这里拿到的是干净正文.
-                if in_voice_mode and result:
-                    # voice mode: 主回复本身就是语音输出，不再额外推 voice-summary
-                    asyncio.create_task(self._send_voice_summary(chat_id, result))
-                elif voice_text and not in_voice_mode:
-                    asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
-                elif result:
-                    asyncio.create_task(self._send_voice_summary(
-                        chat_id, self._markdown_to_speech(result)))
+                # 回复显示完了 → BotCore 按 metadata["speech"] 决定念不念、念哪段
+                # （语音模式整段念；否则念 <voice-summary> 或去格式的正文）。2026-12-09 第 3 步。
+                asyncio.create_task(self._core.speak_reply(msg, raw_result))
                 # bot 举手且带了推荐答案：正文后面补一张按钮卡。
                 await self._send_ask_options_card(chat_id, user_key)
             else:
@@ -5021,41 +4938,10 @@ class FeishuChannel(Channel):
 
     # ── 语音处理 ──
 
-    @staticmethod
-    def _extract_voice_summary(text: str) -> tuple:
-        """提取 <voice-summary> 标签内容，返回 (clean_text, voice_text)。
-
-        clean_text 保留 voice 文字作为 markdown 引用块 (`> 🔊 xxx`)，让
-        用户既听到语音又看到文字 — Chris 2026-05-21 反馈"语音总结的文字
-        也给我在对话框里打一份"。voice_text 仍用于 TTS 合成。
-
-        双轨: voice_text (给 TTS) 保留 `[casually]` 等情绪标签 (Gemini TTS
-        需要标签控制语气); visible (打印给用户) 剥掉所有标签 (用户看的是
-        内容不需要 TTS 控制码).
-        """
-        match = re.search(r"<voice-summary>(.*?)</voice-summary>", text, re.DOTALL)
-        if match:
-            voice_text = match.group(1).strip()
-            # 给用户看的版本: 剥掉所有 [casually] / [excitedly] 等情绪标签
-            visible_text = re.sub(r"\[[a-zA-Z]+\]\s*", "", voice_text).strip()
-            # 把 voice-summary 标签替换成 markdown 引用块, 既显示文字又视觉区分
-            # 飞书 lark_md 支持 `>` 引用块, 渲染为左侧竖线 + 缩进
-            visible = f"> 🔊 {visible_text}"
-            clean_text = text[:match.start()] + visible + text[match.end():]
-            clean_text = clean_text.strip()
-            return clean_text, voice_text
-        return text, None
-
-    @staticmethod
-    def _extract_voice_file(text: str) -> tuple:
-        """提取 <voice-file> 标签内容，返回 (clean_text, file_path)。"""
-        match = re.search(r"<voice-file>\s*(/[^\s<>]+?)\s*</voice-file>", text)
-        if match:
-            file_path = match.group(1)
-            clean_text = text[:match.start()].rstrip() + text[match.end():]
-            clean_text = clean_text.strip()
-            return clean_text, file_path
-        return text, None
+    # 下面两个是显示用的（卡片里把 <voice-summary> 换成 `> 🔊 …` 引用块、剥 <voice-file>）。
+    # 实现在 core/speech.py —— BotCore 念之前要做同样的拆分，两边必须是同一份。
+    _extract_voice_summary = staticmethod(extract_voice_summary)
+    _extract_voice_file = staticmethod(extract_voice_file)
 
     async def _tts_and_send_one(self, chat_id: str, text: str) -> bool:
         """生成 TTS + 上传 + 发送一段语音消息。返回是否成功。"""
@@ -5148,156 +5034,6 @@ class FeishuChannel(Channel):
                     os.unlink(ogg_path)
                 except OSError:
                     pass
-
-    @staticmethod
-    def _markdown_to_speech(text: str) -> str:
-        """文字回复去掉格式后念出来（2026-12-06 起 text 回复不再写 <voice-summary>，由这里兜底出声）。
-
-        丢掉代码块、表格、分隔线和裸链接（念出来没意义，眼睛看飞书就行），
-        去掉标题井号、加粗 / 斜体 / 行内代码标记、列表前缀，[文字](链接) 只留文字。
-        """
-        if not text or not text.strip():
-            return ""
-        t = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
-        lines = []
-        for line in t.splitlines():
-            s = line.strip()
-            if s.startswith("|") or s in ("---", "***", "___"):
-                continue
-            s = re.sub(r"\[([^\]]+)\]\((?:https?://)[^)]+\)", r"\1", s)
-            s = re.sub(r"https?://\S+", "", s)
-            s = re.sub(r"^#{1,6}\s*", "", s)
-            s = re.sub(r"^(?:[-*+]|\d+\.)\s+", "", s)
-            s = s.replace("**", "").replace("__", "").replace("`", "")
-            lines.append(s)
-        out = "\n".join(lines)
-        out = re.sub(r"\n{3,}", "\n\n", out).strip()
-        return out
-
-    @staticmethod
-    def _keep_tagged_paragraphs_for_tts(text: str) -> str:
-        """voice mode 过滤: 去掉不适合念的段落, 给漏标签的段落补默认标签。
-
-        1. 过滤: 分隔线/纯代码块/纯表格 → 丢掉
-        2. 兜底: 没有情绪标签的文字段落 → 自动补 [casually]
-           Gemini TTS 需要情绪标签作为语音节奏锚点, 没标签容易生成静音或质量差的音频。
-        """
-        if not text or not text.strip():
-            return text
-        paras = re.split(r"\n\s*\n", text)
-        kept = []
-        for p in paras:
-            stripped = p.strip()
-            if not stripped:
-                continue
-            if stripped == "---" or stripped == "***":
-                continue
-            if stripped.startswith("```") and stripped.endswith("```"):
-                continue
-            if all(line.strip().startswith("|") for line in stripped.splitlines()):
-                continue
-            if not _RE_VOICE_EMOTION_TAG.search(stripped):
-                stripped = "[casually] " + stripped
-            kept.append(stripped)
-        return "\n\n".join(kept).strip() if kept else text
-
-    async def _send_voice_summary(self, chat_id: str, text: str):
-        """生成 TTS 语音并作为飞书语音消息发送（单段，不切分）。
-
-        双发: 同时通过 LiveKit broadcast 把 text 念给浏览器 (如果用户开着 /broadcast page),
-        让飞书文字 voice mode 同时有"飞书 ogg 兜底" + "LiveKit 流式收音机"两条通路。
-        没开 broadcast page 则 say_to_user 静默 return False, 只发飞书 ogg, 跟以前一样。
-
-        反查 open_id: 从 chat_id 反查 _user_chats (单用户单 chat 场景小, O(n) 可忽略),
-        反查不到就只走飞书 ogg。
-
-        入口先做情绪标签过滤: 不带标签的段落 (链接/列表/表格) 不念, 只给眼睛看。
-        三条 TTS 通路 (Discord 流式 / LiveKit / 飞书 ogg) 共用过滤后的 text。
-        """
-        text = self._keep_tagged_paragraphs_for_tts(text)
-        if not text or not text.strip():
-            return
-        # 反查 open_id (供 Discord 控制卡片签名 + LiveKit 推送复用)
-        open_id = next(
-            (oid for oid, cid in self._user_chats.items() if cid == chat_id), None
-        )
-        # ── 1. (最优先, 不阻塞) Discord 常驻语音频道: 流式直生 TTS 边生成边推 ──
-        # 流式直接调 Gemini TTS (不落盘 ogg / 不走 ffmpeg), 首帧 ~0.9s 出声。
-        # 内部判 connected, 没连则静默跳过、不主动建连。fire-and-forget 让 Discord
-        # 最早开始出声, 不被后面飞书 ogg 的"整段生成+上传"拖住。
-        fid = f"{int(time.time() * 1000):x}"  # 这次播报的 buffer 标识 (落盘 + 重播)
-        # 统一播放器（Discord / Zello / LiveKit 三路）收下就是 "player"；
-        # 它没收下而 Zello 连着 → 走 Zello 独立 TTS 路径 (传 fid 供重播) 就是 "zello"。
-        # 两条路下面判「有没有人在听」的口径不一样，所以要分开拿。
-        route = ""
-        try:
-            from ..voice.bot_voice_client import get_client
-            route = get_client().say_route(text, fid=fid)
-        except Exception:
-            pass
-        streaming = route == "player"
-        zello_took = route == "zello"
-        if zello_took:
-            log.info("Voice summary via Zello (Discord offline, fid=%s)", fid)
-
-        # 「播放器收下了」≠「有人听见了」—— 这两件事从这里开始分家，
-        # 判据抽在 `_heard_live()` 里，理由和反例都写在那个函数上。
-        discord_on = livekit_listener = False
-        if streaming:
-            try:
-                from ..voice.discord_voice_sidecar import is_voice_connected as _dvc
-                from ..voice import livekit_out as _lko
-                discord_on, livekit_listener = bool(_dvc()), bool(_lko.has_listener())
-            except Exception:
-                log.debug("判断语音听众失败，按没人听处理", exc_info=True)
-        heard_live = _heard_live(streaming=streaming, zello_took=zello_took,
-                                 discord_connected=discord_on,
-                                 livekit_listener=livekit_listener)
-
-        # 有人真在听 → 发暂停/继续/重播控制卡片。控制的是服务器侧那个统一播放器
-        # (pause/resume/replay), 不是飞书客户端的播放器 —— 所以 Discord 和
-        # LiveKit 的听众都归它管。
-        if heard_live and fid not in self._voice_cards:
-            try:
-                card = self._build_voice_control_card(open_id, chat_id, fid=fid)
-                card_id = await self._async_send_card_with_id(chat_id, card)
-                if card_id:
-                    self._voice_cards[fid] = card_id
-                    asyncio.create_task(
-                        self._voice_progress_updater(fid, card_id, open_id, chat_id)
-                    )
-            except Exception:
-                log.exception("发送语音控制卡片失败")
-
-        # ── 2. LiveKit broadcast (浏览器收音机, 开着 /broadcast page 才推) ──
-        # 串行: 把最终回复推到 broadcast 并等播完 (drain opener + tool hints + 这条)。
-        # AgentSession 是 FIFO 队列, await 最后一句的 wait_for_playout 就意味着前面
-        # 排队的 hint 都已播完。没开 broadcast 时 say_to_user 立刻 return False。
-        if self._voice_io is not None and text and text.strip():
-            if open_id and self._voice_io.has_active_session(open_id):
-                # ⚠️ **播之前先举旗。** 这条路（AgentSession.say）跟统一播放器
-                #    是两条互不知情的队列，而中间播报的闸门原来只看播放器那条 ——
-                #    于是「最终回复正在这儿播」对闸门是不可见的，
-                #    步骤提示照样挤进来。2026-09-22 的真因就是这个。
-                #
-                # ⚠️ `try/finally` 不能省：漏掉落旗会把中间播报**永久静音**，
-                #    而那是个没有任何报错的静默故障。
-                try:
-                    from ..voice.discord_voice_sidecar import set_broadcast_reply
-                    set_broadcast_reply(True)
-                except Exception:
-                    set_broadcast_reply = None  # type: ignore[assignment]
-                try:
-                    await self._voice_io.say_to_user(open_id, text, wait_for_playout=True)
-                finally:
-                    if set_broadcast_reply is not None:
-                        set_broadcast_reply(False)
-
-        # ── 3. 飞书 ogg 兜底：2026-12-09 删掉 ──
-        # Chris 12-09 19:37：「飞书那边就不用发语音了，没人在听就转成语音消息这个不要了，也不用判断了。」
-        # 没人听时飞书里只有文字卡片；声音只走统一播放器（App / LiveKit）。
-        if not heard_live:
-            log.info(f"Voice summary: 没人在流式听，不再补发飞书语音（chat={chat_id}）")
 
     @staticmethod
     def _split_into_sentences(text: str) -> list[str]:
@@ -6355,6 +6091,7 @@ class FeishuChannel(Channel):
         if not chat_id:
             log.warning(f"send_to_user: no known chat for {user_key}")
             return
+        raw_text = text
         text, voice_file = self._extract_voice_file(text)
         text, voice_text = self._extract_voice_summary(text)
         if text:
@@ -6362,13 +6099,13 @@ class FeishuChannel(Channel):
             await self._send_ask_options_card(chat_id, user_key)
         if voice_file:
             asyncio.create_task(self._send_voice_file(chat_id, voice_file))
-        if user_key in self._text_voice_mode_users and text:
-            asyncio.create_task(self._send_voice_summary(chat_id, text))
-        elif voice_text:
-            asyncio.create_task(self._send_voice_summary(chat_id, voice_text))
-        elif text:
-            asyncio.create_task(self._send_voice_summary(
-                chat_id, self._markdown_to_speech(text)))
+        # 念交给 BotCore（2026-12-09 第 3 步），规则跟主路径一样。
+        msg = UnifiedMessage(channel_type="feishu", user_id=user_key, content="",
+                             reply=lambda t: self._send_long(chat_id, t),
+                             metadata={"chat_id": chat_id})
+        asyncio.create_task(self._core.speak_reply(
+            msg, raw_text,
+            speech=SPEECH_VOICE if user_key in self._text_voice_mode_users else SPEECH_SUMMARY))
 
     @property
     def restart_requested(self) -> bool:

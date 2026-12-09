@@ -57,6 +57,7 @@ import time
 from typing import TYPE_CHECKING
 
 from .base import Channel
+from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
 from ..voice import livekit_out
@@ -357,7 +358,10 @@ class LiveKitChannel(Channel):
             user_id=self._core.session_key(),
             content=content,
             reply=self._reply,
-            metadata={"source": source, "voice": voice, "display_text": display_text},
+            # speech：语音模式标记（按住说话 → 念；打字 → 不念）。只在 BotCore 自己跑这一轮时用得上 ——
+            # 飞书接的话它按自己的规则重新判（跟原来逐字一样）。
+            metadata={"source": source, "voice": voice, "display_text": display_text,
+                      "speech": SPEECH_VOICE if voice else None},
         )
 
     async def _submit_text(self, text: str) -> None:
