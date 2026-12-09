@@ -1,3 +1,5 @@
+# 2026-12-09：网页版（Next.js）归档 —— /lk、/native/* 兜底、站点兜底改回 410，跟线上 hk-jmp 一致；
+# 恢复网页版时把这三处改回 reverse_proxy（见 git 历史）。__FRONTEND_UPSTREAM__ 已不再使用。
 # Caddy 站点片段 —— 单域名 + GCLB/IAP 拓扑（2026-09-12 起的现行形态，默认用这份）
 #
 # 由 scripts/install-livekit.sh --caddy-mode gclb-iap 渲染，落到
@@ -104,16 +106,12 @@ http://__FRONTEND_DOMAIN__ {
 	# 前缀被剥掉，所以 app 请求的 /native/api/token 到 Next.js 眼里就是 /api/token
 	# —— 服务端只有一套路由，两条入口共用。
 	handle_path /native/* {
-		reverse_proxy __FRONTEND_UPSTREAM__ {
-			header_up X-CC-Entry native
-		}
+		respond "网页版已归档（2026-12-09）" 410
 	}
 
 	# 其余全给前端（浏览器路，IAP 已经在上游验过身）
 	handle {
-		reverse_proxy __FRONTEND_UPSTREAM__ {
-			header_up -X-CC-Entry
-		}
+		respond "网页版已归档（2026-12-09）" 410
 	}
 }
 
