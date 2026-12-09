@@ -116,3 +116,7 @@ gcloud compute firewall-rules delete cc-hub-test-allow-web cc-hub-test-allow-rtc
 gcloud compute addresses delete cc-hub-test-ip --project $P --region asia-east2
 # Firestore config/hub_test 手动删
 ```
+
+## Hub 语音调用走哪个项目（Chris 12-09 11:3x 定）
+
+Hub 的语音合成（Gemini TTS）和语音识别（Chirp / Gemini）沿用主线口径：**`gpu-launchpad-playground` 的 Vertex AI**（`GOOGLE_CLOUD_PROJECT=gpu-launchpad-playground`）。VM 本身建在 `chris-pgp-host`，那边只记机器、IP、磁盘的费用；API 额度和账单记在 `gpu-launchpad-playground`。Hub 上线前要给 VM 的服务账号在 `gpu-launchpad-playground` 授 Vertex AI User（或用现有 SA key），这一步写 Hub 时做。
