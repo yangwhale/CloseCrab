@@ -152,6 +152,61 @@ def _refresh_rooms_now() -> bool:
     return True
 
 
+# ── 按需派发语音助手（Chris 12-09 17:10：点了「语音通话」才拨通）─────────────────
+#
+# App 点「语音通话」= 打开麦克风。Swift SDK 第二次起开麦只是 unmute、不重新发布轨，
+# SFU 的 webhook 收不到，所以这里每秒轮询：某个房间里有 App 参与者
+# （voice_assistant_user_*）的麦克风轨处于未静音、而房间里没有 agent → CreateDispatch。
+# agent 那边进房即起会话，没人开麦 N 秒自己退出（livekit-gemini-agent）。
+AGENT_NAME = os.environ.get("AGENT_NAME", "gemini-live")
+DISPATCH_POLL_SECONDS = 1.0
+DISPATCH_COOLDOWN_SECONDS = 20.0     # 派出去以后 agent 进房要几秒，别重复派
+_last_dispatch: dict = {}
+
+
+def _mic_on(p: dict) -> bool:
+    if not p.get("identity", "").startswith("voice_assistant_user_"):
+        return False
+    for t in p.get("tracks", []) or []:
+        if t.get("source") == "MICROPHONE" and not t.get("muted", False):
+            return True
+    return False
+
+
+def _dispatch_once() -> None:
+    for name in allowed_rooms():
+        try:
+            ps = _twirp("ListParticipants", {"room": name},
+                        {"roomAdmin": True, "room": name}).get("participants", [])
+        except Exception:                        # noqa: BLE001 —— 房间不在 / SFU 抖动，下一秒再看
+            continue
+        # 只认 agent-* 身份：bot 本体 <房间>-speaker 的 kind 也报 AGENT（12-09 实测），不能拿 kind 判断。
+        if any(p.get("identity", "").startswith("agent-") for p in ps):
+            continue
+        who = next((p["identity"] for p in ps if _mic_on(p)), None)
+        if not who:
+            continue
+        now = time.monotonic()
+        if now - _last_dispatch.get(name, 0) < DISPATCH_COOLDOWN_SECONDS:
+            continue
+        _last_dispatch[name] = now
+        try:
+            _twirp("CreateDispatch", {"room": name, "agent_name": AGENT_NAME},
+                   {"roomAdmin": True, "room": name}, service="AgentDispatchService")
+            log.info("派语音助手进房：room=%s（%s 开了麦）", name, who)
+        except Exception as e:                   # noqa: BLE001
+            log.warning("派语音助手失败 room=%s：%s", name, e)
+
+
+def _dispatcher() -> None:
+    while True:
+        time.sleep(DISPATCH_POLL_SECONDS)
+        try:
+            _dispatch_once()
+        except Exception:                        # noqa: BLE001
+            log.exception("派发轮询出错")
+
+
 def _rooms_refresher() -> None:
     while True:
         time.sleep(ROOMS_REFRESH_SECONDS)
@@ -247,11 +302,11 @@ def check_native_auth(headers, scope: str):
     return None
 
 
-def _twirp(method: str, payload: dict, video: dict) -> dict:
+def _twirp(method: str, payload: dict, video: dict, service: str = "RoomService") -> dict:
     now = int(time.time())
     token = sign_jwt({"video": video, "iss": API_KEY, "exp": now + 600, "nbf": 0, "sub": ""})
     req = urllib.request.Request(
-        f"{ADMIN_URL}/twirp/livekit.RoomService/{method}",
+        f"{ADMIN_URL}/twirp/livekit.{service}/{method}",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
     )
@@ -269,7 +324,10 @@ def live_rooms(allowed):
             ps = _twirp("ListParticipants", {"room": name},
                         {"roomAdmin": True, "room": name}).get("participants", [])
             agents = sum(1 for p in ps if p.get("identity", "").startswith("agent-"))
-            live[name] = {"participants": len(ps) - agents, "agents": agents}
+            speaker = any(p.get("identity") == f"{name}-speaker" for p in ps)
+            # 12-09 起语音助手不再常驻（点「语音通话」才派进来），App 房间页的「在岗」
+            # 改成看 bot 本体（<房间>-speaker）在不在，不再看 agent。
+            live[name] = {"participants": len(ps) - agents, "agents": agents, "speaker": speaker}
         return live
     except Exception as e:  # noqa: BLE001 — 降级是设计行为，记日志
         log.warning("列房间失败，降级成只回名单：%s", e)
@@ -393,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
                 "name": name,
                 # null = 没查到 SFU，别让客户端把「不知道」画成「离线」
                 "online": None if live is None else info is not None,
-                "ready": None if live is None else (info or {}).get("agents", 0) > 0,
+                "ready": None if live is None else bool((info or {}).get("speaker")),
                 "participants": info["participants"] if info else None,
             })
         return self._send(200, json_body={"rooms": rooms, "at": int(time.time() * 1000)})
@@ -403,6 +461,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     _refresh_rooms_once()
     threading.Thread(target=_rooms_refresher, daemon=True, name="rooms-refresher").start()
+    threading.Thread(target=_dispatcher, daemon=True, name="agent-dispatcher").start()
     host, port = LISTEN.rsplit(":", 1)
     log.info("listening on %s rooms=%s serverUrl=%s admin=%s native_secret=%s",
              LISTEN, allowed_rooms(), LIVEKIT_NATIVE_URL, ADMIN_URL,
