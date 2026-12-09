@@ -57,9 +57,7 @@ http://__FRONTEND_DOMAIN__ {
 	#   JS   livekit-client createV0RtcUrl → appendUrlPath(urlObj,'rtc')
 	#   Py   agents/worker.py:1102 base = scheme://netloc+path，再 urljoin 'agent'）
 	handle_path /lk/* {
-		reverse_proxy __SFU_UPSTREAM__ {
-			header_up -X-CC-Entry
-		}
+		respond "网页版已归档（2026-12-09）" 410
 	}
 
 	# /native/lk/* → 同一个 SFU，但走非 IAP 后端。原生 app 没有浏览器的登录
