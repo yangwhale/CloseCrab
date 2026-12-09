@@ -5229,14 +5229,11 @@ class FeishuChannel(Channel):
                     if set_broadcast_reply is not None:
                         set_broadcast_reply(False)
 
-        # ── 3. 飞书 ogg 兜底 (**有人真在流式听**才跳过) ──
-        # 判据是 heard_live 不是 streaming：常驻的 LiveKit 音轨会让 streaming
-        # 恒为 True，照那个判就等于把飞书这条语音永久关掉了。
+        # ── 3. 飞书 ogg 兜底：2026-12-09 删掉 ──
+        # Chris 12-09 19:37：「飞书那边就不用发语音了，没人在听就转成语音消息这个不要了，也不用判断了。」
+        # 没人听时飞书里只有文字卡片；声音只走统一播放器（App / LiveKit）。
         if not heard_live:
-            if await self._tts_and_send_one(chat_id, text):
-                log.info(f"Voice summary ogg sent to {chat_id}")
-        else:
-            log.info(f"Voice summary via streaming (ogg skipped) to {chat_id}")
+            log.info(f"Voice summary: 没人在流式听，不再补发飞书语音（chat={chat_id}）")
 
     @staticmethod
     def _split_into_sentences(text: str) -> list[str]:
