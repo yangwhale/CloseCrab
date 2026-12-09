@@ -103,7 +103,7 @@ def test_frame_dbfs_scale():
 
 
 def test_thresholds_documented():
-    assert S.VOICE_MIN_DBFS == -45.0 and S.VOICE_MIN_DYNAMIC_DB == 8.0 and S.VAD_FRAME_MS == 20
+    assert S.VOICE_MIN_DBFS == -45.0 and S.VOICE_MIN_DYNAMIC_DB == 4.0 and S.VAD_FRAME_MS == 20
 
 
 # ── 2. 真解码 ─────────────────────────────────────────────────────────
