@@ -1061,7 +1061,8 @@ def _encode_reply_m4a(src_pcm: str) -> bytes | None:
     fd, dst = tempfile.mkstemp(prefix="cc-reply-", suffix=".m4a")
     os.close(fd)
     try:
-        r = subprocess.run(_reply_audio_ffmpeg_cmd(src_pcm, dst),
+        # -nostdin ＋ stdin=DEVNULL：ffmpeg 碰终端会 SIGTTOU 挂起整个后台作业（见 18784a2）。
+        r = subprocess.run(_reply_audio_ffmpeg_cmd(src_pcm, dst), stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=120)
         if r.returncode != 0:
             log.warning("回复音频编码失败 rc=%s: %s", r.returncode,
