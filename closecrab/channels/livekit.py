@@ -262,6 +262,19 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
     livekit_out.run_in_room(_do)
 
 
+def _publish_line(line: str, segment_id: str) -> None:
+    """【任意线程】往 App 聊天框发一行（房间里所有人）。没连上就算了（旁路）。"""
+    async def _do(room) -> None:  # noqa: ANN001
+        try:
+            await room.local_participant.send_text(
+                line, topic="lk.transcription",
+                attributes={"lk.transcription_final": "true", "lk.segment_id": segment_id})
+        except Exception as e:  # noqa: BLE001
+            log.warning("同步到 App 聊天框失败: %s", e)
+
+    livekit_out.run_in_room(_do)
+
+
 class LiveKitChannel(Channel):
     """App 那一路。每个 bot 进程一个，main.py 建好后 `core.attach_channel()` + `attach()`。"""
 
@@ -283,6 +296,23 @@ class LiveKitChannel(Channel):
 
     async def send_message(self, target: str, text: str):
         await self._reply(text)
+
+    # ── 别的通道（飞书私聊）里的一轮，显示到 App 聊天框 ─────────────────────
+    #
+    # Chris 12-09 20:55 要两边一致。走 `lk.transcription`（App 的 session.messages 本来就收），
+    # 段 id 的前缀告诉 App 画在哪边：`ccu-` 是主人说的（右边），`ccm-` 是 bot 的回复（左边，
+    # 不用 `ccr-` —— 那个前缀 App 会当成播放器里的一段、挂上重播按钮）。
+
+    async def show_user_message(self, user_key: str, msg: UnifiedMessage) -> None:
+        text = (msg.metadata.get("display_text") or "").strip()
+        if text:
+            line = f"🎤 飞书语音：{text}" if msg.metadata.get("voice") else f"💬 飞书：{text}"
+            _publish_line(line, f"ccu-{int(time.time() * 1000):x}")
+
+    async def show_bot_reply(self, user_key: str, text: str) -> None:
+        line = livekit_out._reply_line(text or "")
+        if line:
+            _publish_line(line, f"ccm-{int(time.time() * 1000):x}")
 
     async def send_to_user(self, user_key: str, text: str):
         await self._reply(text)
