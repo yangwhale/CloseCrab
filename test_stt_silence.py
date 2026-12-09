@@ -225,7 +225,9 @@ def test_feishu_voice_message_uses_checked():
     seg = src[src.index("async def _process_audio"):src.index("def _archive_voice_corpus")]
     assert "self._stt.transcribe_checked" in seg and 'if status == "no_voice":' in seg
     assert "if voice_text is None:" in src and "没听到声音" in src
-    seg2 = src[src.index("async def transcribe_audio_file"):src.index("async def _process_audio")]
+    # App 按住说话：2026-12-09 起 LiveKit 通道直接调共用 STT（不再借飞书的 transcribe_audio_file）
+    lsrc = open("closecrab/channels/livekit.py", encoding="utf-8").read()
+    seg2 = lsrc[lsrc.index("async def _transcribe"):lsrc.index("async def _voice_to_bot")]
     assert "self._stt.transcribe_checked" in seg2
 
 

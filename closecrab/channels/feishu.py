@@ -72,7 +72,7 @@ from .base import Channel
 from ..constants import G
 from ..core.types import UnifiedMessage
 from ..core.playback_commands import is_control_reply
-from ..utils.stt import STTEngine
+from ..utils.stt import STTEngine, archive_voice_corpus
 from ..utils.text_chunking import chunk_text_for_outbound
 from ..utils.model_display import shorten_model_name as _shorten_model_name
 
@@ -1859,6 +1859,70 @@ class FeishuChannel(Channel):
         await self._handle_message_async(synthetic_event)
         log.info("[%s inject] _handle_message_async 完成: %.0fms", source,
                  (_t.monotonic() - _t0) * 1000)
+
+    # ── 会话挂多个通道：App（LiveKit 通道）进来的消息在飞书这边怎么显示、怎么跑 ──
+    #
+    # 2026-12-09 App 解耦（设计文档第 2 步）。原来是 livekit_out 经 main.py 那座桥直接拿到
+    # 飞书频道对象，自己回显、自己注入。现在 LiveKit 通道只交给 BotCore，BotCore 再调下面
+    # 这几个能力。**用户看到的一切跟原来逐字一样**：回显那行、进度卡、回复卡、念。
+
+    def _owner_chat(self, user_key: str) -> str:
+        """主人跟 bot 的私聊 chat_id；还没私聊过返回 ""。每次现取。"""
+        return (self._user_chats or {}).get(user_key, "") if user_key else ""
+
+    def session_owner(self) -> str:
+        """主人：allowed_open_ids 第一个，没有就退回最近活跃的那位（跟语音大脑桥同一个认法）。"""
+        open_id = next(iter(self._allowed_open_ids or ()), "")
+        if not open_id and self._user_chats:
+            open_id = list(self._user_chats.keys())[-1]
+        return open_id
+
+    async def show_user_message(self, user_key: str, msg: UnifiedMessage) -> None:
+        """在主人私聊里回显一行「你在 App 里说了什么」。
+
+        Chris 2026-10-06：点 app / 通知上的快捷回复，bot 收到也处理了，但飞书里只看得见 bot 的回复，
+        看不见自己回了啥 —— 合成消息不会出现在聊天记录里（它不是真的从飞书发出来的）。
+        语音那条跟飞书语音消息那行「🎤 语音识别: …」同一个用意：看得见识别得对不对。
+        回显只走文字（send_message → _send_long），不进语音。失败由 BotCore 记一笔、不挡处理。
+        """
+        chat_id = self._owner_chat(user_key)
+        if not chat_id:
+            return
+        text = msg.metadata.get("display_text", "")
+        if msg.metadata.get("voice"):
+            line = f"📱🎤 CloseCrab 语音：{text}"
+        else:
+            line = f"📱 CloseCrab：{text}"
+        await self.send_message(chat_id, line)
+
+    async def show_notice(self, user_key: str, text: str) -> None:
+        chat_id = self._owner_chat(user_key)
+        if chat_id:
+            await self.send_message(chat_id, text)
+
+    async def speak_notice(self, user_key: str, text: str) -> bool:
+        chat_id = self._owner_chat(user_key)
+        if not chat_id:
+            return False
+        await self._send_voice_summary(chat_id, text)
+        return True
+
+    async def host_turn(self, msg: UnifiedMessage) -> bool:
+        """把 App 进来的这条当成主人在私聊里发的一条，走飞书自己的整条处理路径。
+
+        内容（`msg.content`）是 LiveKit 通道拼好的、带 `[channel: …]` 头的那几行，原样注入 ——
+        跟原来 `livekit_out` 调 `inject_synthetic_text` 一字不差。主人还没跟 bot 私聊过
+        （没有 chat_id）就接不了，返回 False，由 BotCore 自己跑、回复回到 App。
+        """
+        chat_id = self._owner_chat(msg.user_id)
+        if not chat_id:
+            return False
+        await self.inject_synthetic_text(
+            msg.user_id, chat_id, msg.content,
+            source=msg.metadata.get("source", "closecrab-app"),
+            voice=bool(msg.metadata.get("voice")),
+        )
+        return True
 
     def _on_bot_menu_clicked(self, data) -> None:
         """P3-5: bot 自定义菜单点击事件回调（SDK 线程）。
@@ -5327,18 +5391,6 @@ class FeishuChannel(Channel):
         except Exception as e:
             log.warning(f"Voice file send failed: {e}")
 
-    async def transcribe_audio_file(self, path: str) -> tuple[str, str]:
-        """转写一个本地音频文件 —— 跟飞书语音消息同一个 STT 引擎、同一条语料存档旁路。
-
-        给 CloseCrab App 的按住说话用（`livekit_out`，LiveKit `cc.voice`）：App 录好一段
-        发过来，走的就是飞书语音消息那条「下载 → 存档 → STT」的后半段。
-        返回 `(文字, 状态)`，状态 `ok` / `no_voice`（整段静音或 STT 判无人声）/ `failed`，
-        见 `STTEngine.transcribe_checked`。不删文件，调用方删。
-        """
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._archive_voice_corpus, path)
-        return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
-
     async def _process_audio(self, message) -> Optional[str]:
         """下载并转写语音消息。返回文字；失败返回 ""；**没人声返回 None**（调用方回「没听到声音」）。"""
         tmp_path = None
@@ -5417,48 +5469,12 @@ class FeishuChannel(Channel):
 
     @staticmethod
     def _archive_voice_corpus(ogg_path: str) -> None:
-        """把收到的飞书语音存一份进语料目录，供离线三路 ASR 对比。
+        """把收到的飞书语音存一份进语料目录（STT_AB_DEBUG=1 才开）。
 
-        为什么需要这个：飞书语音走的是「手机本地录一段再上传」，Discord 语音走的是
-        「实时双向通话」。2026-09-12 实测同一个人同一分钟里说同样的话，前者
-        转写全对、后者退化成 8kHz 窄带 —— 因为双向通话会把蓝牙耳机踢进 HFP 免提模式。
-        要把这个对比做实，就得两条路的原始音频都留得下来。
-
-        原来这个文件转写完就在 finally 里 unlink 掉了，所以「你把飞书那段也跑一下
-        三路 ASR」这个要求是**静默做不到**的 —— 不是报错，是文件已经没了。
-
-        落点跟 sidecar 的语料目录同构（NNN.wav + NNN.json，**先 wav 后 json**），
-        voice-corpus-push.py 那个轮询进程就能原样接管，不用再写一套推送。
+        实现搬到了 `utils/stt.archive_voice_corpus`（App 按住说话那条也要用，
+        而 LiveKit 通道不该依赖飞书）。落点和格式一个没变，理由见那边的注释。
         """
-        if os.environ.get("STT_AB_DEBUG") != "1":
-            return
-        try:
-            import subprocess
-            import wave as _wave
-            from datetime import datetime
-
-            day = datetime.now().strftime("%Y%m%d")
-            out_dir = os.path.expanduser(f"~/voice-regression/audio/feishu-{day}")
-            os.makedirs(out_dir, exist_ok=True)
-            seq = len([f for f in os.listdir(out_dir) if f.endswith(".wav")]) + 1
-            wav_path = os.path.join(out_dir, f"{seq:03d}.wav")
-
-            # 统一成 48k 单声道，跟 Discord 那条路的语料同规格，频谱才可比。
-            subprocess.run(
-                ["ffmpeg", "-y", "-loglevel", "error", "-i", ogg_path,
-                 "-ac", "1", "-ar", "48000", wav_path],
-                check=True, timeout=30,
-            )
-            with _wave.open(wav_path) as w:
-                dur = w.getnframes() / w.getframerate()
-            # json 最后写：轮询进程拿它当「wav 已经 close 完」的判据。
-            with open(os.path.join(out_dir, f"{seq:03d}.json"), "w") as f:
-                json.dump({"seq": seq, "dur_sec": round(dur, 1), "source": "feishu",
-                           "wall": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, f)
-            log.info("[voice-corpus] 飞书语音已存档: %s (%.1fs)", wav_path, dur)
-        except Exception:
-            # 存档失败绝不能影响转写本身 —— 它只是个旁路。
-            log.warning("[voice-corpus] 飞书语音存档失败", exc_info=True)
+        archive_voice_corpus(ogg_path)
 
     @staticmethod
     def _convert_image_to_jpeg(data: bytes) -> tuple[bytes, str]:

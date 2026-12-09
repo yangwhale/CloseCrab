@@ -9,7 +9,7 @@
 > ⚠️ **「做好了但没人用」在日志里是隐形的** —— 服务端永远不会打印
 > 「没人调我」。缺的不是代码，是**一处两边都会看到的清单**。
 
-相关仓库：服务端 `closecrab/voice/livekit_out.py`；
+相关仓库：服务端 `closecrab/voice/livekit_out.py`（房间连接、bot → App）、`closecrab/channels/livekit.py`（App → bot）；
 语音助手 agent（独立仓库）；客户端 `agent-starter-swift`。
 
 ---
@@ -92,15 +92,18 @@
 
 ⚠️ **2026-10-05 起：文字给 bot，语音给语音助手。** 之前 `lk.chat` 是语音助手接的
 （livekit-agents 的 RoomIO 默认 `text_input` 开着）；现在语音助手那边
-`RoomOptions(text_input=False)` 关掉了，由 bot 进程里的 `livekit_out`
-（`_register_chat_stream`）接收，用飞书频道的 `inject_synthetic_text` 注入一条
-**主人身份的私聊消息**（头部 `[from: CloseCrab App]`），回复照常发回飞书私聊（含语音双推）。
+`RoomOptions(text_input=False)` 关掉了，由 bot 进程里的 **LiveKit 通道**
+（`closecrab/channels/livekit.py`，挂在 `livekit_out` 那条房间连接上）接收，交给 BotCore，
+落到**主人的会话**（头部 `[from: CloseCrab App]`）。BotCore 先同步给其他通道显示
+（飞书私聊里一行 `📱 CloseCrab：…`），飞书在时由飞书照它自己的私聊流程跑这一轮
+（回复卡片、语音双推，跟 12-09 之前逐字一样）。
+2026-12-09 起不再借飞书：主通道不是飞书（或主人还没跟 bot 私聊过）时 BotCore 自己跑，回复经 `lk.transcription` 回到 App。
 
 - 只收 token 服务给人签的 identity `voice_assistant_user_<小写 UUID>`
   （`livekit-frontend` 的 `app/api/token/route.ts`）。**那边改规则这边 `_APP_IDENTITY_RE`
   必须跟着改**，否则 app 的字全被丢（bot.log 里有 warning）。
 - 去空白后 1–2000 字，超了整条丢（不截断）；按 stream id 10 分钟去重。
-- bot 不是飞书频道 ⇒ 记 warning 丢弃。**客户端拿不到失败回执**（文本流是单向的）——
+- bot 主通道还没就绪 ⇒ 记 warning 丢弃。**客户端拿不到失败回执**（文本流是单向的）——
   需要回执的话得改成 RPC。
 - 两边都开着（语音助手没重启、还在接 `lk.chat`）时，**同一句话会被两边各处理一次**。
   部署顺序：先重启语音助手关掉它那边，再重启 bot。
@@ -128,11 +131,11 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 - 房间里没有 app 不编码；编码 / 发送失败只记 warning（这一路是旁路）。编码后 > 64 MB 不发（约 25 分钟）。
 
 ⚠️ **2026-12-07 起：手机上的「按住说话」不再开麦给语音助手，改成录一段发给 bot。**
-跟飞书里直接推一条语音消息走同一条路：bot 进程里的 `livekit_out`
-（`_register_voice_stream` → `_deliver_voice`）收下、落临时文件，在飞书频道的 loop 里用
-**飞书语音消息同一个 STT 引擎**（`FeishuChannel.transcribe_audio_file`，按 bot 配置的
-`stt_engine`）转文字，飞书里回显一行 `📱🎤 CloseCrab 语音：…`，再用
-`inject_synthetic_text(..., voice=True)` 注入，头部
+跟飞书里直接推一条语音消息一个意思：bot 进程里的 LiveKit 通道
+（`channels/livekit.py` 的 `_deliver_voice`）收下、落临时文件，在 BotCore 的 loop 里用
+**飞书语音消息同一个 STT 引擎**（共用的 `utils/stt.py`，按 bot 配置的
+`stt_engine`）转文字，交给 BotCore：飞书里回显一行 `📱🎤 CloseCrab 语音：…`，
+飞书照 `inject_synthetic_text(..., voice=True)` 那条路跑这一轮，头部
 `[channel: voice]` / `[当前时间: …]` / `[from: CloseCrab App · 按住说话]`。
 `voice=True` 让飞书频道**强制按语音模式处理这一条**（不再套第二层 `[channel: text]` 头、
 整段回复送 TTS），跟主人有没有开文字语音模式无关。回复的呈现跟 `lk.chat` 一样
