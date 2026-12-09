@@ -4,7 +4,7 @@
 直接调 `BotVoiceClient.control`（跟飞书按钮、App 同一个入口），回一句很短的确认，
 **不进 worker**。查状态（在不在播、是不是暂停着）仍直接读 `closecrab.voice.playback`。
 效果跟飞书卡片上那五个按钮完全一样：暂停 / 继续（从断点）/ 重播当前段 /
-前进 10% / 后退 10%。
+前进 10 秒 / 后退 10 秒。
 
 ## 为什么放在 BotCore 最前面、拿 per-user lock 之前
 
@@ -48,8 +48,8 @@ import re
 
 log = logging.getLogger("closecrab.core.playback_commands")
 
-# 前进/后退：不带 seconds 调 `control("forward"/"rewind")`，即总长的 10%，跟飞书
-# 卡片按钮同一个口径（`bot_voice_client.DEFAULT_SEEK_FRAC`）。回执文案「前进 10%」
+# 前进/后退：不带 seconds 调 `control("forward"/"rewind")`，即 10 秒，跟飞书卡片按钮、
+# App、手表同一个口径（`bot_voice_client.DEFAULT_SEEK_SECONDS`，Chris 12-09 13:03 统一）。回执文案「前进 10 秒」
 # 跟着它走，改步长要一起改。
 
 PAUSE, RESUME, REPLAY, FORWARD, BACK = "pause", "resume", "replay", "forward", "back"
@@ -80,8 +80,8 @@ _REPLIES = {
     PAUSE: "⏸ 已暂停",
     RESUME: "▶️ 继续",
     REPLAY: "🔁 重新播放",
-    FORWARD: "⏩ 前进 10%",
-    BACK: "⏪ 后退 10%",
+    FORWARD: "⏩ 前进 10 秒",
+    BACK: "⏪ 后退 10 秒",
 }
 _NOT_PLAYING = "现在没有在播"
 
