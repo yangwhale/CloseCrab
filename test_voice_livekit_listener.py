@@ -132,9 +132,12 @@ class TestStreamSpeakGate(unittest.TestCase):
         self.addCleanup(self._patch.stop)
         from closecrab.voice import discord_voice_sidecar as dvs
         self.dvs = dvs
-        # sidecar 那三个前置条件先满足，免得测出来的 False 其实来自别处。
-        for name, val in (("_sidecar_loop", mock.Mock()),
-                          ("_sidecar_bot", mock.Mock()),
+        # 语音线程那两个前置条件先满足，免得测出来的 False 其实来自别处。
+        # 12-09 起闸门只看语音线程的循环，不看 Discord 客户端：_sidecar_bot 故意给 None。
+        loop = mock.Mock()
+        loop.is_closed.return_value = False
+        for name, val in (("_sidecar_loop", loop),
+                          ("_sidecar_bot", None),
                           ("_speak_queue", mock.Mock())):
             self.addCleanup(setattr, dvs, name, getattr(dvs, name))
             setattr(dvs, name, val)

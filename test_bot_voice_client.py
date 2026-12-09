@@ -105,7 +105,9 @@ def test_start_order_and_bot_name(mods, monkeypatch):
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: applied.append(b))
     client_with(FakePlayback()).start()
     assert applied == ["jarvis"]
-    assert mods.dvs.calls == [("maybe_start_discord_voice_sidecar", ("jarvis",), {})]
+    # 语音线程先起、不看 Discord 开关；Discord 出口在它之后按开关起（12-09 拆开）。
+    assert mods.dvs.calls == [("start_voice_loop", ("jarvis",), {}),
+                              ("maybe_start_discord_voice_sidecar", ("jarvis",), {})]
     assert mods.zsv.calls == [("start", ("jarvis",), {})]
     assert mods.lko.calls == [("start", ("jarvis",), {})]
 
@@ -114,7 +116,8 @@ def test_start_skips_discord_sidecar_when_main_channel_is_discord(mods, monkeypa
     import closecrab.voice.tts_config as tc
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: None)
     client_with(FakePlayback(), channel_type="discord").start()
-    assert mods.dvs.calls == []
+    # 主 channel 是 discord 时不另起 Discord sidecar，但语音线程照起（LiveKit 也要用它）。
+    assert mods.dvs.calls == [("start_voice_loop", ("jarvis",), {})]
     assert mods.zsv.names() == ["start"] and mods.lko.names() == ["start"]
 
 
