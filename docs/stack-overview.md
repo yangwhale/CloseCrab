@@ -70,6 +70,8 @@
 
 > **2026-12-09：网页版语音界面（livekit-frontend / Next.js，cc-tw:3000）归档**：服务已停并 disable；App 取票和房间列表改由 hk-jmp 本机的 `cc-native-token`（`infra/native-token/`）提供，Caddy 上网页相关路径回 410。恢复：`sudo systemctl enable --now livekit-frontend` + hk-jmp 还原 `/etc/caddy/Caddyfile.bak-pre-web-archive-20261209`。
 
+> **2026-12-09：Gemini Live 实时语音助手（livekit-gemini-agent）归档**：`lk-gemini-agent.service` 与 `lk-rooms.timer` 已停并 disable，App 里「语音通话」暂时没有助手接听。Chris：等 Gemini Live 新版好用了再说。仓库保留（最后一版是「点语音通话才派、30 秒无人开麦离房」，7b375bd）。
+
 ## 三、现有功能覆盖
 
 ### 能用
