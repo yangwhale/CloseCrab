@@ -83,7 +83,10 @@ export BOT_NAME
 #     ② 给 Vertex 那一层加客户端超时 —— 现在它**没有死期**，
 #        所以后面 curl / Edge 两层降级永远轮不到（实测：不给超时 >120s 不返回，
 #        手动加 25s 超时反而 23.4s 就回来了）。
-export DISCORD_TTS_BACKEND="qwen3"
+# ✅ 2026-12-09：千问那台机器（chrisya-qwen3-tts-l4，10.101.0.3:8091）早已失效（驱动坏、服务没起），已整台删除。
+#   默认改回 gemini（走 Vertex；GOOGLE_CLOUD_PROJECT 没设时 main.py 用 config/global.gcp_project 兜底）。
+#   运行时还能用 ~/.closecrab/tts-backend 覆盖。
+export DISCORD_TTS_BACKEND="gemini"
 
 # Discord 语音音色**不在这里设** —— 它是每 bot 一份的配置，跟 token / 频道号
 # 一样存在 Firestore `bots/{name}.channels.discord.tts_voice`，由 sidecar 启动时
