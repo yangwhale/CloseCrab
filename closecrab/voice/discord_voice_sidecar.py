@@ -2311,6 +2311,17 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
 
     _tts_active = False  # TTS 生成结束，允许 source idle 停播
 
+    # 2026-12-09 Chris 12-09：整段落盘写完了（`playback.end()` 已关写句柄），
+    # 编码成 m4a 推给 App 本地缓存，气泡上的重播 / ±10 秒改走本地文件。
+    # 被打断的那段只写了半截，不发 —— App 会退回远程 RPC。旁路，失败不影响播放。
+    if fid and wrote > 0 and not _tts_interrupted:
+        try:
+            from . import livekit_out
+            if livekit_out.is_connected():
+                livekit_out.publish_reply_audio(fid, _buf_path(fid))
+        except Exception:
+            log.warning("回复音频推 App 调度失败 fid=%s", fid, exc_info=True)
+
     # 等这一段真的播完再返回，后一条语音才不会盖住它。
     # 上限比音频本身多 10s：暂停期间位置不动，不给上限的话整条 TTS 队列会一直卡着。
     if wrote > 0 and not _tts_interrupted:
