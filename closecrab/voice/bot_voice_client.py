@@ -4,7 +4,7 @@
 
 合成、出声、存档、重播、推 App、状态和步骤，外面只跟这一个对象打交道：
 
-    说一段话        say / interrupt / wait_idle / hint_allowed
+    说一段话        say / interrupt / wait_idle / hint_allowed / live_listeners
     播放控制        control / progress（飞书五个按钮、App、手表、语音口令共用）
     状态和步骤      publish_state / publish_step
     起停 / 查询     start / stop / enable / disable / online
@@ -347,6 +347,16 @@ class BotVoiceClient:
         _lko().publish_step(step)
 
     # ── 查询 ────────────────────────────────────────────────────────────
+
+    def live_listeners(self) -> dict[str, bool]:
+        """有没有**真人**在流式听：{"discord", "livekit"}。
+
+        Discord 连着语音频道就算（人先在频道里，bot 才进去）；LiveKit 要真去数房间里
+        有没有非 agent 的参与者（`livekit_out.has_listener()`）。BotCore 判「要不要让通道发
+        播放控制卡片」用（`core/speech.heard_live`）。
+        """
+        return {"discord": bool(_dvs().is_voice_connected()),
+                "livekit": bool(_lko().has_listener())}
 
     def online(self) -> dict[str, bool]:
         """各出口此刻在不在线：{"discord", "zello", "livekit"}。"""

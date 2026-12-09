@@ -194,7 +194,15 @@ class BotCore:
             except Exception:
                 log.warning("通道接这一轮失败，换下一个: %s", type(ch).__name__, exc_info=True)
         result = await self.handle_message(msg)
-        if result:
+        if not result:
+            return
+        from .playback_commands import is_control_reply
+        route = ""
+        if not is_control_reply(result):
+            # 语音模式（App 按住说话）先念：统一播放器收下的话，回复文字由它在开播时推进
+            # App 聊天框（ccr-<fid>），这里再发一遍就是同一句两个气泡。没收下才发文字。
+            route = await self.speak_reply(msg, str(result))
+        if route != "player":
             try:
                 await msg.reply(str(result))
             except Exception:
@@ -212,7 +220,7 @@ class BotCore:
                              spoken: str = "") -> None:
         """副通道里发生了一件要让人知道的事（例如「App 的语音没识别出来」），同步到其他通道显示。
 
-        `spoken` 非空：再念一句（要带情绪标签）。第 2 步还由能念的通道念（飞书），第 3 步挪到 BotCore。
+        `spoken` 非空：再念一句（要带情绪标签，见 `speak_text`）。
         """
         for ch in self._channels:
             if ch is source:
@@ -222,14 +230,149 @@ class BotCore:
             except Exception as e:  # noqa: BLE001
                 log.warning("提示同步到 %s 失败: %s", type(ch).__name__, e)
         if spoken:
-            for ch in self._channels:
-                if ch is source:
-                    continue
-                try:
-                    if await ch.speak_notice(user_key, spoken):
-                        break
-                except Exception as e:  # noqa: BLE001
-                    log.warning("提示念不出来（%s）: %s", type(ch).__name__, e)
+            try:
+                await self.speak_text(spoken, user_key=user_key)
+            except Exception as e:  # noqa: BLE001
+                log.warning("提示念不出来: %s", e)
+
+    # ── 说话（2026-12-09 App 解耦第 3 步：从飞书通道挪到 BotCore）────────────
+    #
+    # 念不念、念哪段，看消息上的「语音模式」标记 `metadata["speech"]`（见 core/speech.py）。
+    # 念就调 Voice Client（`get_client().say_route / say`）。通道不再直接调 Voice Client：
+    # 念了之后 BotCore 告诉每个通道「这段 fid 在播」（`Channel.on_bot_speech`），
+    # 通道自己决定要不要画点什么（飞书：播放控制卡片 + 进度卡片）。
+
+    async def speak_reply(self, msg: UnifiedMessage, result: str, *,
+                          speech: Optional[str] = None) -> str:
+        """一轮回复显示完之后调：按 `msg.metadata["speech"]` 决定念不念、念哪段。
+
+        `speech` 给了就用它、不看 metadata —— 给那些「回复要念、但这一轮原来没有中间播报」
+        的路（飞书 inbox 派活、卡片按钮答案、后台回报）：标记挂到 metadata 上会顺带装上中间播报。
+        返回哪条路收下了（``"player"`` / ``"zello"`` / ``""``），见 `speak_text`。
+        通道显示完回复再调它（飞书：回复卡片 patch 完之后），声音和画面的先后照旧。
+        """
+        from .speech import pick_reply_speech
+        mode = speech if speech is not None else msg.metadata.get("speech")
+        text = pick_reply_speech(result or "", mode)
+        if not text:
+            return ""
+        return await self.speak_text(text, user_key=msg.user_id, msg=msg)
+
+    async def speak_text(self, text: str, *, user_key: str = "",
+                         msg: Optional[UnifiedMessage] = None) -> str:
+        """念一段（正式回复那一档：带 fid，落盘可重播、上进度条、推 App）。
+
+        原来是飞书的 `_send_voice_summary` 前半段，一个字没改：先滤（只念带情绪标签的段落，
+        漏标签的补 [casually]）→ 新 fid → `say_route` → 判有没有真人在流式听 →
+        告诉各通道「这段在播」。返回哪条路收下了：``"player"``（统一播放器，App 的回复
+        文字和整段音频也由它推）/ ``"zello"`` / ``""``（一个出口都不在线）。
+        """
+        import time as _time
+        from .speech import heard_live, keep_tagged_paragraphs_for_tts
+        text = keep_tagged_paragraphs_for_tts(text)
+        if not text or not text.strip():
+            return ""
+        fid = f"{int(_time.time() * 1000):x}"  # 这次播报的 buffer 标识 (落盘 + 重播)
+        route = ""
+        vc = None
+        try:
+            from ..voice.bot_voice_client import get_client
+            vc = get_client()
+            route = vc.say_route(text, fid=fid)
+        except Exception:
+            log.debug("say_route 失败", exc_info=True)
+        streaming = route == "player"
+        zello_took = route == "zello"
+        if zello_took:
+            log.info("Voice summary via Zello (Discord offline, fid=%s)", fid)
+        # 「播放器收下了」≠「有人听见了」—— 判据在 `speech.heard_live()` 里。
+        discord_on = livekit_listener = False
+        if streaming and vc is not None:
+            try:
+                ls = vc.live_listeners()
+                discord_on, livekit_listener = bool(ls.get("discord")), bool(ls.get("livekit"))
+            except Exception:
+                log.debug("判断语音听众失败，按没人听处理", exc_info=True)
+        live = heard_live(streaming=streaming, zello_took=zello_took,
+                          discord_connected=discord_on, livekit_listener=livekit_listener)
+        for ch in list(self._channels):
+            try:
+                await ch.on_bot_speech(user_key, text, fid=fid, heard_live=live, msg=msg)
+            except Exception:
+                log.exception("通知通道「这段在播」失败: %s", type(ch).__name__)
+        if not live:
+            log.info("Voice summary: 没人在流式听，不再补发飞书语音（user=%s）", user_key[:12])
+        return route
+
+    async def _speak_hint(self, msg: UnifiedMessage, text: str) -> None:
+        """中间步骤的低优先级播报（开场白、工具提示）。**正式回复在播的时候整条丢掉。**
+
+        Chris 2026-09-22 08:25：
+        「长的播报代表他正在忙着；中间那个步骤的语音是为了在闲着的时候
+         告诉我他正在干活。所以有语音播报的时候，不需要中间步骤的输出。」
+
+        闸门只此一份，问过了再分给各路（统一播放器 ＋ 通道自己的路，例如飞书那条
+        LiveKit broadcast page）—— 复制一份迟早分叉，表现是「有时候挡得住有时候挡不住」。
+        无 fid ＝ 只出声那一档：不落盘、不可回放、不占进度条。中间播报原来就不走 Zello 独立路径。
+        """
+        if not text or not text.strip():
+            return
+        try:
+            from ..voice.bot_voice_client import get_client
+            ok, why = get_client().hint_allowed()
+        except Exception:
+            # 问不到就照原样放行 —— 闸门坏掉不该让中间播报整个哑掉。
+            ok, why = True, ""
+        if not ok:
+            log.info("中间播报丢弃（%s）: %s", why, text[:30])
+            return
+        try:
+            from ..voice.bot_voice_client import get_client
+            get_client().say(text, zello_fallback=False)
+        except Exception:
+            pass
+        for ch in list(self._channels):
+            try:
+                await ch.on_bot_speech(msg.user_id, text, fid="", heard_live=False, msg=msg)
+            except Exception:
+                log.debug("中间播报通知通道失败: %s", type(ch).__name__, exc_info=True)
+
+    def _voice_hint_callbacks(self, msg: UnifiedMessage):
+        """语音模式这一轮的两个中间播报回调：工具提示（同 tool 连发 ≥2 次跳过）、开场白。"""
+        last_tool = [None]
+        repeat = [0]
+
+        async def on_tool_use(tool_name: str, _tool_input: dict):
+            if tool_name == last_tool[0]:
+                repeat[0] += 1
+                if repeat[0] >= 2:
+                    return
+            else:
+                last_tool[0] = tool_name
+                repeat[0] = 0
+            try:
+                from ..voice.tool_voice_phrases import pick_tool_voice_phrase
+                phrase = pick_tool_voice_phrase(tool_name)
+            except Exception as e:
+                log.debug(f"pick_tool_voice_phrase failed: {e}")
+                return
+            if not phrase:
+                return
+            log.info(f"text-voice broadcast hint: tool={tool_name} → {phrase!r}")
+            await self._speak_hint(msg, phrase)
+
+        async def on_voice_opening_text(text: str):
+            # 兜底：中途开场白是「先说一句我在干嘛」，不会有几千字。超长的多半
+            # 是混进流里的非回复文本（后台 agent 的报告），念出来就是十几分钟
+            # 噪音（2026-11-06：5504 字念了 16 分半）。不念，留给最终回复。
+            if len(text) > 2000:
+                log.warning(f"text-voice broadcast opening skipped: {len(text)}c "
+                            f"too long for an opener: {text[:60]!r}")
+                return
+            log.info(f"text-voice broadcast opening: {text[:60]!r}")
+            await self._speak_hint(msg, text)
+
+        return on_tool_use, on_voice_opening_text
 
     async def _acquire_user_task_lock(self, user_key: str) -> asyncio.Lock:
         """获取 per-user 任务串行化 lock，老任务卡死则强制 evict。
@@ -391,6 +534,11 @@ class BotCore:
         # 不该 fire opening — 否则 voice 会先念 opening 再念 final 一次, 重复。
         # 由 final chunk (step 5) 唯一负责推 TTS。
         on_voice_opening_text = msg.metadata.get("on_voice_opening_text")
+        # 语音模式（`metadata["speech"] == "voice"`）的中间播报由 BotCore 自己念
+        # （2026-12-09 从飞书通道挪过来）。通道显式给了回调就用通道的。
+        from .speech import SPEECH_VOICE
+        if msg.metadata.get("speech") == SPEECH_VOICE and not (on_tool_use or on_voice_opening_text):
+            on_tool_use, on_voice_opening_text = self._voice_hint_callbacks(msg)
         _voice_open_state = {
             "text_pushed": False,        # opening 已 fire (避免重复 fire)
             "tool_use_seen": False,      # 标记已经见到 tool_use

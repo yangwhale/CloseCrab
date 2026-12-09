@@ -184,7 +184,8 @@ class TestHeardLive(unittest.TestCase):
 
     @staticmethod
     def _f(**kw):
-        from closecrab.channels.feishu import _heard_live
+        # 2026-12-09 说话挪到 BotCore：判据从飞书搬到 core/speech.py（一个字没改）
+        from closecrab.core.speech import heard_live as _heard_live
         args = dict(streaming=False, zello_took=False,
                     discord_connected=False, livekit_listener=False)
         args.update(kw)

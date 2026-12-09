@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App 与飞书解耦（设计文档 app-feishu-decouple-20261209，第 2 步）：LiveKit 通道 + BotCore 同步。
+"""App 与飞书解耦（设计文档 app-feishu-decouple-20261209，第 2、3 步）：LiveKit 通道 + BotCore 同步。
 
 要钉住的：
   1. App 文字 / 语音进来，走**真的**飞书整条处理路径（inject → _handle_message_async），
@@ -31,10 +31,17 @@ from closecrab.core.auth import Auth  # noqa: E402
 from closecrab.core.bot import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
-from _livekit_harness import GOOD, ByteReader, Env, FakeSTT, TextReader  # noqa: E402
+from _livekit_harness import (GOOD, ByteReader, Env, FakeSTT, FakeVoiceClient, TextReader,  # noqa: E402
+                              install_voice_client)
 
-L._archive_app_voice = lambda p, root=None, keep=None: None
-L.archive_voice_corpus = lambda p: None
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_archive(monkeypatch):
+    """别往真语料目录里写（用 monkeypatch，别在 import 时改模块，会漏到同一进程里的别的测试文件）。"""
+    monkeypatch.setattr(L, "_archive_app_voice", lambda p, root=None, keep=None: None)
+    monkeypatch.setattr(L, "archive_voice_corpus", lambda p: None)
 
 OWNER, CHAT = "ou_owner", "oc_dm"
 REPLY = "[casually] 好的。\n\n<voice-summary>[happily] 搞定</voice-summary>"
@@ -90,6 +97,8 @@ class Pipeline:
         asyncio.run_coroutine_threadsafe(self.core.on_channel_ready(self.feishu), self.loop).result(2)
         self.lk = L.LiveKitChannel(self.core, stt=FakeSTT(text="帮我看下天气"))
         self.core.attach_channel(self.lk)
+        self.vc = FakeVoiceClient()
+        self._restore_vc = install_voice_client(self.vc)
 
     def wait(self, pred, timeout=3.0):
         deadline = time.monotonic() + timeout
@@ -100,6 +109,7 @@ class Pipeline:
         return pred()
 
     def close(self):
+        self._restore_vc()
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.th.join(timeout=2)
         self.loop.close()
@@ -109,7 +119,7 @@ def test_app_text_through_real_feishu_pipeline_is_byte_identical():
     p = Pipeline()
     try:
         assert asyncio.run(p.lk._deliver_chat(TextReader("  按照你的想法来 ", "S1"), GOOD)) is True
-        assert p.wait(lambda: p.handled and p.feishu.out_spoken)
+        assert p.wait(lambda: p.handled and p.vc.said)
         m = p.handled[0]
         assert (m.user_id, m.channel_type) == (OWNER, "feishu")
         # 改动前（da98646）抓到的原样 —— 头叠两层是原来就这样（飞书外层 + App 那几行），worker 依赖它
@@ -117,6 +127,8 @@ def test_app_text_through_real_feishu_pipeline_is_byte_identical():
                                     "[channel: text]\n[当前时间: <T>]\n[from: CloseCrab App]\n按照你的想法来")
         assert p.feishu.out_sent[0] == (CHAT, "📱 CloseCrab：按照你的想法来")       # 回显在最前
         assert (CHAT, "[casually] 好的。\n\n> 🔊 搞定") in p.feishu.out_sent         # 回复卡片那段
+        # 念的那段跟改动前一样：文字模式念 <voice-summary>（第 3 步起由 BotCore 调 Voice Client）
+        assert [t for t, _ in p.vc.said] == ["[happily] 搞定"] and p.feishu.out_spoken == []
     finally:
         p.close()
 
@@ -142,6 +154,10 @@ def test_app_voice_through_real_feishu_pipeline_is_byte_identical():
         assert (m.user_id, m.channel_type) == (OWNER, "feishu")
         assert _norm(m.content) == ("[from: 飞书私聊]\n[channel: voice]\n[当前时间: <T>]\n"
                                     "[from: CloseCrab App · 按住说话]\n帮我看下天气")
+        # 语音模式整段念（含卡片上那段 `> 🔊 …`，漏标签的段落补 [casually]）—— 跟改动前一样
+        assert p.wait(lambda: p.vc.said)
+        assert [t for t, _ in p.vc.said] == ["[casually] 好的。\n\n[casually] > 🔊 搞定"]
+        assert m.metadata["speech"] == "voice"
     finally:
         p.close()
 
@@ -351,5 +367,4 @@ def test_livekit_reply_publishes_to_app(monkeypatch):
 
 
 if __name__ == "__main__":
-    import pytest
     sys.exit(pytest.main(["-q", __file__]))
