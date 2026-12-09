@@ -13,7 +13,7 @@
 |---|---|---|---|
 | **CloseCrab** | public | Bot 框架：9 个 bot、5 种 worker、飞书/Discord/钉钉/Web 通道、TTS/STT、Zello | 高 |
 | **[livekit-gemini-agent](https://github.com/yangwhale/livekit-gemini-agent)** | private | 跑在 LiveKit 房间里的 Gemini Live 语音助手。**生产在跑的那个** | 中 |
-| **[agent-starter-swift](https://github.com/yangwhale/agent-starter-swift)** | fork | iOS / macOS 客户端。fork 自 `livekit-examples/agent-starter-swift` | 中 |
+| **[agent-starter-swift](https://github.com/yangwhale/agent-starter-swift)** | fork | iOS / macOS / watchOS 客户端。fork 自 `livekit-examples/agent-starter-swift`。12-07～12-09 的微信式改版、回复音频本地回放、直播时移、手表直传见 [设计文档](https://github.com/yangwhale/agent-starter-swift/blob/main/docs/chat-redesign-and-local-replay-2026-12.md) | 中 |
 | **[liveavatar-gateway](https://github.com/yangwhale/liveavatar-gateway)** | public | 把数字人包成 LiveKit 眼里的标准供应商。控制面 ＋ GPU worker | 新 |
 | **[LiveAvatar](https://github.com/yangwhale/LiveAvatar/tree/b200-realtime)** | fork | 数字人模型。fork 自 `Alibaba-Quark/LiveAvatar`，补丁在 `b200-realtime` | 低 |
 | **[gpu-tpu-pedia](https://github.com/yangwhale/gpu-tpu-pedia)** | public | 调研、实测、消融、优化实录。**知识不是代码** | 中 |

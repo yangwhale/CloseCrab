@@ -88,6 +88,7 @@
 | topic | 谁发 | 谁收 | 含义 |
 |---|---|---|---|
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
+| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复开播时调），发给房间里所有人 | 客户端（`session.messages` → 聊天框左边） | bot 的回复文字（剥掉情感标签）。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 ⚠️ **2026-10-05 起：文字给 bot，语音给语音助手。** 之前 `lk.chat` 是语音助手接的
 （livekit-agents 的 RoomIO 默认 `text_input` 开着）；现在语音助手那边
@@ -108,14 +109,20 @@
 
 | topic | 谁发 | 谁收 | 含义 | 客户端 |
 |---|---|---|---|---|
-| `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），以及 Apple Watch 大按钮（手表录好 → WatchConnectivity `transferFile` 给手机 → 手机 `CCVoiceNote.upload`）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（16 kHz 单声道 AAC，`audio/mp4`，`.m4a`） | ✅ |
+| `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），以及 Apple Watch 大按钮（手表自己录 → WatchConnectivity 先走 `sendMessage` 带数据的快通道、短重试，不行才退 `transferFile` → 手机 `CCWatchLink.relayVoice` 按 clip id 去重后转发）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（AAC 单声道 `audio/mp4`，`.m4a`；手机录 48 kHz / 64 kbps，手表录 16 kHz / 24 kbps 好塞进快通道）。字节流 id ＝ App 的 clip id，`cc.voice.transcript` 按它回结果 | ✅ |
 | `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（**无损 ALAC**，采样率 / 声道 / 位深照落盘 PCM 原样 ＝ 48 kHz 立体声 16 bit，约 43 KB/s；`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串） | ✅ |
 
 ⚠️ **2026-12-09 起：气泡上的播放控制「本地有文件走本地，没有走 RPC」**（Chris 12-09）。
 App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<fid>.m4a`，只留最近 20 段。
 点某个气泡的重播 / ±10 秒 / 暂停：本地有该 fid → `CCLocalReplyPlayer` 本地播；没有 → 照旧 `cc.playback.*`。
-正在直播那段若已收到完整文件，点按钮时先 `progress` 拿 `played`，从那里本地接着播，
-**远程音轨在 App 本端 `volume = 0`**（不发 pause/stop，不干预服务器推流）；本地停了或远程换段时恢复。
+正在直播那段若已收到完整文件，点按钮时先 `progress` 拿 `played`（远程在出声再加 RPC 往返的一半），
+从那里本地接着播，**远程音轨在 App 本端 `volume = 0`**（不发 pause/stop，不干预服务器推流）。
+文件到了**不自动切**，只在人点了才切。
+
+12-09 10:00 / 10:19 之后的现行规则（全在 App 侧，服务端不用配合）：本地**暂停或播完立刻把远程那路还回去**；
+本地出声期间远程**换段不再打断本地**，新说的话进 App 的直播时移缓冲（`CCLiveTimeshift`），
+本地停了先放积压、追上再还远程。细节见 App 仓库
+[`docs/chat-redesign-and-local-replay-2026-12.md`](https://github.com/yangwhale/agent-starter-swift/blob/main/docs/chat-redesign-and-local-replay-2026-12.md) 第三、四节。
 
 - 被 barge-in 打断的那段只写了半截，**不发** —— App 那段就退回 RPC。
 - 房间里没有 app 不编码；编码 / 发送失败只记 warning（这一路是旁路）。编码后 > 64 MB 不发（约 25 分钟）。
@@ -132,7 +139,10 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 （飞书文字 ＋ TTS 从这张嘴播回 App）。
 
 - 发送方校验、按 stream id 10 分钟去重，跟 `lk.chat` 同一套（去重账本分开记）。
-- < 512 字节当空录音丢；> 5 MB 整段丢、飞书里说一声。客户端自己丢 < 0.5 秒的、最长录 120 秒。
+- < 512 字节当空录音丢；> 5 MB 整段丢、飞书里说一声。客户端多短都发（12-07 17:15 起不再丢 < 0.5 秒的），前台最长录 120 秒、后台 30 秒。
+- **客户端不判静音**（手机自动增益让电平判不准），全靠服务端：`utils/stt.py` 的能量门（20 ms 帧，p95 ≥ -45 dBFS 且 p95 − p10 ≥ `VOICE_MIN_DYNAMIC_DB`）先挡一道，
+  再由 chirp_3 对静音返回空。`VOICE_MIN_DYNAMIC_DB` 12-09 从 8 降到 **4 dB**：嘈杂环境（底噪 p10 约 -22 dBFS）正常说话的起伏只有 7.4 / 7.6 dB，
+  被 8 dB 误判成无人声丢掉；4 dB 仍高于稳态噪声的 1–3 dB。无人声：飞书写一行、不念；真失败才念一句。
 - **没有回执**（字节流单向；RPC 的 15 KiB 上限装不下录音）。所以**转写失败时服务端主动说出来**：
   飞书里一行文字 ＋ 从这张嘴念一句「刚才那段语音没识别出来」—— App 里听得见。
 - topic 用 `cc.` 不用 `lk.`：`lk.*` 是 LiveKit 自家的命名空间。
