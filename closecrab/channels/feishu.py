@@ -2175,11 +2175,9 @@ class FeishuChannel(Channel):
                 # 那套阶梯是旧架构的产物 —— 每个出口一套播放器，所以得挨个试，
                 # 而 LiveKit 压根没有对应实现，这个按钮对它永远是聋的。
                 try:
-                    from ..voice.discord_voice_sidecar import (
-                        pause_stream, resume_stream,
-                    )
-                    ok = (pause_stream() if action_type == "voice_pause"
-                          else resume_stream())
+                    from ..voice.bot_voice_client import get_client
+                    ok = get_client().control(
+                        "pause" if action_type == "voice_pause" else "resume")
                 except Exception:
                     log.error(f"Voice {action_type} failed", exc_info=True)
                     ok = False
@@ -2198,17 +2196,17 @@ class FeishuChannel(Channel):
                 # 位置只有一个，所以一次操作三路同时跳 —— 不用再按出口分支。
                 fid = (decoded.get("metadata") or {}).get("fid", "") or ""
                 try:
-                    from ..voice.discord_voice_sidecar import (
-                        forward_file, replay_file, rewind_file,
-                    )
+                    from ..voice.bot_voice_client import get_client
+                    _vc = get_client()
+                    # 不传 seconds = 按总长 10% 跳（飞书按钮一直是这个口径）。
                     if action_type == "voice_replay":
-                        ok = bool(fid) and replay_file(fid)
+                        ok = bool(fid) and _vc.control("replay", fid)
                         msg = "🔁 开始重播" if ok else "重播失败 (buffer 不存在或未连语音)"
                     elif action_type == "voice_rewind":
-                        ok = bool(fid) and rewind_file(fid, 0.1)
+                        ok = bool(fid) and _vc.control("rewind", fid)
                         msg = "⏪ 已倒退 10%" if ok else "倒退失败 (当前没在播这一段)"
                     else:
-                        ok = bool(fid) and forward_file(fid, 0.1)
+                        ok = bool(fid) and _vc.control("forward", fid)
                         msg = "⏩ 已前进 10%" if ok else "前进失败 (当前没在播这一段)"
                 except Exception as e:
                     log.error(f"Voice {action_type} failed: {e}", exc_info=True)
@@ -3790,8 +3788,8 @@ class FeishuChannel(Channel):
             # ⚠️ 合并消息（同时发了语音和图）里只要有一条是语音，就算开口。
             if should_barge_in(sender_type, chat_type, msg_type, merged_items):
                 try:
-                    from ..voice.discord_voice_sidecar import barge_in
-                    barge_in(f"feishu:{msg_type}")
+                    from ..voice.bot_voice_client import get_client
+                    get_client().interrupt(f"feishu:{msg_type}", queue="all")
                 except Exception:
                     log.debug("barge-in 失败（语音栈可能没起）", exc_info=True)
             elif sender_type == "user" and chat_type == "p2p":
@@ -4097,8 +4095,8 @@ class FeishuChannel(Channel):
                     return
 
                 try:
-                    from ..voice.discord_voice_sidecar import hint_allowed
-                    ok, why = hint_allowed()
+                    from ..voice.bot_voice_client import get_client
+                    ok, why = get_client().hint_allowed()
                 except Exception:
                     # 问不到就照原样放行 —— 闸门坏掉不该让中间播报整个哑掉。
                     ok, why = True, ""
@@ -4108,8 +4106,9 @@ class FeishuChannel(Channel):
 
                 # 路径 A: 统一播放器（无 fid → 不进 buffer 不可重播, 中间过程不需要）
                 try:
-                    from ..voice.discord_voice_sidecar import stream_speak_text
-                    stream_speak_text(text)
+                    from ..voice.bot_voice_client import get_client
+                    # 中间播报原来就不走 Zello 独立路径，照旧。
+                    get_client().say(text, zello_fallback=False)
                 except Exception:
                     pass
                 # 路径 B: LiveKit broadcast（AgentSession 自己那条 FIFO 队列）
@@ -4478,8 +4477,8 @@ class FeishuChannel(Channel):
         #
         # 超时上限 180s：宁可切掉尾巴也不能让进程永远退不掉。
         try:
-            from ..voice.discord_voice_sidecar import wait_voice_idle
-            waited = await wait_voice_idle(timeout=180.0)
+            from ..voice.bot_voice_client import get_client
+            waited = await get_client().wait_idle(timeout=180.0)
             if waited > 1.0:
                 log.info("自重启前等语音播完: %.1fs", waited)
         except Exception:
@@ -4635,51 +4634,51 @@ class FeishuChannel(Channel):
         elif cmd == "/discordon":
             # 运行时连进 Discord General 语音频道 + 持久化 voice_sidecar=true。
             # to_thread: 连接要等 ~数秒，别阻塞飞书 event loop。多 bot 通用 (各用各 token)。
-            from ..voice.discord_voice_sidecar import start_sidecar
+            from ..voice.bot_voice_client import get_client
             await self._async_send_text(chat_id, "正在连 Discord 语音频道…")
-            ok, msg = await asyncio.to_thread(start_sidecar, self._bot_name)
+            ok, msg = await asyncio.to_thread(get_client().enable, "discord")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/discordoff":
             # 断开 Discord 语音 + 持久化 voice_sidecar=false (重启后也不连)。
-            from ..voice.discord_voice_sidecar import stop_sidecar
-            ok, msg = await asyncio.to_thread(stop_sidecar, self._bot_name)
+            from ..voice.bot_voice_client import get_client
+            ok, msg = await asyncio.to_thread(get_client().disable, "discord")
             await self._async_send_text(chat_id, msg)
 
 
         elif cmd == "/zelloon":
-            from ..voice.zello_voice_sidecar import start_sidecar as zello_start
+            from ..voice.bot_voice_client import get_client
             await self._async_send_text(chat_id, "正在连 Zello closecrab 频道…")
-            ok, msg = await asyncio.to_thread(zello_start, self._bot_name)
+            ok, msg = await asyncio.to_thread(get_client().enable, "zello")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/zellooff":
-            from ..voice.zello_voice_sidecar import stop_sidecar as zello_stop
-            ok, msg = await asyncio.to_thread(zello_stop, self._bot_name)
+            from ..voice.bot_voice_client import get_client
+            ok, msg = await asyncio.to_thread(get_client().disable, "zello")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/lkon":
             # 给 LiveKit 房间**额外加**一路音频输出。跟 /discordon 不是二选一 ——
             # 两边都开就两边都出声，Discord 关了就只往 LiveKit 灌。
-            from ..voice.livekit_out import start_sidecar as lk_start
+            from ..voice.bot_voice_client import get_client
             await self._async_send_text(chat_id, "正在接进 LiveKit 房间…")
-            ok, msg = await asyncio.to_thread(lk_start, self._bot_name)
+            ok, msg = await asyncio.to_thread(get_client().enable, "livekit")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/lkoff":
-            from ..voice.livekit_out import stop_sidecar as lk_stop
-            ok, msg = await asyncio.to_thread(lk_stop, self._bot_name)
+            from ..voice.bot_voice_client import get_client
+            ok, msg = await asyncio.to_thread(get_client().disable, "livekit")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/hlson":
-            from ..voice.zello_voice_sidecar import start_hls
-            msg = start_hls()
+            from ..voice.bot_voice_client import get_client
+            _, msg = get_client().enable("hls")
             from ..constants import G
             await self._async_send_text(chat_id, f"{msg}\n{G.CC_PAGES_URL}/assets/live/stream.m3u8")
 
         elif cmd == "/hlsoff":
-            from ..voice.zello_voice_sidecar import stop_hls
-            msg = stop_hls()
+            from ..voice.bot_voice_client import get_client
+            _, msg = get_client().disable("hls")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/context":
@@ -5162,25 +5161,20 @@ class FeishuChannel(Channel):
         # 流式直接调 Gemini TTS (不落盘 ogg / 不走 ffmpeg), 首帧 ~0.9s 出声。
         # 内部判 connected, 没连则静默跳过、不主动建连。fire-and-forget 让 Discord
         # 最早开始出声, 不被后面飞书 ogg 的"整段生成+上传"拖住。
-        streaming = False
         fid = f"{int(time.time() * 1000):x}"  # 这次播报的 buffer 标识 (落盘 + 重播)
-        # Discord 流式 TTS (内部已自带 Zello 旁路: 同源 PCM 推 Zello, 零额外延迟)
+        # 统一播放器（Discord / Zello / LiveKit 三路）收下就是 "player"；
+        # 它没收下而 Zello 连着 → 走 Zello 独立 TTS 路径 (传 fid 供重播) 就是 "zello"。
+        # 两条路下面判「有没有人在听」的口径不一样，所以要分开拿。
+        route = ""
         try:
-            from ..voice.discord_voice_sidecar import stream_speak_text
-            streaming = stream_speak_text(text, fid=fid)
+            from ..voice.bot_voice_client import get_client
+            route = get_client().say_route(text, fid=fid)
         except Exception:
             pass
-        # Discord 不在线但 Zello 在线 → 走 Zello 独立 TTS 路径 (传 fid 供重播)
-        zello_took = False
-        if not streaming:
-            try:
-                from ..voice.zello_voice_sidecar import is_connected as _zc, speak_text as _zs
-                if _zc():
-                    _zs(text, fid=fid)
-                    zello_took = True
-                    log.info("Voice summary via Zello (Discord offline, fid=%s)", fid)
-            except Exception:
-                pass
+        streaming = route == "player"
+        zello_took = route == "zello"
+        if zello_took:
+            log.info("Voice summary via Zello (Discord offline, fid=%s)", fid)
 
         # 「播放器收下了」≠「有人听见了」—— 这两件事从这里开始分家，
         # 判据抽在 `_heard_live()` 里，理由和反例都写在那个函数上。

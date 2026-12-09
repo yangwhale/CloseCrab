@@ -88,14 +88,21 @@ class FakePlayback:
 
 
 def build():
-    """装出一套 handler。把 `from . import playback` 换成我们的假货。"""
+    """装出一套 handler。handler 走 `BotVoiceClient.control`，client 的播放器口子换成假货。
+
+    用真的 BotVoiceClient（而不是假 client）：这样测到的是「RPC → control → 播放器」整条，
+    步长换算、replay 找当前段这些判断都在 control 里。
+    """
+    from closecrab.voice.bot_voice_client import BotVoiceClient
     pb = FakePlayback()
-    fake_pkg = types.ModuleType("fakepkg")
-    fake_pkg.playback = pb
+    client = BotVoiceClient("test")
+    client._pb = lambda: pb
     ns = {"_json": json, "log": types.SimpleNamespace(
         info=lambda *a, **k: None, exception=lambda *a, **k: None)}
-    body = _m.group(0).replace("from . import playback", "playback = _PB")
-    ns["_PB"] = pb
+    body = _m.group(0).replace("from .bot_voice_client import get_client",
+                               "get_client = _GET_CLIENT")
+    assert body != _m.group(0), "RPC handler 不再从 bot_voice_client 取 client 了"
+    ns["_GET_CLIENT"] = lambda: client
     ns["_RPC_PREFIX"] = RPC_PREFIX
     exec(body, ns)
     room = FakeRoom()

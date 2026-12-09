@@ -877,32 +877,6 @@ def main():
         target=_audit_bg, daemon=True, name="prompt-audit-bg",
     ).start()
 
-    # TTS 音色: bot 级设置, Discord 和 Zello 共用。必须在两个 sidecar 之前、
-    # 且不受 voice_sidecar 开关影响 —— 挂在 Discord 启动流程里的话,
-    # /discordoff 之后重启就没人读它了。
-    try:
-        from .voice.tts_config import apply_tts_voice
-        apply_tts_voice(bot_name)
-    except Exception as e:
-        log.warning(f"读取 TTS 音色失败 (non-fatal): {e}")
-
-    # Discord 语音 sidecar (旁路): active channel 非 discord 时, 如配置
-    # channels.discord.voice_sidecar=true, 额外拉起一个只做语音输出的 Discord
-    # 连接 (后台 daemon 线程, 不收消息)。用于「飞书主跑 + Discord 只念话」测试。
-    if channel_type != "discord":
-        try:
-            from .voice.discord_voice_sidecar import maybe_start_discord_voice_sidecar
-            maybe_start_discord_voice_sidecar(bot_name)
-        except Exception as e:
-            log.warning(f"Discord 语音 sidecar 启动失败 (non-fatal): {e}")
-
-    # Zello PTT 语音 sidecar (接收方向: Zello → STT → feishu 消息通道)
-    try:
-        from .voice.zello_voice_sidecar import start as start_zello_sidecar
-        start_zello_sidecar(bot_name)
-    except Exception as e:
-        log.warning(f"Zello sidecar 启动失败 (non-fatal): {e}")
-
     # App 文字消息 (LiveKit `lk.chat`) → bot 自己的对话。livekit_out 以 `<bot>-speaker`
     # 收到 app 发的字, 经这座桥用飞书频道的 inject_synthetic_text 注入一条主人私聊消息。
     # 单独一座桥, 不借 Zello / Discord 那几个全局变量。值在每条消息到达时现取:
@@ -922,13 +896,15 @@ def main():
         except Exception as e:
             log.warning(f"接 App 文字消息桥失败 (non-fatal): {e}")
 
-    # LiveKit 输出旁路 (发送方向: TTS → LiveKit 房间)。跟 Discord / Zello 并联,
-    # 由 /lkon /lkoff 控制, 开关状态在 channels.livekit.enabled, 这里按它自启。
+    # bot 说话那一整段（TTS 音色、Discord 语音 sidecar、Zello、LiveKit 输出）交给
+    # BotVoiceClient 起。顺序和各路的开关判断照旧，见 BotVoiceClient.start。
+    # 上面那座 App 文字桥是反方向（App → bot），不归它管，留在这里，
+    # 而且要在 LiveKit 连上之前挂好。
     try:
-        from .voice.livekit_out import start as start_livekit_out
-        start_livekit_out(bot_name)
+        from .voice.bot_voice_client import VoiceConfig, init_client
+        init_client(bot_name, VoiceConfig(channel_type=channel_type)).start()
     except Exception as e:
-        log.warning(f"LiveKit 输出启动失败 (non-fatal): {e}")
+        log.warning(f"语音 client 启动失败 (non-fatal): {e}")
 
     # 启动 Channel
     # Why os._exit instead of sys.exit / return: LiveKit Rust SDK spawns

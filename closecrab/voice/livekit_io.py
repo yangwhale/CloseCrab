@@ -355,11 +355,10 @@ class _CloseCrabStream(llm.LLMStream):
 
         # 绕过 LiveKit TTS 后，中断机制需要手动触发：
         # 设 _tts_interrupted 停止当前 _do_speak + 清空队列 + 清 buffer
-        from .discord_voice_sidecar import stream_speak_text
-        from . import discord_voice_sidecar as _sidecar_mod
-        _sidecar_mod.interrupt_playback()      # 三路一起停，不只是 Discord
-        if _sidecar_mod._speak_queue is not None:
-            _sidecar_mod._flush_hints_from_queue()
+        from .bot_voice_client import get_client
+        _vc = get_client()
+        # 三路一起停，不只是 Discord；队列里只丢中间提示，正式回复留着（原来就这样）
+        _vc.interrupt("voice-new-message", queue="hints")
         log.info("barge-in: interrupted old TTS + cleared buffer for new message")
 
         # ── 即时应答 (instant ack): 并行推一句俏皮短回复到 TTS ──────────
@@ -367,14 +366,8 @@ class _CloseCrabStream(llm.LLMStream):
         # 规则：用确认/过渡语，不用正式回答，避免跟 Claude 回复语义重复。
         _instant_ack_phrases = _pick_instant_ack(combined)
         if _instant_ack_phrases:
-            ok = stream_speak_text(_instant_ack_phrases, backend="qwen3")
-            if not ok:
-                try:
-                    from .zello_voice_sidecar import speak_text as _zs, is_connected as _zc
-                    if _zc():
-                        _zs(_instant_ack_phrases)
-                except Exception:
-                    pass
+            # 统一播放器没收下就退 Zello（say 里那条 zello_fallback）
+            _vc.say(_instant_ack_phrases, backend="qwen3")
             log.info(f"instant ack: {_instant_ack_phrases!r}")
 
         # on_input_needed 直接复用 feishu 的卡片机制: Claude 触发
@@ -574,17 +567,11 @@ class _CloseCrabStream(llm.LLMStream):
             log.info(f"CloseCrabLLM: TTS will speak {len(speech_text)} chars (final) t={_time.monotonic():.3f}")
             # 跳过 LiveKit TTS 管线（SentenceTokenizer + StreamAdapter 有 1.5s 开销）
             # 直接走 sidecar 的 TTS 路径（Qwen3 200ms / Gemini 2s / Cloud TTS 200ms）
-            from .discord_voice_sidecar import stream_speak_text
+            from .bot_voice_client import get_client
             import time as _t
             _fid = f"{int(_t.time() * 1000):x}"
-            ok = stream_speak_text(speech_text, fid=_fid, backend="qwen3")
-            if not ok:
-                try:
-                    from .zello_voice_sidecar import speak_text as _zs, is_connected as _zc
-                    if _zc():
-                        _zs(speech_text, fid=_fid)
-                except Exception:
-                    pass
+            # 统一播放器没收下就退 Zello（say 里那条 zello_fallback）
+            get_client().say(speech_text, fid=_fid, backend="qwen3")
             # 推空 chunk 给 LiveKit 做 turn 管理（不触发 TTS）
             try:
                 self._event_ch.send_nowait(
