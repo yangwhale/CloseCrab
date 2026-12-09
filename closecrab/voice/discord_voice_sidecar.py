@@ -274,11 +274,20 @@ def _maybe_gc_tts_cache() -> None:
         log.info("TTS 合成缓存 GC: 删除 %d 个文件, 释放 %.2f GB",
                  removed, freed / 1024 ** 3)
 
-# 模块级状态：给飞书线程跨线程调用 speak_text() 用。sidecar 未启动时全为 None/0，
-# speak_text() 据此静默跳过。
+# 模块级状态：给飞书线程跨线程调用 speak_text() 用。
+#
+# 2026-12-09 拆开（Chris：「Discord 只当可选出口」）：名字没改，含义变了 ——
+#   _sidecar_loop   **语音线程的事件循环**，所有出口共用（说话队列、TTS、分批、
+#                   喂播放器都跑在它上面）。由 start_voice_loop() 起，**不管 Discord
+#                   开没开都起**，/discordoff 也不停它。判「语音线程活着没」看它
+#                   （或者调 is_voice_loop_running()）。
+#   _sidecar_bot    **只是 Discord 客户端**。Discord 开着才有，关着是 None。
+#                   别再拿它当「线程活着」的标志 —— 12-09 13:16 关掉 Discord 后
+#                   stream_speak_text 就因为这个一直返回 False，LiveKit 也跟着哑了。
 _sidecar_loop: "asyncio.AbstractEventLoop | None" = None
 _sidecar_bot = None
-_sidecar_thread = None  # 运行时启停用：保存 sidecar 线程引用以便 stop 时 join
+_sidecar_thread = None  # 语音线程（跑 _sidecar_loop）。/discordoff 不 join 它
+_discord_future = None  # Discord 客户端那个协程（跑在 _sidecar_loop 上）的 future，stop 时等它结束
 _target_voice_channel_id: int = 0
 _heartbeat_task = None  # 后台 voice 健康检查 task，防重复启动
 _commands_synced = False  # slash 命令只注册一次 (on_ready 在 RESUME 后可能重复触发)
@@ -2471,8 +2480,10 @@ def stream_speak_text(text: str, fid: str = "", backend: str = "") -> bool:
     """
     if not text or not text.strip():
         return False
+    # 看的是语音线程的循环，**不是 Discord 客户端**。2026-12-09 之前这里还要求
+    # `_sidecar_bot is not None`，Discord 一关，LiveKit 也跟着收不到。
     loop = _sidecar_loop
-    if loop is None or _sidecar_bot is None:
+    if loop is None or loop.is_closed():
         return False
     from . import livekit_out
     if not (is_voice_connected() or livekit_out.is_connected()):
@@ -2571,7 +2582,11 @@ async def _start_ipc_listener(bot_name: str):
             payload = _json.loads(raw.decode("utf-8"))
             text = (payload.get("text") or "").strip()
             ok = False
-            if text and _speak_queue is not None and is_voice_connected():
+            # 闸门跟 stream_speak_text 一致：Discord 或 LiveKit 任一在线（12-09 前只认
+            # Discord —— Discord 关着时探针播报连 App 都到不了）。
+            from . import livekit_out
+            if text and _speak_queue is not None and (
+                    is_voice_connected() or livekit_out.is_connected()):
                 await _enqueue_speak(text, str(payload.get("fid") or ""),
                                      backend=payload.get("backend", ""))
                 ok = True
@@ -4815,25 +4830,94 @@ def _persist_sidecar_enabled(bot_name: str, enabled: bool) -> None:
 
 
 def is_sidecar_running() -> bool:
-    """sidecar 线程是否在跑 (gateway 在线，不一定已进语音频道)。"""
+    """Discord 客户端在不在跑 (gateway 在线，不一定已进语音频道)。
+
+    只问 Discord 这一个出口。语音线程本身活没活看 `is_voice_loop_running()` ——
+    Discord 关着时语音线程照样在跑。
+    """
+    fut = _discord_future
     return (
         _sidecar_bot is not None
-        and _sidecar_thread is not None
-        and _sidecar_thread.is_alive()
+        and fut is not None
+        and not fut.done()
     )
+
+
+def is_voice_loop_running() -> bool:
+    """语音线程（说话队列 / TTS / 喂播放器跑的那个循环）活着没。跟 Discord 开没开无关。"""
+    loop = _sidecar_loop
+    th = _sidecar_thread
+    return bool(loop is not None and not loop.is_closed()
+                and th is not None and th.is_alive())
 
 
 from .tts_config import apply_tts_voice, tts_voice  # noqa: F401  (对外保持原有导入路径)
 
 
+_voice_loop_lock = threading.Lock()
+
+
+def start_voice_loop(bot_name: str = "") -> threading.Thread | None:
+    """起语音线程：事件循环 + 说话队列 + consumer + 本机 IPC 入口。幂等。
+
+    **不登录 Discord、不连语音频道** —— 那是 Discord 出口自己的事
+    （`_spawn_sidecar_thread`），开关打开才做。2026-12-09 之前这条线程跟 Discord
+    绑在一起起，Discord 一关它就不存在，LiveKit 也跟着没声。
+
+    `BotVoiceClient.start()` 开机就调；`_spawn_sidecar_thread` 也会调一次兜底
+    （运行时 /discordon 走的那条）。返回线程对象；循环起不来返回 None。
+    """
+    global _sidecar_thread
+    with _voice_loop_lock:
+        if is_voice_loop_running():
+            return _sidecar_thread
+
+        ready = threading.Event()
+
+        def _run():
+            global _sidecar_loop, _speak_queue, _speak_consumer_task
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            _speak_queue = asyncio.Queue()
+            _speak_consumer_task = loop.create_task(_speak_consumer())
+            if bot_name:
+                loop.create_task(_start_ipc_listener(bot_name))
+            _sidecar_loop = loop
+            loop.call_soon(ready.set)
+            log.info("语音线程已启动（说话队列 + TTS consumer；Discord 是否连接另看开关）")
+            try:
+                loop.run_forever()
+            except Exception:
+                log.exception("语音线程事件循环崩溃")
+            finally:
+                _sidecar_loop = None
+                try:
+                    loop.close()
+                except Exception:
+                    pass
+                log.warning("语音线程已退出")
+
+        thread = threading.Thread(target=_run, daemon=True, name="voice-sidecar-loop")
+        _sidecar_thread = thread
+        thread.start()
+        if not ready.wait(timeout=5.0):
+            log.error("语音线程 5s 内没就绪")
+            return None
+        return thread
+
+
 def _spawn_sidecar_thread(
     bot_name: str, token: str, guild_id: str, voice_channel_id: str,
 ):
-    """拉起 sidecar daemon 线程 (独立 loop 跑 discord.Bot)。返回 thread 或 None。
+    """Discord 出口：确保语音线程在跑，再在**它的循环上**登录 Discord。返回线程或 None。
+
+    名字没改（调用方和测试都认它）；12-09 起它不再自己开线程 —— 线程是
+    `start_voice_loop()` 的，所有出口共用。这里只把 discord.Bot 挂上去。
 
     开机自启 (maybe_start_discord_voice_sidecar) 和命令强制启动 (start_sidecar)
     共用这段。调用方负责校验 token / enabled。
     """
+    global _discord_future
     apply_tts_voice(bot_name)
 
     try:
@@ -4853,8 +4937,13 @@ def _spawn_sidecar_thread(
     except Exception:
         log.exception("livekit 预导入失败 (STT 接收路径将不可用，不影响 TTS 发送)")
 
-    def _run():
-        global _sidecar_loop, _sidecar_bot, _sidecar_thread
+    thread = start_voice_loop(bot_name)
+    loop = _sidecar_loop
+    if thread is None or loop is None:
+        return None
+
+    async def _discord_main():
+        global _sidecar_bot
         import discord
         # TTS 流式播放路径用 _StreamPCMSource(is_opus=False), py-cord 要把 PCM
         # 编码成 opus 才能发, 故必须先手动加载 libopus (默认不自动加载)。
@@ -4874,32 +4963,25 @@ def _spawn_sidecar_thread(
         # encrypt_opus 已做明文回落兜底; 一键回滚 = _DAVE_PY_BACKEND_ENABLED=False。
         _install_dave_py_backend()
 
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        _sidecar_loop = loop
         bot = _build_bot(bot_name, guild_id, voice_channel_id)
         _sidecar_bot = bot
-        asyncio.ensure_future(_start_ipc_listener(bot_name), loop=loop)
         try:
             # 用 start() 而非 run()——run() 装 signal handler 只能在主线程
-            loop.run_until_complete(bot.start(token))
+            await bot.start(token)
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             log.error("Discord 语音 sidecar 崩溃: %s", e, exc_info=True)
         finally:
+            # 只撤 Discord 这一路；语音线程、说话队列、LiveKit 照旧。
             _sidecar_bot = None
-            _sidecar_loop = None
-            _sidecar_thread = None
             try:
-                loop.run_until_complete(bot.close())
+                await bot.close()
             except Exception:
                 pass
-            loop.close()
 
-    global _sidecar_thread
-    thread = threading.Thread(target=_run, daemon=True, name="discord-voice-sidecar")
-    _sidecar_thread = thread
-    thread.start()
-    log.info("Discord 语音 sidecar 线程已启动")
+    _discord_future = asyncio.run_coroutine_threadsafe(_discord_main(), loop)
+    log.info("Discord 语音 sidecar 已挂到语音线程上")
     return thread
 
 
@@ -4982,20 +5064,41 @@ def start_sidecar(bot_name: str) -> tuple[bool, str]:
 
 
 def stop_sidecar(bot_name: str) -> tuple[bool, str]:
-    """【飞书线程调用】断开 Discord 语音 + 持久化 voice_sidecar=false。"""
+    """【飞书线程调用】断开 Discord 语音 + 持久化 voice_sidecar=false。
+
+    **只撤 Discord 这一路**：登出 Discord、断语音频道。语音线程（说话队列、TTS、
+    喂 LiveKit / Zello）不停 —— 12-09 之前这里 join 的是整条线程，关 Discord 等于
+    把所有出口一起关掉。
+    """
     _persist_sidecar_enabled(bot_name, False)
     if not is_sidecar_running():
         return True, "本来就没开 (已确保关闭态)。"
 
-    global _heartbeat_task, _target_voice_channel_id, _sidecar_thread
+    global _heartbeat_task, _target_voice_channel_id, _discord_future, _persistent_source
     loop = _sidecar_loop
     bot = _sidecar_bot
-    thread = _sidecar_thread
+    fut = _discord_future
 
     async def _shutdown():
-        # 先停心跳，否则它会在 loop 关闭后报错；再 disconnect，最后 close。
-        if _heartbeat_task is not None and not _heartbeat_task.done():
-            _heartbeat_task.cancel()
+        global _ssrc_task, _audio_pump_task, _agent_session, _audio_input, _audio_output
+        global _listen_active, _autostart_done
+        # 先停心跳和收音那几个后台 task —— 原来线程一退它们跟着循环一起没了，
+        # 现在循环留着给别的出口用，不手动停它们会对着一个已断开的 Discord 一直转。
+        _listen_active = False
+        _autostart_done = False     # 下次 /discordon 跟开机一样自动收音
+        for t in (_heartbeat_task, _ssrc_task, _audio_pump_task):
+            if t is not None and not t.done():
+                t.cancel()
+        _ssrc_task = None
+        _audio_pump_task = None
+        if _agent_session is not None:
+            try:
+                await _agent_session.aclose()
+            except Exception:
+                log.exception("AgentSession 关闭异常")
+            _agent_session = None
+        _audio_input = None
+        _audio_output = None
         try:
             if bot is not None and bot.guilds:
                 vc = bot.guilds[0].voice_client
@@ -5004,19 +5107,22 @@ def stop_sidecar(bot_name: str) -> tuple[bool, str]:
         except Exception:
             log.exception("disconnect voice 失败")
         if bot is not None:
-            await bot.close()  # 让线程里 run_until_complete(bot.start()) 返回
+            await bot.close()  # 让 _discord_main 里的 bot.start() 返回
 
     try:
         if loop is not None and not loop.is_closed():
-            # 不 .result() 等：loop 会在 bot.close 后停，future 可能不 resolve。
-            # 靠 join 线程同步 —— 线程结束即 bot 已 close + finally 清理完。
-            asyncio.run_coroutine_threadsafe(_shutdown(), loop)
+            asyncio.run_coroutine_threadsafe(_shutdown(), loop).result(timeout=10)
     except Exception as e:
-        log.warning("调度 sidecar 关闭异常 (继续清理): %s", e)
+        log.warning("Discord 出口关闭异常 (继续清理): %s", e)
 
-    if thread is not None:
-        thread.join(timeout=10)
+    # 等 Discord 那个协程真的收尾（finally 里把 _sidecar_bot 置空）。
+    if fut is not None:
+        try:
+            fut.result(timeout=10)
+        except Exception:
+            pass
     _target_voice_channel_id = 0
     _heartbeat_task = None
-    _sidecar_thread = None
+    _discord_future = None
+    _persistent_source = None   # 挂在旧 vc 上的 source，下次连上重建
     return True, "👋 已断开 Discord 语音 (重启后也不连)。"

@@ -113,7 +113,7 @@ class BotVoiceClient:
     # ── 起停 ────────────────────────────────────────────────────────────
 
     def start(self) -> None:
-        """开机自启：TTS 音色 → Discord 语音 sidecar → Zello → LiveKit 输出。
+        """开机自启：TTS 音色 → 语音线程 → Discord 语音 sidecar → Zello → LiveKit 输出。
 
         跟 main.py 原来那几段一模一样：顺序不变，每一路各自 try，一路失败不影响别的，
         各路照旧按 Firestore 里持久化的开关决定起不起。
@@ -132,6 +132,14 @@ class BotVoiceClient:
             apply_tts_voice(bot)
         except Exception as e:
             log.warning(f"读取 TTS 音色失败 (non-fatal): {e}")
+
+        # 语音线程（说话队列 / TTS / 分批 / 喂播放器）: 所有出口共用, 总是起,
+        # 不看 Discord 开关。12-09 之前它挂在 Discord sidecar 里, Discord 一关
+        # LiveKit 也没声。/discordoff 只撤 Discord 那一路, 不停它。
+        try:
+            _dvs().start_voice_loop(bot)
+        except Exception as e:
+            log.warning(f"语音线程启动失败 (non-fatal): {e}")
 
         # Discord 语音 sidecar (旁路): active channel 非 discord 时, 如配置
         # channels.discord.voice_sidecar=true, 额外拉起一个只做语音输出的 Discord
@@ -188,7 +196,10 @@ class BotVoiceClient:
         raise ValueError(f"未知出口: {outlet}")
 
     def disable(self, outlet: str) -> tuple[bool, str]:
-        """按出口关闭（飞书 /discordoff /zellooff /lkoff /hlsoff），并持久化。"""
+        """按出口关闭（飞书 /discordoff /zellooff /lkoff /hlsoff），并持久化。
+
+        discord 只断 Discord 连接，语音线程照跑，别的出口不受影响。
+        """
         if outlet == "discord":
             return _dvs().stop_sidecar(self.bot_name)
         if outlet == "zello":
