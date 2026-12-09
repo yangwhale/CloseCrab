@@ -36,6 +36,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 import urllib.request
 import uuid
@@ -83,7 +84,68 @@ _ROOM_CONFIG_ALIASES = {
 }
 
 
+# ── 房间名单：从 Firestore 里「打开了 LiveKit 的 bot」自动推出来，每分钟刷新 ──────
+#
+# Chris 12-09 16:5x：房间名 = bot 名。名单不再单独维护（原来的 config/livekit.allowed_rooms
+# 要手改、还要重跑 install.sh 才生效）：bots/<名字>.channels.livekit.enabled == true 的就算进名单。
+# 新 bot 打开 LiveKit，最多一分钟后 App 里就出现；关掉就消失。
+#
+# 读 Firestore 走 REST + 元数据服务器的令牌（hk-jmp 默认服务账号，cloud-platform scope），
+# 只用标准库。读失败就**沿用上一次成功的名单**；一次都没成功过就用 env 里的 ALLOWED_ROOMS 兜底
+# —— 名单还管着「票只能进这几个房间」，宁可旧、不可空。
+FIRESTORE_PROJECT = os.environ.get("FIRESTORE_PROJECT", "chris-pgp-host")
+FIRESTORE_DATABASE = os.environ.get("FIRESTORE_DATABASE", "closecrab")
+ROOMS_REFRESH_SECONDS = 60
+_META = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+_rooms_lock = threading.Lock()
+_rooms_cache: list | None = None
+
+
+def _fetch_livekit_bots() -> list:
+    req = urllib.request.Request(_META, headers={"Metadata-Flavor": "Google"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        token = json.load(r)["access_token"]
+    url = (f"https://firestore.googleapis.com/v1/projects/{FIRESTORE_PROJECT}/databases/"
+           f"{FIRESTORE_DATABASE}/documents/bots?mask.fieldPaths=channels.livekit.enabled&pageSize=300")
+    names = []
+    while url:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            d = json.load(r)
+        for doc in d.get("documents", []):
+            f = doc.get("fields", {})
+            for key in ("channels", "livekit"):
+                f = f.get(key, {}).get("mapValue", {}).get("fields", {})
+            if f.get("enabled", {}).get("booleanValue") is True:
+                names.append(doc["name"].rsplit("/", 1)[-1])
+        nxt = d.get("nextPageToken")
+        url = (url.split("&pageToken=")[0] + f"&pageToken={nxt}") if nxt else None
+    return sorted(names)
+
+
+def _refresh_rooms_once() -> None:
+    global _rooms_cache
+    try:
+        names = _fetch_livekit_bots()
+    except Exception as e:                       # noqa: BLE001
+        log.warning("从 Firestore 刷新房间名单失败，沿用旧名单：%s", e)
+        return
+    with _rooms_lock:
+        if names != _rooms_cache:
+            log.info("房间名单：%s", ",".join(names) or "（空）")
+        _rooms_cache = names
+
+
+def _rooms_refresher() -> None:
+    while True:
+        time.sleep(ROOMS_REFRESH_SECONDS)
+        _refresh_rooms_once()
+
+
 def allowed_rooms():
+    with _rooms_lock:
+        if _rooms_cache is not None:
+            return list(_rooms_cache)
     return [s.strip() for s in ALLOWED_ROOMS_RAW.split(",") if s.strip()]
 
 
@@ -319,6 +381,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    _refresh_rooms_once()
+    threading.Thread(target=_rooms_refresher, daemon=True, name="rooms-refresher").start()
     host, port = LISTEN.rsplit(":", 1)
     log.info("listening on %s rooms=%s serverUrl=%s admin=%s native_secret=%s",
              LISTEN, allowed_rooms(), LIVEKIT_NATIVE_URL, ADMIN_URL,
