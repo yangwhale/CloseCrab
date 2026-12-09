@@ -1022,10 +1022,14 @@ def publish_reply_text(text: str, fid: str) -> None:
 # 预期的调用方：`discord_voice_sidecar._do_speak` 在整段 PCM 落盘写完（`playback.end()`）
 # 之后调 `publish_reply_audio(fid, path)`；接收方是 App 的 `CCReplyAudioStore`。
 #
-# 格式：48k/stereo/s16 的落盘 PCM → AAC-LC m4a，单声道 24 kHz、32 kbps，`+faststart`
-# （moov 放前面，AVAudioPlayer 直接 `init(data:)` 就能播）。一分钟约 240 KB ——
-# 原始 PCM 是 11 MB，直接发不现实。
-#
+# 格式：**无损** ALAC（Apple Lossless）m4a，采样率 / 声道 / 位深照落盘 PCM 原样
+# （48k / 立体声 / s16），`+faststart`（moov 放前面，AVAudioPlayer 直接 `init(data:)` 就能播）。
+# App 解出来跟服务端推给 Discord / LiveKit 的 PCM 逐样本一致。
+# Chris 12-09 09:37：原先的 AAC 单声道 24k/32 kbps 音质掉得厉害，要「和原来一模一样」，
+# 不怕容量（App 只留 20 段）、不怕慢。落盘 PCM 左右声道完全相同（TTS 是单声道
+# `tostereo` 出来的），ALAC 自带声道相关性去冗余，立体声跟单声道编出来几乎一样大，
+# 所以不另做单声道。实测 30 秒 ≈ 1.3 MB（原始 PCM 5.7 MB），约 43 KB/s。
+
 # 只发给 app 用户（`_app_sender_ok` 那条 identity 规则）：语音助手 agent、别的 bot
 # 收了也没用，白占 SFU 带宽。房间里一个 app 都没有就不编码。
 #
@@ -1033,23 +1037,23 @@ def publish_reply_text(text: str, fid: str) -> None:
 # 就退回远程 RPC 那条老路，用户最多感觉不到这功能。
 
 _REPLY_AUDIO_TOPIC = "cc.reply-audio"
-_REPLY_AUDIO_RATE = 24000          # 人声 24 kHz 足够；32 kbps 下比 48 kHz 编出来干净
-_REPLY_AUDIO_BITRATE = "32k"
-_REPLY_AUDIO_SRC_BPS = 48000 * 2 * 2   # 落盘 PCM：48k × 立体声 × s16 = 192000 B/s
-#: 编码后超过这个就不发（32 kbps 下约 30 分钟）。正常回复几分钟、几百 KB，
+_REPLY_AUDIO_SRC_RATE = 48000      # 落盘 PCM 格式，跟 discord_voice_sidecar._PCM_BYTES_PER_SEC 一致
+_REPLY_AUDIO_SRC_CHANNELS = 2
+_REPLY_AUDIO_SRC_BPS = _REPLY_AUDIO_SRC_RATE * _REPLY_AUDIO_SRC_CHANNELS * 2   # s16 → 192000 B/s
+#: 编码后超过这个就不发（ALAC 约 43 KB/s，64 MB ≈ 25 分钟）。正常回复几分钟、几 MB，
 #: 真碰上就是哪里出了岔子（比如落盘文件被别的东西写坏），别往 SFU 灌。
-_REPLY_AUDIO_MAX_BYTES = 8 * 1024 * 1024
+_REPLY_AUDIO_MAX_BYTES = 64 * 1024 * 1024
 _REPLY_AUDIO_FID_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")   # 跟 sidecar `_FID_RE` 同一条
 _reply_audio_tasks: set = set()    # 留强引用防被 GC
 
 
 def _reply_audio_ffmpeg_cmd(src_pcm: str, dst_m4a: str) -> list[str]:
-    """落盘 PCM（48k/stereo/s16le）→ AAC m4a（单声道 24k/32 kbps，moov 前置）。"""
+    """落盘 PCM（48k/stereo/s16le）→ ALAC m4a，采样率 / 声道 / 位深不变（无损），moov 前置。"""
     return [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", src_pcm,
-        "-ac", "1", "-ar", str(_REPLY_AUDIO_RATE),
-        "-c:a", "aac", "-b:a", _REPLY_AUDIO_BITRATE,
+        "-f", "s16le", "-ar", str(_REPLY_AUDIO_SRC_RATE), "-ac", str(_REPLY_AUDIO_SRC_CHANNELS),
+        "-i", src_pcm,
+        "-c:a", "alac",
         "-movflags", "+faststart", "-f", "mp4", dst_m4a,
     ]
 

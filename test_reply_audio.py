@@ -5,7 +5,8 @@
 没有 → 照旧发 RPC。服务端只负责「整段写完后编码成 m4a 推过去」。
 
 要钉住的：
-  1. 编码：48k/stereo/s16 落盘 PCM → 真能解出来的 m4a（单声道 24k、AAC、moov 前置）
+  1. 编码：48k/stereo/s16 落盘 PCM → ALAC m4a（采样率 / 声道照源、moov 前置），
+     解码回 PCM 跟源逐样本一致（无损 —— Chris 12-09 09:37 要音质和原来一模一样）
   2. 发送参数：topic / 文件名 / mime / attributes（fid、duration）/ 只发给 app identity
   3. 房间里没 app 不编码不发；fid 不合法、没连上直接不调度
   4. 编码 / 发送失败只返回 False，不抛
@@ -86,27 +87,80 @@ def test_ffmpeg_cmd_shape():
     cmd = M._reply_audio_ffmpeg_cmd("/x/a.pcm", "/y/b.m4a")
     s = " ".join(cmd)
     assert "-f s16le -ar 48000 -ac 2 -i /x/a.pcm" in s
-    assert "-ac 1 -ar 24000" in s and "-c:a aac -b:a 32k" in s
+    assert "-c:a alac" in s
+    # 输出端不许重采样 / 改声道 / 设码率（任何一个都意味着有损或改格式）
+    out_side = s.split("-i /x/a.pcm", 1)[1]
+    assert "-ar" not in out_side and "-ac" not in out_side and "-b:a" not in out_side
+    assert "aac" not in out_side.replace("alac", "")
     assert "+faststart" in s and cmd[-1] == "/y/b.m4a"
 
 
+def _write_pcm_rich(path, seconds=1.5, same_lr=False):
+    """48k 立体声 s16：左正弦＋伪随机噪声、右另一个频率；含满幅样本。逐样本无损才过得了。"""
+    import random
+    rnd = random.Random(1209)
+    n = int(48000 * seconds)
+    frames = bytearray()
+    for i in range(n):
+        l = int(12000 * math.sin(2 * math.pi * 440 * i / 48000)) + rnd.randint(-3000, 3000)
+        r = l if same_lr else int(9000 * math.sin(2 * math.pi * 997 * i / 48000)) + rnd.randint(-500, 500)
+        if i == n // 2:
+            l, r = 32767, -32768
+        frames += struct.pack("<hh", l, r)
+    with open(path, "wb") as f:
+        f.write(frames)
+    return bytes(frames)
+
+
+def _probe(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_name,channels,sample_rate,sample_fmt:format=duration",
+         "-of", "default=nw=1", str(path)], capture_output=True, text=True).stdout
+    return dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)
+
+
+def _decode_s16le(path):
+    return subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-f", "s16le", "-"],
+        stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout
+
+
 @pytest.mark.skipif(not HAS_FFMPEG, reason="本机没有 ffmpeg/ffprobe")
-def test_encode_real_m4a(tmp_path):
+@pytest.mark.parametrize("same_lr", [False, True])
+def test_encode_real_m4a_lossless(tmp_path, same_lr):
     src = tmp_path / "f1.pcm"
-    _write_pcm(src, 1.5)
+    pcm = _write_pcm_rich(src, 1.5, same_lr=same_lr)
     data = M._encode_reply_m4a(str(src))
     assert data and data[4:8] == b"ftyp"
     out = tmp_path / "o.m4a"
     out.write_bytes(data)
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,channels,sample_rate:format=duration",
-         "-of", "default=nw=1", str(out)], capture_output=True, text=True).stdout
-    assert "codec_name=aac" in probe and "channels=1" in probe and "sample_rate=24000" in probe
-    dur = float([ln for ln in probe.splitlines() if ln.startswith("duration=")][0].split("=")[1])
-    assert abs(dur - 1.5) < 0.1
+    p = _probe(out)
+    assert p["codec_name"] == "alac"
+    assert p["sample_rate"] == "48000" and p["channels"] == "2"      # 跟源一致
+    assert p["sample_fmt"].startswith("s16")                          # 16 bit，没升没降
+    assert abs(float(p["duration"]) - 1.5) < 0.01
+    # 无损：解码回 48k/stereo/s16le 跟源逐字节（逐样本）相同
+    dec = _decode_s16le(out)
+    assert len(dec) == len(pcm)
+    assert dec == pcm
     # moov 前置：AVAudioPlayer(data:) 直接能播
     assert data.find(b"moov") < data.find(b"mdat")
-    assert len(data) < 20_000          # 32 kbps × 1.5 s ≈ 6 KB，量级别跑偏
+    assert len(data) <= len(pcm) + 4096   # 无损压缩不该比原始 PCM 还大（留容器头的余量）
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="本机没有 ffmpeg/ffprobe")
+def test_encode_odd_tail_bytes_lossless(tmp_path):
+    """落盘被截在半帧（字节数不是 4 的倍数）：整帧部分照样逐样本一致。"""
+    src = tmp_path / "f2.pcm"
+    pcm = _write_pcm_rich(src, 0.3)
+    with open(src, "ab") as f:
+        f.write(b"\x01\x02\x03")
+    data = M._encode_reply_m4a(str(src))
+    assert data
+    out = tmp_path / "o2.m4a"
+    out.write_bytes(data)
+    assert _decode_s16le(out) == pcm
 
 
 def test_encode_failure_is_none(tmp_path):
