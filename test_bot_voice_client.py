@@ -279,11 +279,11 @@ def test_control_replay_nothing_to_replay():
     assert pb.calls == []
 
 
-def test_control_default_step_is_10_percent():
+def test_control_default_step_is_10_seconds():
     pb = FakePlayback(prog=(5.0, 50.0, True, "f"))
     c = client_with(pb)
     assert c.control("forward", "f") and c.control("rewind", "f")
-    assert pb.calls == [("seek", 0.1), ("seek", -0.1)]
+    assert pb.calls == [("seek", 0.2), ("seek", -0.2)]      # 10 秒 ÷ 总长 50 秒
 
 
 def test_control_fid_mismatch_does_not_seek():

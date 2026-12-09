@@ -132,9 +132,9 @@ def test_voice_message_with_prefix_pauses():
 def test_inbox_voice_forward_back_replay_resume():
     fake = _with(FakePlayback("playing"))
     r = try_handle(INBOX_PREFIX + "前进")
-    assert r.ok and str(r) == "⏩ 前进 10%" and fake.calls[-1] == ("seek", 0.1)
+    assert r.ok and str(r) == "⏩ 前进 10 秒" and fake.calls[-1] == ("seek", 10 / 30)
     r = try_handle(INBOX_PREFIX + "倒回去")
-    assert r.ok and str(r) == "⏪ 后退 10%" and fake.calls[-1] == ("seek", -0.1)
+    assert r.ok and str(r) == "⏪ 后退 10 秒" and fake.calls[-1] == ("seek", -10 / 30)
     r = try_handle(INBOX_PREFIX + "再放一遍")
     assert r.ok and fake.calls[-1] == ("replay", "abc123") and r.fid == "abc123"
     fake.state = "paused"

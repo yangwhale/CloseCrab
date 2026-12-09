@@ -38,9 +38,10 @@ from typing import NamedTuple
 
 log = logging.getLogger("closecrab.voice.bot_voice_client")
 
-#: 前进 / 后退不带 `seconds` 时的步长：总长的 10%。跟飞书卡片按钮原来的
-#: `rewind_file(fid, 0.1)` 一致。
-DEFAULT_SEEK_FRAC = 0.1
+#: 前进 / 后退不带 `seconds` / `frac` 时的步长：10 秒。
+#: Chris 12-09 13:03：全部统一成 10 秒（「10% 也不太好算」）—— 飞书按钮、语音口令、App、手表一个口径。
+#: 原来飞书按钮和语音口令是总长的 10%。
+DEFAULT_SEEK_SECONDS = 10.0
 
 CONTROL_ACTIONS = frozenset({"pause", "resume", "replay", "rewind", "forward", "stop"})
 
@@ -278,7 +279,7 @@ class BotVoiceClient:
               总长未知（<= 0）就不跳、返回 False —— 跟 `seek` 自己「总长 <= 0 不跳」
               同一个约定。生成中的段，总长是「目前落盘了多少」，跳的仍是实打实的秒数。
             · ``frac``：直接给比例。只给协议层用 —— App / 手表那条 RPC 收的就是比例。
-            · 都不给：总长的 10%（飞书按钮原来的行为）。
+            · 都不给：10 秒（`DEFAULT_SEEK_SECONDS`；12-09 起全部统一成 10 秒）。
           fid 非空时先核对播的是不是这一段，不是就不动（跟原来 `rewind_file` 一样）。
         """
         if action not in CONTROL_ACTIONS:
@@ -299,6 +300,8 @@ class BotVoiceClient:
             return bool(pb.replay(fid))
 
         # rewind / forward
+        if seconds is None and frac is None:
+            seconds = DEFAULT_SEEK_SECONDS
         pr = None
         if fid or seconds is not None:
             pr = pb.progress()
@@ -309,10 +312,8 @@ class BotVoiceClient:
             if total <= 0:
                 return False
             step = abs(float(seconds)) / total
-        elif frac is not None:
-            step = abs(float(frac))
         else:
-            step = DEFAULT_SEEK_FRAC
+            step = abs(float(frac))
         return bool(pb.seek(step if action == "forward" else -step))
 
     def progress(self) -> Progress | None:

@@ -2191,23 +2191,23 @@ class FeishuChannel(Channel):
 
             elif action_type in ("voice_replay", "voice_rewind", "voice_forward"):
                 # voice_replay: 从落盘 buffer 整段重播。
-                # voice_rewind / voice_forward: 从当前位置往回/往前跳 10% 继续播。
+                # voice_rewind / voice_forward: 从当前位置往回/往前跳 10 秒继续播（12-09 起统一 10 秒）。
                 # 三者都重置 active=True, 故都要重新拉起进度 updater (原 updater 可能已退出)。
                 # 位置只有一个，所以一次操作三路同时跳 —— 不用再按出口分支。
                 fid = (decoded.get("metadata") or {}).get("fid", "") or ""
                 try:
                     from ..voice.bot_voice_client import get_client
                     _vc = get_client()
-                    # 不传 seconds = 按总长 10% 跳（飞书按钮一直是这个口径）。
+                    # 不传 seconds = 10 秒（`DEFAULT_SEEK_SECONDS`，App / 手表 / 语音口令同一个口径）。
                     if action_type == "voice_replay":
                         ok = bool(fid) and _vc.control("replay", fid)
                         msg = "🔁 开始重播" if ok else "重播失败 (buffer 不存在或未连语音)"
                     elif action_type == "voice_rewind":
                         ok = bool(fid) and _vc.control("rewind", fid)
-                        msg = "⏪ 已倒退 10%" if ok else "倒退失败 (当前没在播这一段)"
+                        msg = "⏪ 已倒退 10 秒" if ok else "倒退失败 (当前没在播这一段)"
                     else:
                         ok = bool(fid) and _vc.control("forward", fid)
-                        msg = "⏩ 已前进 10%" if ok else "前进失败 (当前没在播这一段)"
+                        msg = "⏩ 已前进 10 秒" if ok else "前进失败 (当前没在播这一段)"
                 except Exception as e:
                     log.error(f"Voice {action_type} failed: {e}", exc_info=True)
                     ok, msg = False, "操作失败"
