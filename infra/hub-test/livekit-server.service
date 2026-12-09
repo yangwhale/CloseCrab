@@ -1,0 +1,18 @@
+[Unit]
+Description=LiveKit Server (CloseCrab Hub test env)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cchub
+Group=cchub
+ExecStart=/usr/local/bin/livekit-server --config /etc/cc-hub-test/livekit.yaml
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

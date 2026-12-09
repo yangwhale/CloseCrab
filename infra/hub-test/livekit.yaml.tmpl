@@ -1,0 +1,13 @@
+# CloseCrab Hub 测试环境 LiveKit SFU 配置（独立 key，与主线不共用）
+# 渲染后落在 /etc/cc-hub-test/livekit.yaml（0600），不进 git。
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  use_external_ip: true
+keys:
+  __API_KEY__: __API_SECRET__
+log_level: info
