@@ -1,3 +1,5 @@
+> **2026-12-09 已拆除**：Chris 定 Bot Voice Client 跟 bot 同机、不做集中语音机，测试环境整台删掉（VM `cc-hub-test`、静态 IP `cc-hub-test-ip`、两条防火墙规则都已删除）。下面是当时的记录；`infra/hub-test/` 的部署脚本保留，要重建照着跑即可。Firestore `config/hub_test` 里的凭据已无用。
+
 # CloseCrab Hub 测试环境（cc-hub-test）
 
 一套和主线（`live.higcp.com`）**完全隔离**的 LiveKit 环境，用来配合 Mac / iOS App 和测试 bot 调 Hub，
