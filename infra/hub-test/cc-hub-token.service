@@ -1,0 +1,20 @@
+[Unit]
+Description=CloseCrab Hub test env token service (HMAC-gated /api/token, /api/rooms)
+After=network-online.target livekit-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cchub
+Group=cchub
+EnvironmentFile=/etc/cc-hub-test/token.env
+ExecStart=/usr/bin/python3 /opt/cc-hub-test/token_server.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

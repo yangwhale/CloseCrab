@@ -1,0 +1,18 @@
+# CloseCrab Hub 测试环境 —— cc-hub-test 上的 /etc/caddy/Caddyfile
+# 由 infra/hub-test/install.sh 渲染。和主线（cc-tw / hk-jmp 的 Caddy）毫无关系。
+{
+    email chris@higcp.com
+}
+
+__DOMAIN__ {
+    encode gzip
+    # token 服务：App 的 <根地址>/api/token、/api/rooms；也接受 /native 前缀
+    @token path /api/* /native/api/* /healthz
+    handle @token {
+        reverse_proxy 127.0.0.1:8090
+    }
+    # 其余全部是 LiveKit 信令（wss://__DOMAIN__/rtc ...）
+    handle {
+        reverse_proxy 127.0.0.1:7880
+    }
+}
