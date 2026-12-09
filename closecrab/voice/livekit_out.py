@@ -580,35 +580,43 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
     ⚠️ **不在这一层做鉴权。** 能进这个房间就说明已经拿到过房间 token，
     而房间 token 是 bot 自己签给指定用户的。在这儿再判一次 identity
     只会多一处会跟签发逻辑跑偏的地方。
+
+    ## 都走 `BotVoiceClient.control`
+
+    飞书按钮、语音口令、这里，进的是同一个入口。**协议不改**：`seek` 收的仍是
+    比例 delta（-1..1），App / 手表那边把「10 秒」换算成比例再发（长度未知时
+    退回 15%，见 App 的 `CCLocalReplyPlayer.remoteRatio`），这里原样交给
+    `control(..., frac=)`。client 每次现取，不在注册时捕获。
     """
-    from . import playback
+    from .bot_voice_client import get_client
 
     def _reply(ok: bool, **extra) -> str:
         return _json.dumps({"ok": bool(ok), **extra})
 
     async def _pause(data) -> str:      # noqa: ANN001
-        return _reply(playback.pause())
+        return _reply(get_client().control("pause"))
 
     async def _resume(data) -> str:     # noqa: ANN001
-        return _reply(playback.resume())
+        return _reply(get_client().control("resume"))
 
     async def _stop(data) -> str:       # noqa: ANN001
-        return _reply(playback.stop())
+        return _reply(get_client().control("stop"))
 
     async def _replay(data) -> str:     # noqa: ANN001
         # 不带 fid 就重播当前这段 —— app 那边通常不知道 fid，
         # 让它必须先查一次进度才能重播是没必要的往返。
+        client = get_client()
         fid = ""
         try:
             fid = (_json.loads(data.payload or "{}") or {}).get("fid", "") or ""
         except Exception:
             pass
         if not fid:
-            pr = playback.progress()
-            fid = pr[3] if pr else ""
+            pr = client.progress()
+            fid = pr.fid if pr else ""
         if not fid:
             return _reply(False, error="没有可重播的段")
-        return _reply(playback.replay(fid))
+        return _reply(client.control("replay", fid))
 
     async def _seek(data) -> str:       # noqa: ANN001
         try:
@@ -617,14 +625,16 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
             return _reply(False, error="delta 不是数字")
         if not -1.0 <= frac <= 1.0:
             return _reply(False, error="delta 要在 -1..1 之间")
-        return _reply(playback.seek(frac))
+        # delta 是带符号的比例：正 = 前进，负 = 后退。
+        action = "forward" if frac >= 0 else "rewind"
+        return _reply(get_client().control(action, frac=abs(frac)))
 
     async def _progress(data) -> str:   # noqa: ANN001
-        # (played_s, total_s, active, fid)；拿不到就是现在没在播。
-        pr = playback.progress()
+        # (played_s, total_s, active, fid, paused)；拿不到就是现在没在播。
+        pr = get_client().progress()
         if not pr:
             return _reply(True, active=False)
-        played, total, active, fid = pr
+        played, total, active, fid, paused = pr
         # total<=0 表示还在生成、总长未知 —— 如实传，**别编一个分母**，
         # 客户端才不会把「15/16s」显示成快播完了。
         # ⚠️ `active` 和 `paused` 是**两位独立的信息**，不要用一位去推另一位：
@@ -633,7 +643,7 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         #      active=False               → 空了，没东西可继续
         #    只发 `active` 的话，客户端分不出前两种 —— 2026-09-22 的
         #    「暂停之后按钮不变成播放」就是这么来的。
-        return _reply(True, active=bool(active), paused=playback.is_paused(),
+        return _reply(True, active=bool(active), paused=paused,
                       played=round(played, 2),
                       total=(round(total, 2) if total > 0 else None), fid=fid)
 

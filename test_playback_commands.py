@@ -61,7 +61,12 @@ class FakePlayback:
 
 
 def _with(fake):
+    """口令查状态读 pc._playback()，执行动作走 BotVoiceClient.control —— 两个口子都换成假货。"""
+    from closecrab.voice.bot_voice_client import BotVoiceClient
     pc._playback = lambda: fake
+    client = BotVoiceClient("test")
+    client._pb = lambda: fake
+    pc._client = lambda: client
     return fake
 
 

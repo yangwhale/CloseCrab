@@ -410,8 +410,9 @@ _m = re.search(r"def _check_self_restart\(.*?\n(?=    (?:async )?def )", fsrc2, 
 # ⚠️ 必须断言**真的 await 了**，不能只看名字出现过 ——
 # 把 `waited = await wait_voice_idle(...)` 换成 `waited = 0.0`
 # 之后 import 行还在，只查名字的断言会照样绿。
-check("⭐ _check_self_restart 里真的 await 了 wait_voice_idle",
-      _m is not None and re.search(r"await\s+wait_voice_idle\s*\(", _m.group(0)),
+# 2026-12-09 起经 BotVoiceClient：`await get_client().wait_idle(...)`（内部转调 wait_voice_idle）。
+check("⭐ _check_self_restart 里真的 await 了 wait_idle",
+      _m is not None and re.search(r"await\s+get_client\(\)\.wait_idle\s*\(", _m.group(0)),
       "加了函数但没接上，等于没修")
 if _m:
     body = _m.group(0)
@@ -420,7 +421,7 @@ if _m:
     # 会命中那句说明而不是真调用，于是顺序判反。
     # 两边都取**最后一次出现** —— 真正的 await 和真正的 stop 都在方法末尾。
     check("⭐ 等待发生在 loop.stop() 之前",
-          body.rindex("wait_voice_idle") < body.rindex("loop.stop()"),
+          body.rindex("wait_idle(") < body.rindex("loop.stop()"),
           "顺序反了 = 没等到")
 
 

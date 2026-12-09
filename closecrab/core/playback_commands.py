@@ -1,7 +1,8 @@
 """播放控制口令直通播放器，不进模型。
 
 用户（打字、说话、或者语音助手转过来的）只说了一句「暂停」「后退」这类口令时，
-直接调 `closecrab.voice.playback`，回一句很短的确认，**不进 worker**。
+直接调 `BotVoiceClient.control`（跟飞书按钮、App 同一个入口），回一句很短的确认，
+**不进 worker**。查状态（在不在播、是不是暂停着）仍直接读 `closecrab.voice.playback`。
 效果跟飞书卡片上那五个按钮完全一样：暂停 / 继续（从断点）/ 重播当前段 /
 前进 10% / 后退 10%。
 
@@ -47,8 +48,9 @@ import re
 
 log = logging.getLogger("closecrab.core.playback_commands")
 
-# 前进/后退的步长，跟飞书卡片按钮（feishu.py 里 rewind_file(fid, 0.1)）一致。
-SEEK_FRAC = 0.1
+# 前进/后退：不带 seconds 调 `control("forward"/"rewind")`，即总长的 10%，跟飞书
+# 卡片按钮同一个口径（`bot_voice_client.DEFAULT_SEEK_FRAC`）。回执文案「前进 10%」
+# 跟着它走，改步长要一起改。
 
 PAUSE, RESUME, REPLAY, FORWARD, BACK = "pause", "resume", "replay", "forward", "back"
 
@@ -175,23 +177,29 @@ def _is_paused(pb) -> bool:
         return False
 
 
+def _client():
+    from closecrab.voice.bot_voice_client import get_client
+    return get_client()
+
+
 def _do(pb, action: str) -> tuple[bool, str]:
-    """执行动作，返回 (成功与否, fid)。跟飞书按钮那五个分支一一对应。"""
+    """执行动作，返回 (成功与否, fid)。跟飞书按钮那五个分支一一对应，走同一个 `control`。"""
     if not _player_started(pb):
         return False, ""
     pr = _progress(pb)
     fid = pr[3] if pr else ""
+    vc = _client()
     if action == PAUSE:
-        return bool(pb.pause()), fid
+        return vc.control("pause"), fid
     if action == RESUME:
-        return bool(pb.resume()), fid
+        return vc.control("resume"), fid
     if action == REPLAY:
         # 重播「当前这段」：播完了也还记着是哪段（播放器保留 fid），跟按钮一样能重播。
-        return (bool(fid) and bool(pb.replay(fid))), fid
+        return (bool(fid) and vc.control("replay", fid)), fid
     if action == FORWARD:
-        return bool(pb.seek(SEEK_FRAC)), fid
+        return vc.control("forward", fid), fid
     if action == BACK:
-        return bool(pb.seek(-SEEK_FRAC)), fid
+        return vc.control("rewind", fid), fid
     return False, fid
 
 

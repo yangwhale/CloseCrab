@@ -300,8 +300,8 @@ class BotCore:
 
         def _publish_bot_state() -> None:
             try:
-                from closecrab.voice import livekit_out
-                livekit_out.publish_state(agent_state.snapshot())
+                from closecrab.voice.bot_voice_client import get_client
+                get_client().publish_state(agent_state.snapshot())
             except Exception:
                 # ⚠️ 状态显示坏了**绝不能**影响回答。这里吞掉是故意的，
                 #    但要留一行 debug —— 悄悄不发和「发了没人收」得分得开。
@@ -475,8 +475,8 @@ class BotCore:
             # 丢了也无所谓，而且频率高，走属性等于拿信令刷屏。
             # 带上是不是子 agent 干的，客户端才分得开泳道。
             try:
-                from closecrab.voice import livekit_out
-                livekit_out.publish_step({
+                from closecrab.voice.bot_voice_client import get_client
+                get_client().publish_step({
                     "v": 1,
                     "sub": (d.get("parent_tool_use_id") or "")[:12],
                     "lines": [x[:180] for x in new_steps],
@@ -722,11 +722,10 @@ class BotCore:
         @谁谁停 → 谁就停。每个 bot 只管自己的 worker。
         """
         # 立即切断语音输出与 TTS 排队
+        # 只停播、不清队列（跟原来一样）；语音模块没加载过就什么都不做，见 interrupt。
         try:
-            import sys
-            _sidecar_mod = sys.modules.get("closecrab.voice.discord_voice_sidecar")
-            if _sidecar_mod:
-                _sidecar_mod.interrupt_playback()   # 三路一起停，不只是 Discord
+            from closecrab.voice.bot_voice_client import get_client
+            get_client().interrupt("stop", queue="keep")   # 三路一起停，不只是 Discord
         except Exception as e:
             log.debug(f"Sidecar interrupt failed: {e}")
 
@@ -940,12 +939,12 @@ class BotCore:
             return
         try:
             from closecrab.core.agent_state import AgentState
-            from closecrab.voice import livekit_out
+            from closecrab.voice.bot_voice_client import get_client
             st = AgentState()
             st.waiting_for = ask
             st.wait_options = list(_parsed.options)
             st.wait_labels = list(_parsed.labels)
-            livekit_out.publish_state(st.snapshot())
+            get_client().publish_state(st.snapshot())
             log.info("后台回复举手等用户: %s", ask)
         except Exception:
             log.debug("后台回复发「等你」状态失败", exc_info=True)
