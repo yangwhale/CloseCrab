@@ -115,11 +115,121 @@ class BotCore:
         self._recall_seen: dict[str, set[int]] = {}
         # Channel 实例引用（on_channel_ready 时设置）
         self._channel: Optional["Channel"] = None
+        # 挂在这个 bot 上的所有通道：主通道（on_channel_ready）＋ 副通道（attach_channel，
+        # 目前只有 LiveKit / App）。一个 bot 只有一个会话主人，所以「会话挂了哪些通道」
+        # 就是这张表，不按 user_key 分。
+        self._channels: list["Channel"] = []
+        # 主通道的事件循环（on_channel_ready 里记下）。副通道在别的线程收消息
+        # （LiveKit 在自己的 loop 里），要把处理投递到这里来跑 —— worker 只在这个 loop 上用。
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     async def on_channel_ready(self, channel: "Channel"):
         """Channel 就绪时的回调。"""
         self._channel = channel
+        if channel not in self._channels:
+            self._channels.insert(0, channel)
+        self._loop = asyncio.get_running_loop()
         log.info("BotCore: channel ready")
+
+    # ── 一个会话（人 × bot）挂多个通道（2026-12-09 App 解耦，设计文档第 2 步） ──
+    #
+    # 主通道（飞书 / Discord / 钉钉 / 网页）照旧自己收消息、自己调 handle_message。
+    # 副通道（LiveKit，App 的文字和按住说话）进来的用户消息走 `submit_from_channel`：
+    #   ① 同步给这个会话挂着的其他通道显示（飞书画那行「📱 CloseCrab：…」）
+    #   ② 有通道肯「接这一轮」（飞书：跟它自己收到的私聊走同一条处理路径 —— 命令、急停、
+    #      语音模式、进度卡、回复卡、念）就交给它；没有就 BotCore 自己跑，回复交回来源通道。
+    # 会话 key 由 `session_key()` 定：问主通道主人是谁（飞书：allowed_open_ids 第一个，
+    # 否则最近活跃的那位），答不上来（Discord / 钉钉 / 网页）就用 App 自己的会话。
+
+    #: 主通道认不出主人时，App 消息落到的会话 key。
+    APP_SESSION_KEY = "closecrab-app"
+
+    def attach_channel(self, channel: "Channel") -> None:
+        """挂一个副通道（main.py 调）。主通道不走这里，走 on_channel_ready。"""
+        if channel not in self._channels:
+            self._channels.append(channel)
+        log.info("BotCore: 副通道已挂上: %s", type(channel).__name__)
+
+    @property
+    def loop(self) -> Optional[asyncio.AbstractEventLoop]:
+        """主通道的事件循环；主通道还没就绪时是 None。"""
+        return self._loop
+
+    def session_key(self) -> str:
+        """「人 × bot」那一个会话的 user_key —— App 进来的消息认它。
+
+        每条消息到的时候现取：飞书主人的私聊可能是启动之后才第一次出现。
+        """
+        for ch in self._channels:
+            try:
+                key = ch.session_owner()
+            except Exception:
+                log.debug("问通道主人失败: %s", type(ch).__name__, exc_info=True)
+                key = ""
+            if key:
+                return key
+        return self.APP_SESSION_KEY
+
+    async def submit_from_channel(self, msg: UnifiedMessage, source: "Channel") -> None:
+        """副通道进来的一条用户消息：先同步显示到其他通道，再跑这一轮。
+
+        必须在主通道的 loop 里调（副通道用 `run_coroutine_threadsafe(..., core.loop)` 投递）。
+        """
+        others = [ch for ch in self._channels if ch is not source]
+
+        # ① 显示。打字的那条先等回显发出去再处理（聊天记录里先看到自己说的话）；
+        #    按住说话的回显不挡处理 —— 实测飞书发消息约 0.85 s，串行等它会让 bot 晚 0.85 s 才开始想。
+        for ch in others:
+            show = self._show_user_message(ch, msg)
+            if msg.metadata.get("voice"):
+                asyncio.ensure_future(show)
+            else:
+                await show
+
+        # ② 跑这一轮。
+        for ch in others:
+            try:
+                if await ch.host_turn(msg):
+                    return
+            except Exception:
+                log.warning("通道接这一轮失败，换下一个: %s", type(ch).__name__, exc_info=True)
+        result = await self.handle_message(msg)
+        if result:
+            try:
+                await msg.reply(str(result))
+            except Exception:
+                log.warning("回复交回来源通道失败: %s", type(source).__name__, exc_info=True)
+
+    @staticmethod
+    async def _show_user_message(ch: "Channel", msg: UnifiedMessage) -> None:
+        try:
+            await ch.show_user_message(msg.user_id, msg)
+        except Exception as e:  # noqa: BLE001
+            # 回显失败不挡处理（原来就是这样）。
+            log.warning("同步用户消息到 %s 失败（不影响处理）: %s", type(ch).__name__, e)
+
+    async def notify_session(self, user_key: str, text: str, source: "Channel",
+                             spoken: str = "") -> None:
+        """副通道里发生了一件要让人知道的事（例如「App 的语音没识别出来」），同步到其他通道显示。
+
+        `spoken` 非空：再念一句（要带情绪标签）。第 2 步还由能念的通道念（飞书），第 3 步挪到 BotCore。
+        """
+        for ch in self._channels:
+            if ch is source:
+                continue
+            try:
+                await ch.show_notice(user_key, text)
+            except Exception as e:  # noqa: BLE001
+                log.warning("提示同步到 %s 失败: %s", type(ch).__name__, e)
+        if spoken:
+            for ch in self._channels:
+                if ch is source:
+                    continue
+                try:
+                    if await ch.speak_notice(user_key, spoken):
+                        break
+                except Exception as e:  # noqa: BLE001
+                    log.warning("提示念不出来（%s）: %s", type(ch).__name__, e)
 
     async def _acquire_user_task_lock(self, user_key: str) -> asyncio.Lock:
         """获取 per-user 任务串行化 lock，老任务卡死则强制 evict。

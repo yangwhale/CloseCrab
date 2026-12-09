@@ -1,0 +1,541 @@
+# Copyright 2025-2026 Chris Yang (yangwhale)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""LiveKit 通道 —— CloseCrab App 跟 bot 说话的那一路（App → bot）。
+
+设计文档：`pages/app-feishu-decouple-20261209-193753.html`（Chris 12-09 19:58 批，第 2 步）。
+
+收两样东西，都来自 bot 自己那个房间里的 App 用户：
+
+    lk.chat   文字（聊天框、锁屏实时活动的快捷回复，都是 `session.send(text:)`）
+    cc.voice  按住说话录的一段（字节流）→ 共用的 STT（`utils/stt.py`）转文字
+
+收下之后交给 **BotCore**（`submit_from_channel`），不再借飞书频道。BotCore 负责把
+这条用户消息同步给会话挂着的其他通道显示（飞书画那行「📱 CloseCrab：…」），再决定
+谁来跑这一轮。所以主通道不是飞书的 bot 也能用 App —— 那时 BotCore 自己跑，回复回到 App。
+
+## 房间连接只有一条
+
+这里**不连房间**。房间连接是 `voice/livekit_out.py` 那张常驻的嘴（`<bot>-speaker`），
+本通道只是往它上面挂 handler（`livekit_out.add_room_handler`）：每次连上（含重连）
+它会回调 `_register(room)`，这边再在 room 上注册 `lk.chat` / `cc.voice` 两个流处理器。
+回给 App 的东西（转写结果、老版 App 的回显、回复文字）也借它的 room 发（`run_in_room`）。
+
+## 线程
+
+流处理器在 livekit 线程的 loop 里被调；BotCore 和 worker 都在主通道的 loop 里
+（`core.loop`）。读流在 livekit loop 里读完，处理投递到 `core.loop` 去跑 ——
+跟原来投递到飞书 loop 是一回事，只是不再需要知道飞书。
+
+## 为什么要验发送方
+
+App 进来的消息是**主人的身份**，等于替他给 bot 下指令。房间里除了 app 用户，还有 bot
+自己这张嘴（`<bot>-speaker`）和语音助手 agent（它会往 `lk.transcription` 写字，
+将来也可能往 `lk.chat` 写）—— 这些都不该能替主人说话。判据精确匹配 token 服务
+给人签的 identity，见 `livekit_out._APP_IDENTITY_RE`（回复音频那边也用它挑接收方）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json as _json
+import logging
+import os
+import tempfile
+import time
+from typing import TYPE_CHECKING
+
+from .base import Channel
+from ..core.types import UnifiedMessage
+from ..utils.stt import archive_voice_corpus
+from ..voice import livekit_out
+from ..voice.livekit_out import _app_sender_ok
+
+if TYPE_CHECKING:
+    from ..core.bot import BotCore
+    from ..utils.stt import STTEngine
+
+log = logging.getLogger("closecrab.channels.livekit")
+
+
+# ── 文字（`lk.chat`） ─────────────────────────────────────────────────────
+#
+# 2026-10-05 Chris 定的分工：**文字直接交给 bot（bunny / jarvis），语音照旧走语音助手。**
+# app 的文字聊天（`ChatInputView` 里 `session.send(text:)`）走的是 LiveKit 文本流，
+# topic `lk.chat`，不指定收件人 ⇒ 房间里每个参与者都收得到。原来是语音助手 agent
+# （livekit-agents 的 RoomIO 默认 `text_input` 开着）接走了；现在那边关掉，这边接。
+
+_CHAT_TOPIC = "lk.chat"
+#: 去空白后的字数上限（Python 字符数）。超了整条丢掉并记 warning，不截断 ——
+#: 截半句话交给 bot 比不交更糟。
+_CHAT_MAX_CHARS = 2000
+#: 按 stream id 去重的窗口。SDK 重连可能把同一条流再送一遍。
+_CHAT_DEDUP_TTL = 600.0
+
+
+# ── 按住说话（字节流 `cc.voice`） ─────────────────────────────────────────
+#
+# 2026-12-07 Chris 定的：App 上「按住说话」不再开麦给语音助手（Gemini Live），改成
+# **按住录音、松手把这一段发给 bot** —— 跟飞书里直接推一条语音消息一个意思：
+# 同一个 STT 引擎（bot 配置的 stt_engine）转文字，以 `[channel: voice]` 进 bot 对话。
+#
+# 为什么是字节流不是 RPC：RPC 的 payload 上限 15 KiB，装不下一段录音。代价是**单向**，
+# App 拿不到「转写失败」的回执 —— 所以失败时要**主动说出来**：别的通道里一行文字，
+# 再念一句（App 里听得见），不能静默吞掉。
+#
+# topic 不用 `lk.` 前缀：那是 LiveKit 自家的命名空间（`lk.chat` / `lk.transcription`），
+# 自定义的照 `cc.bot.step` / `cc.playback.*` 的习惯走 `cc.`。
+
+_VOICE_TOPIC = "cc.voice"
+#: 一段录音的字节上限。App 端 16 kHz 单声道 AAC 约 3–4 KB/s，最长录 120 秒 ≈ 0.5 MB；
+#: 留 10 倍余量。超了整段丢、说出来（不截断 —— 截半句话交给 bot 比不交更糟）。
+_VOICE_MAX_BYTES = 5 * 1024 * 1024
+#: 太小的当空录音（m4a 光文件头就几百字节；App 端已经丢掉 < 0.5 秒的）。
+_VOICE_MIN_BYTES = 512
+#: mime → 落盘后缀。STTEngine 按后缀定 mime（`stt.py` 的 mime_map），所以后缀要对。
+_VOICE_SUFFIX_BY_MIME = {
+    "audio/mp4": ".m4a", "audio/m4a": ".m4a", "audio/x-m4a": ".m4a", "audio/aac": ".m4a",
+    "audio/ogg": ".ogg", "audio/opus": ".ogg", "audio/wav": ".wav", "audio/x-wav": ".wav",
+    "audio/webm": ".webm", "audio/mpeg": ".mp3", "audio/flac": ".flac",
+}
+_VOICE_SUFFIXES = {".m4a", ".ogg", ".wav", ".webm", ".mp3", ".flac"}
+
+#: 转写失败时念给 App 听的那句（要带情绪标签 —— 只念带标签的段落）。
+_VOICE_FAIL_SPOKEN = "[seriously] 刚才那段语音没识别出来，麻烦再说一遍，或者打字发我。"
+#: 整段没人声时念的那句（12-07 负责人定：没人声不念，这句现在不用，留着对照）。
+_VOICE_NO_VOICE_SPOKEN = "[casually] 没听到声音，你再按住说一遍。"
+
+#: App 语音原件留最近多少段（复盘「静音被编成一段话」这类误判用）。
+_VOICE_ARCHIVE_KEEP = 20
+_VOICE_ARCHIVE_ROOT = os.path.expanduser("~/voice-regression/audio")
+
+#: 转写结果回给发送方 App 的数据消息 topic（2026-12-07：App 聊天框里把文字挂到对应的语音气泡下面）。
+#: 载荷 JSON `{"id": <App 发来时的字节流 id>, "status": "ok"|"no_voice"|"failed", "text": "..."}`，
+#: reliable，只发给那位发送方。
+_TRANSCRIPT_TOPIC = "cc.voice.transcript"
+
+
+class _SeenIds:
+    """TTL 内同一个 id 只放行一次。只在 livekit 线程的 loop 里用，不加锁。"""
+
+    def __init__(self, ttl: float = _CHAT_DEDUP_TTL):
+        self.ttl = ttl
+        self._seen: dict[str, float] = {}
+
+    def admit(self, key: str, now: float) -> bool:
+        # 顺手清过期的（时钟往回拨的也清掉，别让一个「未来」时刻永久挡住）。
+        for k in [k for k, t in self._seen.items() if now - t >= self.ttl or now < t]:
+            del self._seen[k]
+        if key in self._seen:
+            return False
+        self._seen[key] = now
+        return True
+
+    def forget(self, key: str) -> None:
+        self._seen.pop(key, None)
+
+
+def _hkt_now() -> str:
+    from datetime import datetime, timezone, timedelta
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M HKT")
+
+
+def _chat_content(text: str, now_hkt: str) -> str:
+    """交给 bot 的那条消息。头三行跟 Zello 那条同一种格式，bot 的 prompt 认得。"""
+    return f"[channel: text]\n[当前时间: {now_hkt}]\n[from: CloseCrab App]\n{text}"
+
+
+def _voice_content(text: str, now_hkt: str) -> str:
+    """交给 bot 的那条消息。跟 Zello PTT 那条同一种格式；第一行 `[channel: voice]`
+    让 bot 按语音模式作答（飞书接这一轮时认 `voice=True`，不会再在前面套一层头）。"""
+    return f"[channel: voice]\n[当前时间: {now_hkt}]\n[from: CloseCrab App · 按住说话]\n{text}"
+
+
+def _voice_suffix(mime: str, name: str) -> str:
+    """按 mime（优先）或文件名定后缀；都认不出就当 m4a（App 发的就是它）。"""
+    suf = _VOICE_SUFFIX_BY_MIME.get((mime or "").split(";")[0].strip().lower())
+    if suf:
+        return suf
+    ext = os.path.splitext(name or "")[1].lower()
+    return ext if ext in _VOICE_SUFFIXES else ".m4a"
+
+
+def _archive_app_voice(path: str, root: str | None = None, keep: int | None = None) -> str | None:
+    """把 App 发来的一段原样存一份，**总共只留最近 `keep` 段**。返回存下的 wav 路径，失败 None。
+
+    规格跟飞书语音语料（`utils/stt.archive_voice_corpus`）一样：`app-<日期>/NNN.wav` ＋
+    `NNN.json`，48 kHz 单声道，**先 wav 后 json**（推送进程拿 json 当 wav 写完的判据）；
+    另外留一份原始 m4a（`NNN.m4a`），重放到 STT 时跟线上收到的字节完全一样。
+    2026-12-07 静音被转写成解说词那几段没留下来，没法复盘 —— 这个就是补那个洞。不受 STT_AB_DEBUG 控制。
+    """
+    import glob
+    import shutil
+    import subprocess
+    import wave
+    from datetime import datetime
+    root = root or _VOICE_ARCHIVE_ROOT
+    keep = _VOICE_ARCHIVE_KEEP if keep is None else keep
+    try:
+        day = datetime.now().strftime("%Y%m%d")
+        out = os.path.join(root, f"app-{day}")
+        os.makedirs(out, exist_ok=True)
+        # 序号取已有最大值 + 1，不能数文件个数 —— 删旧的之后个数会变小，新的就覆盖了别人
+        nums = [int(os.path.basename(f)[:3]) for f in glob.glob(os.path.join(out, "[0-9][0-9][0-9].json"))]
+        seq = max(nums, default=0) + 1
+        wav = os.path.join(out, f"{seq:03d}.wav")
+        subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", path,
+                        "-ac", "1", "-ar", "48000", wav], check=True, timeout=30)
+        shutil.copyfile(path, os.path.join(out, f"{seq:03d}{os.path.splitext(path)[1] or '.m4a'}"))
+        with wave.open(wav) as w:
+            dur = w.getnframes() / w.getframerate()
+        with open(os.path.join(out, f"{seq:03d}.json"), "w") as f:
+            _json.dump({"seq": seq, "dur_sec": round(dur, 2), "source": "closecrab-app",
+                        "bytes": os.path.getsize(path),
+                        "wall": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, f)
+        # 只留最近 keep 段：按 json 的修改时间排（跨日期目录）
+        metas = sorted(glob.glob(os.path.join(root, "app-*", "*.json")), key=os.path.getmtime)
+        for m in metas[:-keep] if keep > 0 else metas:
+            base = m[:-5]
+            for f in glob.glob(base + ".*"):
+                try:
+                    os.unlink(f)
+                except OSError:
+                    pass
+        log.info("App 语音已存档: %s (%.1fs)", wav, dur)
+        return wav
+    except Exception as e:  # noqa: BLE001
+        log.warning("App 语音存档失败（不影响转写）: %s", e)
+        return None
+
+
+def _transcript_payload(clip_id: str, status: str, text: str) -> str:
+    return _json.dumps({"id": clip_id, "status": status, "text": text if status == "ok" else ""},
+                       ensure_ascii=False, separators=(",", ":"))
+
+
+def _echo_line(status: str, text: str) -> str:
+    """App 聊天框里那行回显，跟飞书里的写法一致。"""
+    if status == "ok" and text:
+        return f"📱🎤 CloseCrab 语音：{text}"
+    if status == "no_voice":
+        return "🎤 CloseCrab App 这段语音里没听到声音"
+    return "⚠️ CloseCrab App 的语音没识别出来，请再说一遍或改打字"
+
+
+def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> None:
+    """【任意线程】把转写结果发回给发送方 App。没连上 / 没有 id 就算了（这一路是旁路）。"""
+    payload = _transcript_payload(clip_id, status, text) if clip_id else None
+
+    async def _do(room) -> None:  # noqa: ANN001
+        try:
+            if payload is not None:   # 老版 App 不带 id：只发下面那行聊天框回显
+                await room.local_participant.publish_data(
+                    payload.encode("utf-8"), reliable=True, topic=_TRANSCRIPT_TOPIC,
+                    destination_identities=[sender])
+        except Exception as e:  # noqa: BLE001
+            log.warning("转写结果回传 App 失败: %s", e)
+        # 新版 App（带 clip id）把转写直接写进自己那个语音气泡里，再回显一行就是同一句话两遍
+        # （负责人 12-07 22:51 要去重）。只给老版 App（不带 id、收不到上面那条）补聊天框回显。
+        if payload is not None:
+            return
+        # 走 LiveKit 的 lk.transcription 文本流 —— 老版 App 的聊天框（session.messages）本来就收它。
+        line = _echo_line(status, text)
+        try:
+            await room.local_participant.send_text(
+                line, topic="lk.transcription", destination_identities=[sender],
+                attributes={"lk.transcription_final": "true", "lk.segment_id": f"ccv-{clip_id or id(line)}"})
+        except Exception as e:  # noqa: BLE001
+            log.warning("回显到 App 聊天框失败: %s", e)
+
+    livekit_out.run_in_room(_do)
+
+
+class LiveKitChannel(Channel):
+    """App 那一路。每个 bot 进程一个，main.py 建好后 `core.attach_channel()` + `attach()`。"""
+
+    def __init__(self, core: "BotCore", stt: "STTEngine | None" = None, bot_name: str = ""):
+        self._core = core
+        self._stt = stt
+        self._bot_name = bot_name
+        self._chat_seen: _SeenIds | None = None     # 懒建
+        self._voice_seen: _SeenIds | None = None    # 跟文字分开记，两种流的 id 不该互相挡
+        self._tasks: set = set()                    # 读流的 task，留强引用防被 GC
+
+    # ── Channel 基类 ──────────────────────────────────────────────────────
+
+    async def start(self):
+        self.attach()
+
+    async def stop(self):
+        livekit_out.remove_room_handler(self._register)
+
+    async def send_message(self, target: str, text: str):
+        await self._reply(text)
+
+    async def send_to_user(self, user_key: str, text: str):
+        await self._reply(text)
+
+    # ── 接到房间上 ────────────────────────────────────────────────────────
+
+    def attach(self) -> None:
+        """挂到 livekit_out 那条唯一的房间连接上。要在它连房间之前调（main.py 里在语音 client 启动前）。"""
+        livekit_out.add_room_handler(self._register)
+
+    def _register(self, room) -> None:  # noqa: ANN001
+        """【livekit 线程】每次连上房间（含重连）回调一次：在新 room 上注册两个流处理器。"""
+        try:
+            room.register_text_stream_handler(_CHAT_TOPIC, self._on_chat_stream)
+            log.info("App 文字消息处理器已注册: topic=%s", _CHAT_TOPIC)
+        except Exception:
+            log.exception("注册文本流处理器失败: %s", _CHAT_TOPIC)
+        try:
+            room.register_byte_stream_handler(_VOICE_TOPIC, self._on_voice_stream)
+            log.info("App 语音处理器已注册: topic=%s", _VOICE_TOPIC)
+        except Exception:
+            log.exception("注册字节流处理器失败: %s", _VOICE_TOPIC)
+
+    def _spawn(self, coro) -> None:  # noqa: ANN001
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _on_chat_stream(self, reader, participant_identity: str) -> None:  # noqa: ANN001
+        """`register_text_stream_handler` 的回调：同步的，在 livekit loop 里被调。读流要另起 task。"""
+        self._spawn(self._deliver_chat(reader, participant_identity))
+
+    def _on_voice_stream(self, reader, participant_identity: str) -> None:  # noqa: ANN001
+        """`register_byte_stream_handler` 的回调：同步的，读流另起 task。"""
+        self._spawn(self._deliver_voice(reader, participant_identity))
+
+    def _core_loop(self):
+        loop = getattr(self._core, "loop", None)
+        if loop is None or loop.is_closed():
+            return None
+        return loop
+
+    def _post(self, coro, what: str):  # noqa: ANN001
+        """把协程投递到 BotCore 的 loop。投递不出去返回 None（协程已关掉）。"""
+        loop = self._core_loop()
+        if loop is None:
+            coro.close()
+            return None
+        try:
+            fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        except Exception as e:      # noqa: BLE001  —— loop 已关等
+            coro.close()            # 没投递出去的协程要关掉，否则 "never awaited"
+            log.warning("%s投递到 bot 失败: %s", what, e)
+            return None
+
+        def _done(f) -> None:  # noqa: ANN001
+            # 不等它跑完（一个回合可能几分钟）；只在异常时留一笔，别让异常静默消失。
+            try:
+                exc = f.exception()
+            except Exception:       # noqa: BLE001  —— cancelled
+                return
+            if exc is not None:
+                log.warning("%s交给 bot 后处理异常: %s", what, exc)
+
+        fut.add_done_callback(_done)
+        return fut
+
+    # ── 交给 BotCore ──────────────────────────────────────────────────────
+
+    def _make_msg(self, content: str, display_text: str, *, voice: bool, source: str) -> UnifiedMessage:
+        return UnifiedMessage(
+            channel_type="livekit",
+            user_id=self._core.session_key(),
+            content=content,
+            reply=self._reply,
+            metadata={"source": source, "voice": voice, "display_text": display_text},
+        )
+
+    async def _submit_text(self, text: str) -> None:
+        """【BotCore 的 loop】一条 App 文字 → BotCore。"""
+        msg = self._make_msg(_chat_content(text, _hkt_now()), text, voice=False, source="closecrab-app")
+        await self._core.submit_from_channel(msg, self)
+
+    async def _reply(self, text: str) -> None:
+        """BotCore 自己跑这一轮时（没有通道接），回复回到 App 聊天框（bot 一侧）。"""
+        livekit_out.publish_reply_text(text, f"{int(time.time() * 1000):x}")
+
+    # ── 文字 ──────────────────────────────────────────────────────────────
+
+    async def _deliver_chat(self, reader, sender: str) -> bool:  # noqa: ANN001
+        """读完一条 `lk.chat` 文本流，过滤后交给 BotCore。返回是否交出去了。
+
+        **先读完再判**：不读的话 SDK 那边这条流的 reader 一直挂着收块。
+        nonce 式的去重（stream id）放在最后，被拒的不占 id。
+        """
+        try:
+            text = await reader.read_all()
+        except Exception as e:      # noqa: BLE001
+            log.warning("读 App 文字流失败 (from=%s): %s", sender, e)
+            return False
+        if not _app_sender_ok(sender):
+            # 语音助手 / 别的 bot 也可能往这个 topic 写，不是错误，只留 debug。
+            log.debug("lk.chat 丢弃：发送方 %r 不是 app 用户", sender)
+            return False
+        text = (text or "").strip()
+        if not text:
+            return False
+        if len(text) > _CHAT_MAX_CHARS:
+            log.warning("App 文字消息 %d 字超过上限 %d，丢弃", len(text), _CHAT_MAX_CHARS)
+            return False
+        if self._core_loop() is None:
+            log.warning("收到 App 文字消息但 bot 主通道还没就绪，丢弃: %s", text[:60])
+            return False
+
+        sid = str(getattr(getattr(reader, "info", None), "stream_id", "") or "")
+        if self._chat_seen is None:
+            self._chat_seen = _SeenIds()
+        if sid and not self._chat_seen.admit(sid, time.monotonic()):
+            log.info("App 文字消息 stream id 重复，忽略: %s", sid[:16])
+            return False
+
+        if self._post(self._submit_text(text), "App 文字消息") is None:
+            if sid:
+                self._chat_seen.forget(sid)
+            return False
+        log.info("App 文字 → bot (from=…%s): %s", sender[-8:], text[:60])
+        return True
+
+    # ── 按住说话 ──────────────────────────────────────────────────────────
+
+    async def _notice(self, text: str) -> None:
+        """【BotCore 的 loop】一行提示同步到别的通道（字节流没有回执，被拒的也要让人知道）。"""
+        await self._core.notify_session(self._core.session_key(), text, self)
+
+    async def _transcribe(self, path: str) -> tuple[str, str]:
+        """跟飞书语音消息同一个 STT 引擎、同一条语料存档旁路。返回 `(文字, 状态)`，
+        状态 `ok` / `no_voice`（整段静音或 STT 判无人声）/ `failed`，见 `STTEngine.transcribe_checked`。"""
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, archive_voice_corpus, path)
+        if self._stt is None:
+            log.warning("LiveKit 通道没有 STT 引擎，App 语音转不了")
+            return "", "failed"
+        return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
+
+    async def _voice_to_bot(self, path: str, notify=None) -> bool:  # noqa: ANN001
+        """【BotCore 的 loop】存档 → 转写 → 交给 BotCore。失败要说出来。返回是否交出去了。临时文件最后删。
+
+        `notify(status, text)`：转写一出结果就调（回传给 App 聊天框，见 `_publish_transcript`），
+        ok / no_voice / failed 都调；异常不影响主流程。
+        """
+        def _tell_app(status: str, text: str) -> None:
+            if notify is None:
+                return
+            try:
+                notify(status, text)
+            except Exception as e:  # noqa: BLE001
+                log.warning("转写结果回传回调异常: %s", e)
+
+        try:
+            try:
+                await asyncio.get_running_loop().run_in_executor(None, _archive_app_voice, path)
+            except Exception as e:  # noqa: BLE001
+                log.warning("App 语音存档异常: %s", e)
+            try:
+                text, status = await self._transcribe(path)
+                text = (text or "").strip()
+            except Exception as e:  # noqa: BLE001
+                log.warning("App 语音转写异常: %s", e)
+                text, status = "", "failed"
+            if status == "ok" and not text:
+                status = "no_voice"
+            _tell_app(status, text)
+            if status != "ok":
+                # 没人声（静音判据或 STT 返回空）和转写失败分开说；两种都**不交给 bot** ——
+                # 2026-12-07 一段静音被转写成一大段无关解说词，交进去 bot 就认真回答了一段幻觉。
+                no_voice = status == "no_voice"
+                log.warning("App 语音%s: %s", "没人声" if no_voice else "转写失败", path)
+                written = ("🎤 CloseCrab App 这段语音里没听到声音" if no_voice
+                           else "⚠️ CloseCrab App 的语音没识别出来，请再说一遍或改打字")
+                # 12-07 负责人定：没人声只写一行，不念（不往 App 推语音）；转写失败才念。
+                await self._core.notify_session(self._core.session_key(), written, self,
+                                                spoken="" if no_voice else _VOICE_FAIL_SPOKEN)
+                return False
+            msg = self._make_msg(_voice_content(text, _hkt_now()), text,
+                                 voice=True, source="closecrab-app-voice")
+            await self._core.submit_from_channel(msg, self)
+            return True
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    async def _deliver_voice(self, reader, sender: str) -> bool:  # noqa: ANN001
+        """读完一段 `cc.voice` 字节流，过滤后落临时文件，交给 BotCore 的 loop 转写并处理。返回是否投递了。
+
+        跟 `_deliver_chat` 同一个顺序：**先读完再判**（超上限也读完、只是不再攒），
+        stream id 去重放在最后，被拒的不占 id，投递失败把 id 还回去。
+        """
+        buf = bytearray()
+        over = False
+        try:
+            async for chunk in reader:
+                if over:
+                    continue
+                buf.extend(chunk)
+                if len(buf) > _VOICE_MAX_BYTES:
+                    over = True
+                    buf = bytearray()
+        except Exception as e:      # noqa: BLE001
+            log.warning("读 App 语音流失败 (from=%s): %s", sender, e)
+            return False
+        if not _app_sender_ok(sender):
+            log.debug("cc.voice 丢弃：发送方 %r 不是 app 用户", sender)
+            return False
+        if self._core_loop() is None:
+            log.warning("收到 App 语音但 bot 主通道还没就绪，丢弃")
+            return False
+
+        if over:
+            log.warning("App 语音超过 %d 字节上限，丢弃", _VOICE_MAX_BYTES)
+            self._post(self._notice("⚠️ CloseCrab App 的这段语音太长了，没处理，请分段说"), "App 语音提示")
+            return False
+        if len(buf) < _VOICE_MIN_BYTES:
+            log.info("App 语音只有 %d 字节，当空录音丢弃", len(buf))
+            return False
+
+        info = getattr(reader, "info", None)
+        sid = str(getattr(info, "stream_id", "") or "")
+        if self._voice_seen is None:
+            self._voice_seen = _SeenIds()
+        if sid and not self._voice_seen.admit(sid, time.monotonic()):
+            log.info("App 语音 stream id 重复，忽略: %s", sid[:16])
+            return False
+
+        suffix = _voice_suffix(str(getattr(info, "mime_type", "") or ""), str(getattr(info, "name", "") or ""))
+        try:
+            fd, path = tempfile.mkstemp(suffix=suffix, prefix="closecrab_app_voice_", dir="/tmp")
+            with os.fdopen(fd, "wb") as f:
+                f.write(buf)
+        except OSError as e:
+            if sid:
+                self._voice_seen.forget(sid)
+            log.warning("App 语音落盘失败: %s", e)
+            return False
+
+        coro = self._voice_to_bot(path, notify=lambda st, tx: _publish_transcript(sender, sid, st, tx))
+        if self._post(coro, "App 语音") is None:
+            if sid:
+                self._voice_seen.forget(sid)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            return False
+        log.info("App 语音 → bot (from=…%s): %d 字节 %s", sender[-8:], len(buf), suffix)
+        return True

@@ -889,29 +889,21 @@ def main():
         target=_audit_bg, daemon=True, name="prompt-audit-bg",
     ).start()
 
-    # App 文字消息 (LiveKit `lk.chat`) → bot 自己的对话。livekit_out 以 `<bot>-speaker`
-    # 收到 app 发的字, 经这座桥用飞书频道的 inject_synthetic_text 注入一条主人私聊消息。
-    # 单独一座桥, 不借 Zello / Discord 那几个全局变量。值在每条消息到达时现取:
-    # 飞书的 loop 在 channel.run() 里才建, 主人的私聊 chat_id 也可能是启动后才第一次出现。
-    # 主人 / 私聊的认法跟 FeishuChannel.run() 里注册语音桥那段一致:
-    # allowed_open_ids 里第一个, 没有就退回最近活跃的那位; chat_id 取他最近一次的会话。
-    if channel_type in ("feishu", "lark"):
-        def _feishu_chat_target(ch=channel):
-            chats = getattr(ch, "_user_chats", None) or {}
-            open_id = next(iter(getattr(ch, "_allowed_open_ids", None) or ()), "")
-            if not open_id and chats:
-                open_id = list(chats.keys())[-1]
-            return ch, getattr(ch, "_loop", None), open_id, chats.get(open_id, "") if open_id else ""
-        try:
-            from .voice.livekit_out import set_chat_bridge
-            set_chat_bridge(_feishu_chat_target)
-        except Exception as e:
-            log.warning(f"接 App 文字消息桥失败 (non-fatal): {e}")
+    # App（CloseCrab App，LiveKit 房间里的 `lk.chat` 文字 / `cc.voice` 按住说话）→ bot：
+    # 一个独立的 LiveKit 通道，跟主通道平级，收下的消息交给 BotCore（不再借飞书）。
+    # BotCore 把它同步给会话挂着的其他通道显示（飞书里那行「📱 CloseCrab：…」），再决定谁跑这一轮。
+    # 它不自己连房间：挂在 livekit_out 那条唯一的房间连接上，所以要在语音 client 连房间之前挂好。
+    try:
+        from .channels.livekit import LiveKitChannel
+        _lk_channel = LiveKitChannel(core, stt=stt, bot_name=bot_name)
+        core.attach_channel(_lk_channel)
+        _lk_channel.attach()
+    except Exception as e:
+        log.warning(f"LiveKit 通道（App）挂接失败 (non-fatal): {e}")
 
     # bot 说话那一整段（TTS 音色、Discord 语音 sidecar、Zello、LiveKit 输出）交给
     # BotVoiceClient 起。顺序和各路的开关判断照旧，见 BotVoiceClient.start。
-    # 上面那座 App 文字桥是反方向（App → bot），不归它管，留在这里，
-    # 而且要在 LiveKit 连上之前挂好。
+    # 上面那个 LiveKit 通道是反方向（App → bot），不归它管。
     try:
         from .voice.bot_voice_client import VoiceConfig, init_client
         init_client(bot_name, VoiceConfig(channel_type=channel_type)).start()

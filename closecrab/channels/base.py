@@ -13,9 +13,20 @@
 # limitations under the License.
 
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..core.types import UnifiedMessage
 
 
 class Channel(ABC):
+    """一个通道（飞书 / Discord / 钉钉 / 网页 / LiveKit-App）。
+
+    下面四个抽象方法每个通道都要实现。再往下几个是**可选能力**，默认什么都不做 ——
+    它们是「一个会话（人 × bot）挂多个通道」用的：别的通道（目前只有 App）进来的
+    用户消息，BotCore 会同步给这个会话挂着的其他通道显示，见 `BotCore.submit_from_channel`。
+    """
+
     @abstractmethod
     async def start(self):
         ...
@@ -31,3 +42,37 @@ class Channel(ABC):
     @abstractmethod
     async def send_to_user(self, user_key: str, text: str):
         ...
+
+    # ── 可选能力：一个会话挂多个通道（2026-12-09 App 解耦） ────────────────
+
+    def session_owner(self) -> str:
+        """这个通道认的「主人」的会话 key（BotCore 的 user_key）。
+
+        App 进来的消息要落到同一个会话（同一个 worker），就靠它：BotCore 问一圈挂着的
+        通道，第一个答得上来的说了算。答不上来返回 ""。
+        """
+        return ""
+
+    async def show_user_message(self, user_key: str, msg: "UnifiedMessage") -> None:
+        """显示一条**从别的通道进来的**用户消息（这个通道自己决定怎么画）。
+
+        `msg.metadata["display_text"]` 是用户原话（不带 `[channel: …]` 那几行头），
+        `msg.metadata["source"]` 是来源（如 `closecrab-app`），`msg.metadata["voice"]`
+        表示是不是用嘴说的。默认不显示。
+        """
+        return None
+
+    async def show_notice(self, user_key: str, text: str) -> None:
+        """显示一行别的通道发生的提示（例如「App 的语音没识别出来」）。默认不显示。"""
+        return None
+
+    async def host_turn(self, msg: "UnifiedMessage") -> bool:
+        """由这个通道来跑一轮别的通道进来的消息（进度、回复、语音都按它自己的流程）。
+
+        返回 True 表示接下了；默认 False —— 那 BotCore 自己跑，回复交回来源通道。
+        """
+        return False
+
+    async def speak_notice(self, user_key: str, text: str) -> bool:
+        """把一句提示念出来（text 带情绪标签）。念了返回 True；默认不念。"""
+        return False
