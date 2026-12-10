@@ -307,6 +307,28 @@ def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: st
     livekit_out.run_in_room(_do)
 
 
+def _publish_to_other_devices(line: str, segment_id: str, sender: str) -> None:
+    """【任意线程】主人在一台设备（手机）上说的话，同步显示到房间里的其他 App（Mac 等）。
+
+    Chris 12-10 21:22：飞书手机端和电脑端是同步的，CloseCrab 的手机和 Mac 也该一样。只发给除发送方以外的
+    App 用户（`_app_sender_ok`）；发送方自己已经画过这条，不回给它。影子在调用方已记过，这里不重复记。
+    段 id 前缀 `cca-`（打字）/ `ccv-`（语音转写），App 把它们和 `ccu-` 一样画在右边。
+    """
+    async def _do(room) -> None:  # noqa: ANN001
+        try:
+            dest = [ident for ident in list(getattr(room, "remote_participants", {}) or {})
+                    if ident != sender and _app_sender_ok(ident)]
+            if not dest:
+                return
+            await room.local_participant.send_text(
+                line, topic="lk.transcription", destination_identities=dest,
+                attributes={"lk.transcription_final": "true", "lk.segment_id": segment_id})
+        except Exception as e:  # noqa: BLE001
+            log.warning("同步到其他设备的 App 失败: %s", e)
+
+    livekit_out.run_in_room(_do)
+
+
 class LiveKitChannel(Channel):
     """App 那一路。每个 bot 进程一个，main.py 建好后 `core.attach_channel()` + `attach()`。"""
 
@@ -503,7 +525,9 @@ class LiveKitChannel(Channel):
             return False
         # 影子：App 自己打的字也记一份（另一台设备 / 重装后补拉得到）。段 id 用字节流 id —— App 本地那条
         # 是 SDK 起的 UUID，对不上，App 补拉时按 source=app ＋ 文字去重（CCChatSync）。
-        app_chat_shadow.record(f"cca-{sid or _seg_id('x')}", "user", "app", text)
+        seg = f"cca-{sid or _seg_id('x')}"
+        app_chat_shadow.record(seg, "user", "app", text)
+        _publish_to_other_devices(text, seg, sender)
         log.info("App 文字 → bot (from=…%s): %s", sender[-8:], text[:60])
         return True
 
@@ -523,7 +547,7 @@ class LiveKitChannel(Channel):
             return "", "failed"
         return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
 
-    async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "") -> bool:  # noqa: ANN001
+    async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "", sender: str = "") -> bool:  # noqa: ANN001
         """【BotCore 的 loop】存档 → 转写 → 交给 BotCore。失败要说出来。返回是否交出去了。临时文件最后删。
 
         `notify(status, text)`：转写一出结果就调（回传给 App 聊天框，见 `_publish_transcript`），
@@ -563,8 +587,10 @@ class LiveKitChannel(Channel):
                                                 spoken="" if no_voice else _VOICE_FAIL_SPOKEN)
                 return False
             # 影子：转写记一份，语音只记 clip id（音频不进 Firestore）。App 本地有这个 clip 就不重复画。
-            app_chat_shadow.record(f"ccv-{clip_id or _seg_id('x')}", "user", "voice", text,
-                                   voice_ref=clip_id)
+            seg = f"ccv-{clip_id or _seg_id('x')}"
+            app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id)
+            if sender:
+                _publish_to_other_devices(f"🎤 {text}", seg, sender)
             msg = self._make_msg(_voice_content(text, _hkt_now()), text,
                                  voice=True, source="closecrab-app-voice")
             await self._core.submit_from_channel(msg, self)
@@ -629,7 +655,7 @@ class LiveKitChannel(Channel):
             return False
 
         coro = self._voice_to_bot(path, notify=lambda st, tx: _publish_transcript(sender, sid, st, tx),
-                                  clip_id=sid)
+                                  clip_id=sid, sender=sender)
         if self._post(coro, "App 语音") is None:
             if sid:
                 self._voice_seen.forget(sid)
