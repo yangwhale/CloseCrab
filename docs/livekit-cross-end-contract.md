@@ -104,9 +104,10 @@
 | `ccm-` | 别的通道那轮没念出来的回复（`show_bot_reply`：飞书私聊、**inbox 回合**） | 左边气泡 | bot |
 | `ccu-` | 主人在别的通道说的（`show_user_message`：飞书私聊「💬 飞书：」、真人经 inbox「📨 chris：」、语音助手转交「🎙️」） | 右边气泡 | user |
 | `ccn-` | 提示行（`show_notice`，2026-12-10）：**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停 | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
-| `ccv-<clip id>` | 老版 App（不带 clip id）的语音转写回显 | 左边 | — |
+| `ccv-<clip id>` | 主人在**另一台设备**上按住说话的转写（`🎤 …`，发给除发送方以外的 App，12-10）；老版 App（不带 clip id）的语音转写回显 | 右边 | — |
+| `cca-<字节流 id>` | 主人在**另一台设备**上打的字，发给除发送方以外的 App（12-10，手机和 Mac 同步） | 右边 | — |
 
-App 自己发的东西只进影子、不经 `lk.transcription`：打字 `cca-<字节流 id>`（side user，source app），
+App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送方以外**的其他 App（`_publish_to_other_devices`），发送方自己不收：打字 `cca-<字节流 id>`（side user，source app），
 按住说话的转写 `ccv-<clip id>`（side user，source voice，`voice_ref` ＝ clip id）。
 
 **inbox 回合对所有通道对等显示（2026-12-10）。** bot 之间的 Firestore inbox 现在仍由主通道收

@@ -408,5 +408,30 @@ def test_livekit_reply_publishes_to_app(monkeypatch):
     assert got and got[0][0] == "[casually] 好" and re.fullmatch(r"[0-9a-f]+", got[0][1])
 
 
+def test_publish_to_other_devices_skips_sender_and_bots(monkeypatch):
+    """手机上打的字同步给 Mac：只发给除发送方以外的 App 用户，bot 的嘴 / 语音助手不收。"""
+    from closecrab.voice import livekit_out as M
+    sent = []
+
+    class _LP:
+        async def send_text(self, line, **kw):
+            sent.append((line, kw))
+
+    phone, mac = "voice_assistant_user_aaaa", "voice_assistant_user_bbbb"
+    room = types.SimpleNamespace(local_participant=_LP(),
+                                 remote_participants={phone: 1, mac: 2, "jarvis-speaker": 3, "agent-x": 4})
+    monkeypatch.setattr(M, "run_in_room", lambda fn: asyncio.run(fn(room)))
+    monkeypatch.setattr(L, "_app_sender_ok", lambda ident: ident.startswith("voice_assistant_user_"))
+    L._publish_to_other_devices("hi", "cca-1", phone)
+    assert len(sent) == 1
+    line, kw = sent[0]
+    assert line == "hi" and kw["destination_identities"] == [mac]
+    assert kw["attributes"]["lk.segment_id"] == "cca-1"
+    sent.clear()
+    room.remote_participants = {phone: 1, "jarvis-speaker": 3}
+    L._publish_to_other_devices("hi", "cca-2", phone)
+    assert sent == []
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__]))
