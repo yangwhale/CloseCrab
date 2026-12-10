@@ -107,7 +107,7 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 | `ccr-<fid>` | 播放器开播（`publish_reply_text`）；BotCore 自己跑 App 打字那轮的回复 | 左边气泡，挂播放控制（fid 认段） | bot |
 | `ccm-` | 别的通道那轮没念出来的回复（`show_bot_reply`：飞书私聊、**inbox 回合**） | 左边气泡 | bot |
 | `ccu-` | 主人在别的通道说的（`show_user_message`：飞书私聊「💬 飞书：」、真人经 inbox「📨 chris：」、语音助手转交「🎙️」） | 右边气泡 | user |
-| `ccn-` | 提示行（`show_notice`，2026-12-10）：**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停 | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
+| `ccn-` | 提示行（`show_notice`，2026-12-10）：**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停、**`scripts/feishu-notify.py` 的通知**（12-10 起 bot 在跑时交给 bot 零 turn 显示，见 `utils/feishu_notify.py`） | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
 | `ccv-<clip id>` | 主人在**另一台设备**上按住说话的转写（`🎤 …`，发给除发送方以外的 App，12-10）；老版 App（不带 clip id）的语音转写回显 | 右边 | — |
 | `cca-<字节流 id>` | 主人在**另一台设备**上打的字，发给除发送方以外的 App（12-10，手机和 Mac 同步） | 右边 | — |
 

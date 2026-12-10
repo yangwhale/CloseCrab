@@ -2595,6 +2595,34 @@ class FeishuChannel(Channel):
         except Exception as e:  # noqa: BLE001
             log.warning(f"inbox {kind} 同步到其他通道失败（不影响处理）: {e}")
 
+    async def _on_inbox_notify(self, from_bot: str, text: str, record_id: str, *, to: str = "",
+                               id_type: str = "", card: bool = False, plain: bool = False) -> None:
+        """「只通知、不触发 turn」的消息（`scripts/feishu-notify.py` 交过来的，2026-12-10）。
+
+        Chris 12-10：后台 agent 用 feishu-notify 发的进度，CC App 里没有。现在脚本先交给在跑的 bot：
+        这里**照脚本原样**发飞书（同一个收件人、同一套文字 / 卡片 —— `feishu_notify.send_text`，脚本直发也是它），
+        再以 notice 扇给会话挂着的其他通道（App 里 `ccn-` 左侧收件箱气泡）。
+        **不跑 LLM、不进 `_on_inbox_message`、不占 per-user lock、不进防抖。**
+        """
+        from ..utils import feishu_notify
+        loop = asyncio.get_running_loop()
+        text = (text or "").strip()
+        result = "notified"
+        if text and to:
+            try:
+                err = await loop.run_in_executor(
+                    None, lambda: feishu_notify.send_text(self._client, to, id_type or feishu_notify.id_type_of(to),
+                                                          text, card=card, plain=plain))
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+            if err:
+                log.warning(f"notify 发飞书失败（App 照样显示）: {err}")
+                result = f"feishu failed: {err}"
+        if text:
+            await self._fanout("notice", text, sender=from_bot, origin="inbox")
+        if self._inbox:
+            await loop.run_in_executor(None, self._inbox.mark_done, record_id, result)
+
     async def _on_inbox_message(
         self,
         from_bot: str,
@@ -6256,6 +6284,9 @@ class FeishuChannel(Channel):
         # 启动 Inbox（Firestore listener 或 Bitable 轮询）
         if self._inbox:
             self._inbox.set_handler(self._on_inbox_message)
+            # 「只通知」的消息（feishu-notify.py 交过来的）：零 turn，照原样发飞书 ＋ 扇给 App（12-10）
+            if hasattr(self._inbox, "set_notify_handler"):
+                self._inbox.set_notify_handler(self._on_inbox_notify)
             self._inbox.start(loop)
             log.info("Inbox started")
 

@@ -68,6 +68,7 @@ python3 scripts/config-manage.py list|show <bot>|set-channel <bot> <ch>|set-work
 
 # Bot 间消息 / 增强能力
 python3 scripts/inbox-send.py <target_bot> "<message>"
+python3 scripts/feishu-notify.py "<text>"    # 只通知、零 turn：bot 在跑时交给 bot 发飞书＋扇给 App，不在才直发飞书
 python3 scripts/subagent-parallel.py --inline '{"tasks":[{"label":"A","prompt":"..."}]}'
 python3 scripts/cron-tool.py add --target <bot> --in 10m|--cron "0 9 * * MON-FRI" --message "..."
 python3 scripts/cron-tool.py list|remove <id>|tick      # cron-daemon 由第一个 bot 的 run.sh 单例拉起，30s tick
