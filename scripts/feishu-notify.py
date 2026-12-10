@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""直接推一条飞书消息，**不经过 bot 的消息处理链**。
+"""推一条通知，**不经过 bot 的消息处理链、不触发任何 turn**。
+
+2026-12-10 起对等显示：bot 在跑时交给 bot（Firestore inbox 一条 `notify_only` 消息，bot 收到后
+**不跑 LLM**，照原样发飞书 ＋ 以 notice 扇给 App 等其他通道）；bot 不在（6 秒没人认领）才自己直发飞书。
+飞书上看到的跟原来一模一样，不会发两遍。细节见 `closecrab/utils/feishu_notify.py`。
+`--to` / `--voice` / `--direct` 仍是老路（直发飞书）。
 
 用途：后台任务 / OS crontab 的进度播报。跟 `cron-tool.py` 的区别是关键的：
 
@@ -13,14 +18,14 @@
   feishu-notify.py "文本"
   echo "文本" | feishu-notify.py -
   feishu-notify.py --bot jarvis --to ou_xxx "文本"
-  feishu-notify.py "旁录 42 秒" --voice /path/to/a.ogg   # 文字 + 语音消息
+  feishu-notify.py "旁录 42 秒" --voice /path/to/a.ogg   # 文字 + 语音消息（直发）
+  feishu-notify.py --direct "文本"                        # 不交给 bot，直发飞书
 """
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
-import re
 import os
 import subprocess
 import sys
@@ -38,10 +43,13 @@ import sys
 DEFAULT_BOT = os.environ.get("BOT_NAME") or ""
 
 
-def _load_cfg(bot: str) -> dict:
+def _db():
     from google.cloud import firestore
-    db = firestore.Client(project="chris-pgp-host", database="closecrab")
-    doc = db.collection("bots").document(bot).get()
+    return firestore.Client(project="chris-pgp-host", database="closecrab")
+
+
+def _load_cfg(bot: str) -> dict:
+    doc = _db().collection("bots").document(bot).get()
     if not doc.exists:
         sys.exit(f"bot {bot} not found")
     return doc.to_dict().get("channels", {}).get("feishu", {})
@@ -103,6 +111,8 @@ def main() -> None:
     ap.add_argument("--card", action="store_true",
                     help="按 markdown 渲染成卡片（表格转原生表格）；正文含 markdown 表格时自动开启")
     ap.add_argument("--plain", action="store_true", help="强制纯文本（要原样复制的草稿用这个）")
+    ap.add_argument("--direct", action="store_true",
+                    help="不交给在跑的 bot，直接调飞书 API（App 里就看不到这条）")
     args = ap.parse_args()
 
     text = sys.stdin.read() if args.text == "-" else args.text
@@ -127,33 +137,28 @@ def main() -> None:
         target = users[0]
     id_type = args.id_type or ("open_id" if target.startswith("ou_") else "chat_id")
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from closecrab.utils import feishu_notify as fn
+
+    # 对等显示：纯文字、发给默认收件人（主人）时先交给在跑的 bot —— 它照原样发飞书，再扇给 App。
+    # bot 6 秒没认领（不在跑 / 老版本）就收回、往下走老路直发。
+    # 只交给认 notify_only 的新版 bot（registry 标记）—— 老版本会把它当普通 inbox 跑一轮 LLM。
+    if text and not args.voice and not args.to and not args.direct and fn.bot_accepts_notify(_db(), args.bot):
+        if fn.handoff_to_bot(_db(), args.bot, os.environ.get("BOT_NAME") or args.bot, text, target, id_type,
+                             card=args.card, plain=args.plain):
+            print("ok (via bot)")
+            return
+
     import lark_oapi as lark
-    from lark_oapi.api.im.v1 import CreateMessageRequest, CreateMessageRequestBody
 
     client = lark.Client.builder() \
         .app_id(cfg["app_id"]).app_secret(cfg["app_secret"]) \
         .log_level(lark.LogLevel.ERROR).build()
     if text:
-        # 纯文本消息里飞书不渲染 markdown，表格会变成一堆竖线；含表格就走 bot 回复同款卡片
-        has_table = re.search(r"^\s*\|.*\|\s*$\n^\s*\|[\s:|-]+\|\s*$", text, re.M) is not None
-        if (args.card or has_table) and not args.plain:
-            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-            from closecrab.channels.feishu import FeishuChannel
-            msg_type = "interactive"
-            content = json.dumps(FeishuChannel._build_reply_card(text), ensure_ascii=False)
-        else:
-            msg_type = "text"
-            content = json.dumps({"text": text}, ensure_ascii=False)
-        req = CreateMessageRequest.builder() \
-            .receive_id_type(id_type) \
-            .request_body(
-                CreateMessageRequestBody.builder()
-                .receive_id(target).msg_type(msg_type)
-                .content(content).build()
-            ).build()
-        resp = client.im.v1.message.create(req)
-        if not resp.success():
-            sys.exit(f"send failed: {resp.code} {resp.msg}")
+        # 纯文本消息里飞书不渲染 markdown，表格会变成一堆竖线；含表格就走 bot 回复同款卡片（`fn.build_message`）
+        err = fn.send_text(client, target, id_type, text, card=args.card, plain=args.plain)
+        if err:
+            sys.exit(f"send failed: {err}")
     if args.voice:
         _send_voice(client, target, id_type, args.voice)
     print("ok")

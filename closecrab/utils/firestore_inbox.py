@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from google.cloud import firestore
 
 from ..constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
+from .feishu_notify import NOTIFY_FLAG, NOTIFY_REGISTRY_KEY, cas_status
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +77,9 @@ class FirestoreInbox:
         #                phase_label="", parent_task_id="")
         # _dispatch 会通过 inspect 过滤掉 handler 不接受的 kwargs (向后兼容).
         self._on_message = None
+        # async callback(from_bot, text, doc_id, *, to, id_type, card, plain) —— notify_only 消息走这里，
+        # **不进 _on_message（那条会跑一轮 LLM）**。没设就不认领 notify 消息，留给发送脚本兜底直发。
+        self._on_notify = None
         self._handler_sig_cache = None  # cache inspect.signature(handler)
         self._listener = None  # snapshot listener unsubscribe handle
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -92,11 +96,34 @@ class FirestoreInbox:
         self._on_message = handler
         self._handler_sig_cache = inspect.signature(handler) if handler else None
 
+    def set_notify_handler(self, handler):
+        """「只通知、不触发 turn」的消息（`notify_only`，`scripts/feishu-notify.py` 交过来的）由谁显示。
+
+        见 `closecrab/utils/feishu_notify.py`：设了才认领（pending → processing 的比较交换），
+        认领成功就只调这个 handler，不调普通 inbox handler —— 零 turn、不占 per-user lock。
+        """
+        self._on_notify = handler
+
+    def _advertise_notify(self) -> None:
+        """在 `registry/{bot}` 上标 `notify_handoff: true`：告诉 feishu-notify.py「我认 notify_only」。
+
+        **脚本只在看到这个标记时才交给 bot**。老版本 bot 的 listener 不认 `notify_only`，会把它当普通
+        inbox 消息跑一轮 LLM —— 没有这道闸，脚本先上线、bot 还没重启的那段时间每条通知都会烧一个 turn。
+        bot 挂了标记还在也不要紧：没人认领，脚本 6 秒后收回直发。
+        """
+        try:
+            self._db.collection("registry").document(self._bot_name).set(
+                {NOTIFY_REGISTRY_KEY: True}, merge=True)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"registry 标 {NOTIFY_REGISTRY_KEY} 失败（通知会走脚本直发）: {e}")
+
     def start(self, loop: asyncio.AbstractEventLoop):
         """Start real-time listener for pending messages addressed to this bot."""
         if self._listener:
             return
         self._loop = loop
+        if self._on_notify:
+            self._advertise_notify()
         self._subscribe()
         self._resubscribe_task = asyncio.run_coroutine_threadsafe(
             self._periodic_resubscribe(), loop
@@ -205,6 +232,9 @@ class FirestoreInbox:
             data = doc.to_dict()
             if data.get("status") != "pending":
                 continue
+            if data.get(NOTIFY_FLAG):
+                self._take_notify(doc_id, data)
+                continue
             self._processed_docs.append(doc_id)
 
             fields = doc.to_dict()
@@ -238,6 +268,33 @@ class FirestoreInbox:
                     ),
                     self._loop,
                 )
+
+    def _take_notify(self, doc_id: str, data: dict) -> None:
+        """notify_only：认领（跟发送脚本的兜底抢同一个字段）→ 交给 notify handler。认领不到就放手。"""
+        if not self._on_notify or not self._loop:
+            return                      # 没人显示：不认领，发送脚本等不到会收回去直发飞书
+        self._processed_docs.append(doc_id)
+        try:
+            ok = cas_status(self._db, self._messages.document(doc_id), "pending", {"status": "processing"})
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"INBOX notify 认领失败（交给发送方直发）: {e}")
+            return
+        if not ok:
+            log.info(f"INBOX notify {doc_id} 已被发送方收回，跳过")
+            return
+        text = data.get("instruction", "") or ""
+        log.info(f"INBOX: notify from={data.get('from', '')} (零 turn): {text[:60]}")
+        asyncio.run_coroutine_threadsafe(self._dispatch_notify(doc_id, data), self._loop)
+
+    async def _dispatch_notify(self, doc_id: str, data: dict) -> None:
+        try:
+            await self._on_notify(
+                data.get("from", ""), data.get("instruction", "") or "", doc_id,
+                to=data.get("notify_to", "") or "", id_type=data.get("notify_id_type", "") or "",
+                card=bool(data.get("notify_card")), plain=bool(data.get("notify_plain")))
+        except Exception as e:  # noqa: BLE001
+            log.error(f"Inbox notify handler error: {e}", exc_info=True)
+            self.mark_done(doc_id, f"error: {e}")
 
     async def _dispatch(
         self,
