@@ -70,6 +70,36 @@ class Channel(ABC):
         """显示 bot 在**别的通道**里给的一条回复（那一轮没念出来时才调；念了的由播放器推）。默认不显示。"""
         return None
 
+    async def show_external(self, user_key: str, kind: str, text: str, *,
+                            sender: str = "", origin: str = "", human: bool = False) -> None:
+        """显示一件**在别的通道里发生的事**（2026-12-10，`BotCore.broadcast_external` 调）。
+
+        Chris 的口径：inbox 消息本身触发一个新 turn，往哪个通道显示只是显示流的岔路，
+        谁开着就给谁推。`kind`：
+
+            incoming  收到的一条指令 / 消息（`sender` 是谁发的，例如别的 bot 名；`human` 真人）
+            reply     bot 对它的回复
+            notice    进度 / 回执这类提示
+
+        `origin` 是这件事从哪条路来的（``inbox`` / ``voice`` / ``feishu`` …）。
+        默认实现转给上面三个老方法（incoming 拼一条 `UnifiedMessage`，`metadata["source"] = origin`），
+        想画得不一样的通道（LiveKit）自己覆盖。
+        """
+        if kind == "incoming":
+            from ..core.types import UnifiedMessage
+
+            async def _noop(_t: str) -> None:
+                return None
+            msg = UnifiedMessage(
+                channel_type=origin or "inbox", user_id=user_key, content=text, reply=_noop,
+                metadata={"display_text": text, "source": origin, "sender": sender,
+                          "human": human, "voice": False})
+            await self.show_user_message(user_key, msg)
+        elif kind == "reply":
+            await self.show_bot_reply(user_key, text)
+        elif kind == "notice":
+            await self.show_notice(user_key, text)
+
     async def host_turn(self, msg: "UnifiedMessage") -> bool:
         """由这个通道来跑一轮别的通道进来的消息（进度、回复、语音都按它自己的流程）。
 

@@ -1,0 +1,454 @@
+# Copyright 2025-2026 Chris Yang (yangwhale)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""App 聊天框的服务端影子 —— 每一行「要显示到 App」的东西在服务端也记一份，App 断线回来能补拉。
+
+2026-12-10 Chris 要的：App 断开（锁屏、切后台、没网）的那段时间里 bot 回的话、别的 bot 发来的
+inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.transcription`）推的，**不在场就收不到**，
+也没有人替它存着。这里就是那个替它存着的人。
+
+## 记什么
+
+    id         段 id，跟发给 App 的 `lk.segment_id` 完全一样（`ccr-` / `ccm-` / `ccu-` / `ccn-` / `cca-` / `ccv-`），
+               App 按 id 覆盖合并（`CCChatHistory.record`），同一行收两遍也不会重
+    ts         unix 秒（float）
+    side       user（右边）/ bot（左边）/ notice（居中灰字）/ tally（「用时 · 步数」，预留，服务端目前不写）
+    source     这一行从哪条路来：app（App 打字）/ voice（App 按住说话的转写、播放器念的回复）/
+               feishu（飞书私聊同步过来的）/ inbox（bot 间收件箱）
+    text       截 10K 字符
+    voice_ref  语音只记编号（App 的 clip id），音频不进 Firestore
+    seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
+               App 记住见过的最大 seq，下次只要比它大的
+
+## 存在哪
+
+内存里留最近 `KEEP_MAX` 行（`cc.history` RPC 只读内存，不碰 Firestore）；同时攒批写
+Firestore `bots/{bot}/app_chat/{room}/lines/{id}`，进程起来时从那里读回最近 `KEEP_MAX` 行。
+
+- 写 Firestore 在**自己的后台线程**里攒批（`FLUSH_INTERVAL` 秒一批），失败只 log、下一批重试，
+  **永远不挡显示**：`record()` 只是往内存里加一行。
+- 保留：最近 `KEEP_DAYS` 天且最多 `KEEP_MAX` 条。**写时裁剪**：每写满 `PRUNE_EVERY` 行（或启动后第一批）
+  顺手删一次超出的（按 seq 倒序 offset KEEP_MAX、以及 ts 早于 30 天的，各最多 `PRUNE_BATCH` 条）。
+  内存那份每次 `record` 都裁。
+- Firestore client 照项目惯例显式带 project（`constants.FIRESTORE_PROJECT / FIRESTORE_DATABASE`），
+  不传 project 会写进同名的另一个库。
+
+## 为什么不靠 Firestore 回答 RPC
+
+RPC 在 livekit 线程的 loop 里回，Firestore 查询是阻塞的网络调用；而且内存那份启动时就从
+Firestore 灌满了，是同一批数据。RPC 来得比启动加载早时最多等 `LOAD_WAIT` 秒 —— 不等的话
+App 会先拿到「重启后的新行」、把见过的 seq 推到最新，之后加载回来的老行 seq 比它小，永远补不出来。
+"""
+
+from __future__ import annotations
+
+import json as _json
+import logging
+import threading
+import time
+from typing import Callable, Optional
+
+log = logging.getLogger("closecrab.voice.app_chat_shadow")
+
+TEXT_MAX = 10_000
+KEEP_MAX = 2000
+KEEP_DAYS = 30
+FLUSH_INTERVAL = 2.0
+PRUNE_EVERY = 200
+PRUNE_BATCH = 500
+#: Firestore 批写一次最多 500 条。
+_BATCH_MAX = 400
+#: 写失败的行最多攒这么多（Firestore 长时间不可用时别把内存撑爆）；超了丢最老的。
+_PENDING_MAX = KEEP_MAX
+LOAD_WAIT = 5.0
+
+SIDES = ("user", "bot", "notice", "tally")
+SOURCES = ("app", "voice", "feishu", "inbox")
+
+# ── `cc.history` RPC ─────────────────────────────────────────────────────
+HISTORY_RPC = "cc.history"
+HISTORY_DEFAULT_LIMIT = 200
+HISTORY_MAX_LIMIT = 500
+#: LiveKit RPC 回包上限 15 KiB（15360 字节）。留 1.3 KB 余量给 JSON 外壳。
+HISTORY_BYTES_BUDGET = 14_000
+
+
+def source_of(origin: str) -> str:
+    """调用方手里的来源名 → 影子里的 source（app / voice / feishu / inbox）。
+
+    认得：四个正式名本身；`closecrab-app-voice`（App 按住说话）→ voice；`closecrab-app` / `livekit` → app。
+    其余（空、`feishu`、主通道的 channel_type）→ feishu —— 现在除了 App 自己，同步进 App 的人话
+    都是从主通道（飞书私聊）来的。
+    """
+    o = (origin or "").strip().lower()
+    if o in SOURCES:
+        return o
+    if o.startswith("closecrab-app-voice"):
+        return "voice"
+    if o.startswith("closecrab-app") or o == "livekit":
+        return "app"
+    return "feishu"
+
+
+def _default_db_factory():
+    from google.cloud import firestore
+    from ..constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
+    return firestore.Client(project=FIRESTORE_PROJECT, database=FIRESTORE_DATABASE)
+
+
+class AppChatShadow:
+    """一个房间的影子。线程安全：`record` 可以从任何线程调（BotCore loop、livekit loop、TTS 线程）。"""
+
+    def __init__(self, bot_name: str, room: str, *,
+                 db_factory: Optional[Callable] = None,
+                 clock: Callable[[], float] = time.time,
+                 start_thread: bool = True):
+        self.bot_name = bot_name
+        self.room = room
+        self._db_factory = db_factory or _default_db_factory
+        self._db = None
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._lines: list[dict] = []          # 按 seq 升序
+        self._pending: dict[str, dict] = {}   # id → 行（同一 id 后写的覆盖先写的）
+        self._last_seq = 0
+        self._written_since_prune = 0
+        self._pruned_once = False
+        self._loaded = threading.Event()
+        self._wake = threading.Event()
+        self._stopping = False
+        self._thread: Optional[threading.Thread] = None
+        if start_thread:
+            self._thread = threading.Thread(target=self._run, daemon=True,
+                                            name=f"app-chat-shadow-{room}")
+            self._thread.start()
+
+    # ── 记一行 ────────────────────────────────────────────────────────────
+
+    def _next_seq(self, now: float) -> int:
+        seq = max(int(now * 1000), self._last_seq + 1)
+        self._last_seq = seq
+        return seq
+
+    def record(self, line_id: str, side: str, source: str, text: str, *,
+               voice_ref: str = "") -> Optional[dict]:
+        """记一行。空文字 / 没 id 不记。返回记下的行（测试用）。永远不抛。"""
+        try:
+            text = (text or "").strip()
+            if not line_id or not text:
+                return None
+            if side not in SIDES:
+                log.debug("影子：未知 side %r，按 bot 记", side)
+                side = "bot"
+            source = source_of(source)
+            now = self._clock()
+            with self._lock:
+                row = {"id": str(line_id), "ts": round(now, 3), "side": side, "source": source,
+                       "text": text[:TEXT_MAX], "voice_ref": str(voice_ref or ""),
+                       "seq": self._next_seq(now)}
+                # 同一个 id 再记一次（文字变了）：挪到最后、拿新 seq，App 下次补拉能拿到新版
+                self._lines = [r for r in self._lines if r["id"] != row["id"]]
+                self._lines.append(row)
+                self._trim_locked(now)
+                self._pending[row["id"]] = row
+                if len(self._pending) > _PENDING_MAX:
+                    for k in list(self._pending)[: len(self._pending) - _PENDING_MAX]:
+                        del self._pending[k]
+            self._wake.set()
+            return row
+        except Exception:   # noqa: BLE001 —— 影子是旁路，任何异常都不许冒到显示那边
+            log.warning("影子记一行失败", exc_info=True)
+            return None
+
+    def _trim_locked(self, now: float) -> None:
+        cutoff = now - KEEP_DAYS * 86400
+        if self._lines and self._lines[0]["ts"] < cutoff:
+            self._lines = [r for r in self._lines if r["ts"] >= cutoff]
+        if len(self._lines) > KEEP_MAX:
+            del self._lines[: len(self._lines) - KEEP_MAX]
+
+    # ── 补拉 ──────────────────────────────────────────────────────────────
+
+    def since(self, since_seq: int = 0, limit: int = HISTORY_DEFAULT_LIMIT,
+              budget: int = HISTORY_BYTES_BUDGET) -> dict:
+        """`cc.history` 的回包（dict）。
+
+        - `since_seq` > 0：seq 比它大的，升序，最多 `limit` 条；
+        - `since_seq` ≤ 0（App 本地空 / 新装）：最近 `limit` 条，升序。
+        - 再按 `budget` 字节截（RPC 回包 15 KiB 上限）：`more` 为真就拿 `last_seq` 再调一次。
+          单独一行就超预算的，文字截短到放得下并标 `cut: true`（App 照样显示，末尾加省略号）。
+        """
+        try:
+            since_seq = int(since_seq or 0)
+        except (TypeError, ValueError):
+            since_seq = 0
+        try:
+            limit = int(limit or HISTORY_DEFAULT_LIMIT)
+        except (TypeError, ValueError):
+            limit = HISTORY_DEFAULT_LIMIT
+        limit = max(1, min(limit, HISTORY_MAX_LIMIT))
+        now = self._clock()
+        with self._lock:
+            self._trim_locked(now)
+            lines = list(self._lines)
+            head = self._last_seq
+        if since_seq > 0:
+            window = [r for r in lines if r["seq"] > since_seq][:limit]
+        else:
+            window = lines[-limit:]
+        out: list[dict] = []
+        size = len(_dumps({"ok": True, "lines": [], "more": True,
+                           "last_seq": head, "head_seq": head}))
+        for r in window:
+            item = dict(r)
+            n = len(_dumps(item).encode("utf-8")) + 1
+            if size + n > budget:
+                if out:
+                    break
+                item = _cut_to_fit(item, budget - size - 1)
+                n = len(_dumps(item).encode("utf-8")) + 1
+            out.append(item)
+            size += n
+        last = out[-1]["seq"] if out else max(since_seq, 0)
+        more = any(r["seq"] > last for r in lines)
+        return {"ok": True, "lines": out, "more": more, "last_seq": last, "head_seq": head}
+
+    def wait_loaded(self, timeout: float = LOAD_WAIT) -> bool:
+        return self._loaded.wait(timeout)
+
+    # ── 后台：启动加载、攒批写、裁剪 ──────────────────────────────────────
+
+    def _client(self):
+        if self._db is None:
+            self._db = self._db_factory()
+        return self._db
+
+    def _coll(self):
+        return (self._client().collection("bots").document(self.bot_name)
+                .collection("app_chat").document(self.room).collection("lines"))
+
+    def load(self) -> int:
+        """从 Firestore 读回最近 KEEP_MAX 行并进内存（内存里已有的同 id 行优先）。返回读回几行。"""
+        try:
+            from google.cloud import firestore as _fs
+            desc = _fs.Query.DESCENDING
+        except Exception:   # noqa: BLE001 —— 测试里没有 google-cloud 也能跑
+            desc = "DESCENDING"
+        try:
+            docs = self._coll().order_by("seq", direction=desc).limit(KEEP_MAX).stream()
+            got = []
+            for d in docs:
+                r = d.to_dict() or {}
+                if r.get("id") and isinstance(r.get("seq"), int):
+                    got.append({"id": str(r["id"]), "ts": float(r.get("ts") or 0),
+                                "side": r.get("side") or "bot", "source": r.get("source") or "feishu",
+                                "text": str(r.get("text") or "")[:TEXT_MAX],
+                                "voice_ref": str(r.get("voice_ref") or ""), "seq": r["seq"]})
+            with self._lock:
+                mine = {r["id"] for r in self._lines}
+                merged = [r for r in got if r["id"] not in mine] + self._lines
+                merged.sort(key=lambda r: r["seq"])
+                self._lines = merged
+                if got:
+                    self._last_seq = max(self._last_seq, max(r["seq"] for r in got))
+                self._trim_locked(self._clock())
+            log.info("App 聊天影子已从 Firestore 读回 %d 行 (bot=%s room=%s)", len(got), self.bot_name, self.room)
+            return len(got)
+        except Exception as e:  # noqa: BLE001
+            log.warning("App 聊天影子读回失败（只用内存）: %s", e)
+            return 0
+        finally:
+            self._loaded.set()
+
+    def flush(self) -> int:
+        """把攒着的行写进 Firestore。返回写了几行；失败返回 0、行留着下次再写。"""
+        with self._lock:
+            batch_rows = list(self._pending.values())[:_BATCH_MAX]
+        if not batch_rows:
+            return 0
+        try:
+            db = self._client()
+            coll = self._coll()
+            batch = db.batch()
+            for r in batch_rows:
+                batch.set(coll.document(r["id"]), r)
+            batch.commit()
+        except Exception as e:  # noqa: BLE001
+            log.warning("App 聊天影子写 Firestore 失败（%d 行留着下次再写）: %s", len(batch_rows), e)
+            return 0
+        with self._lock:
+            for r in batch_rows:
+                # 写的途中同一 id 又被覆盖了就留着新版
+                if self._pending.get(r["id"]) is r:
+                    del self._pending[r["id"]]
+            self._written_since_prune += len(batch_rows)
+            due = (not self._pruned_once) or self._written_since_prune >= PRUNE_EVERY
+        if due:
+            self.prune()
+        return len(batch_rows)
+
+    def prune(self) -> int:
+        """写时裁剪：删掉超出最近 KEEP_MAX 条的、以及早于 KEEP_DAYS 天的。失败只 log。"""
+        try:
+            from google.cloud import firestore as _fs
+            desc = _fs.Query.DESCENDING
+        except Exception:   # noqa: BLE001
+            desc = "DESCENDING"
+        n = 0
+        try:
+            db = self._client()
+            coll = self._coll()
+            cutoff = self._clock() - KEEP_DAYS * 86400
+            stale = list(coll.order_by("seq", direction=desc).offset(KEEP_MAX).limit(PRUNE_BATCH).stream())
+            stale += list(coll.where("ts", "<", cutoff).limit(PRUNE_BATCH).stream())
+            seen = set()
+            batch = db.batch()
+            k = 0
+            for d in stale:
+                if d.id in seen:
+                    continue
+                seen.add(d.id)
+                batch.delete(d.reference)
+                k += 1
+                if k >= _BATCH_MAX:
+                    batch.commit()
+                    n += k
+                    batch, k = db.batch(), 0
+            if k:
+                batch.commit()
+                n += k
+            if n:
+                log.info("App 聊天影子裁掉 %d 行 (room=%s)", n, self.room)
+        except Exception as e:  # noqa: BLE001
+            log.warning("App 聊天影子裁剪失败（下次再裁）: %s", e)
+        finally:
+            with self._lock:
+                self._pruned_once = True
+                self._written_since_prune = 0
+        return n
+
+    def _run(self) -> None:
+        self.load()
+        while not self._stopping:
+            self._wake.wait(FLUSH_INTERVAL)
+            self._wake.clear()
+            # 攒一下：刚 record 完立刻写会一行一批
+            time.sleep(0.2)
+            try:
+                while self.flush() >= _BATCH_MAX:
+                    pass
+            except Exception:   # noqa: BLE001
+                log.warning("App 聊天影子后台写异常", exc_info=True)
+
+    def stop(self, flush: bool = True) -> None:
+        self._stopping = True
+        self._wake.set()
+        if flush:
+            try:
+                self.flush()
+            except Exception:   # noqa: BLE001
+                pass
+
+
+def _dumps(obj) -> str:  # noqa: ANN001
+    return _json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _cut_to_fit(item: dict, room_bytes: int) -> dict:
+    """单独一行就超预算：文字截到放得下（二分找最长前缀），标 `cut: true`。"""
+    item = dict(item, cut=True)
+    text = item["text"]
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        item["text"] = text[:mid]
+        if len(_dumps(item).encode("utf-8")) <= room_bytes:
+            lo = mid
+        else:
+            hi = mid - 1
+    item["text"] = text[:lo]
+    return item
+
+
+# ── 进程里唯一的那一份 ────────────────────────────────────────────────────
+
+_shadow: Optional[AppChatShadow] = None
+_shadow_lock = threading.Lock()
+
+
+def configure(bot_name: str, room: str, **kw) -> AppChatShadow:
+    """`livekit_out.start` 调：这个进程的 App 聊天影子记到哪个房间。同一房间重复调不重建。"""
+    global _shadow
+    with _shadow_lock:
+        if _shadow is not None and _shadow.bot_name == bot_name and _shadow.room == room:
+            return _shadow
+        if _shadow is not None:
+            _shadow.stop()
+        _shadow = AppChatShadow(bot_name, room, **kw)
+        log.info("App 聊天影子: bots/%s/app_chat/%s/lines", bot_name, room)
+        return _shadow
+
+
+def get() -> Optional[AppChatShadow]:
+    return _shadow
+
+
+def reset() -> None:
+    """测试用：去掉进程里的那一份（不写盘）。"""
+    global _shadow
+    with _shadow_lock:
+        if _shadow is not None:
+            _shadow.stop(flush=False)
+        _shadow = None
+
+
+def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "") -> Optional[dict]:
+    """【任意线程】记一行。没配置（这个 bot 没开 LiveKit）就什么都不做。"""
+    s = _shadow
+    if s is None:
+        return None
+    return s.record(line_id, side, source, text, voice_ref=voice_ref)
+
+
+def register_history_rpc(room) -> None:  # noqa: ANN001
+    """在房间连接上注册 `cc.history`。`livekit_out._session` 每次连上调一次。
+
+    入参 JSON `{"since_seq": int?, "limit": int?}`；回包见 `AppChatShadow.since`。
+    预期调用方：App 的 `CCChatSync`（连上房间 / 回到前台时）。手机和 Mac 同一套。
+    """
+    import asyncio
+
+    async def _history(data) -> str:  # noqa: ANN001
+        s = _shadow
+        if s is None:
+            return _dumps({"ok": False, "error": "没有聊天影子", "lines": [], "more": False,
+                           "last_seq": 0, "head_seq": 0})
+        try:
+            req = _json.loads(getattr(data, "payload", "") or "{}") or {}
+        except Exception:   # noqa: BLE001
+            req = {}
+        if not isinstance(req, dict):
+            req = {}
+        if not s._loaded.is_set():
+            await asyncio.get_running_loop().run_in_executor(None, s.wait_loaded, LOAD_WAIT)
+        resp = s.since(req.get("since_seq", 0), req.get("limit", HISTORY_DEFAULT_LIMIT))
+        log.info("cc.history: since=%s → %d 行 more=%s (from=%s)", req.get("since_seq", 0),
+                 len(resp["lines"]), resp["more"], getattr(data, "caller_identity", "?"))
+        return _dumps(resp)
+
+    try:
+        room.local_participant.register_rpc_method(HISTORY_RPC, _history)
+        log.info("聊天补拉 RPC 已注册: %s", HISTORY_RPC)
+    except Exception:
+        log.exception("注册 RPC 失败: %s", HISTORY_RPC)

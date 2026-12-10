@@ -46,7 +46,7 @@ import tempfile
 import threading
 import time
 
-from . import avatar_link
+from . import app_chat_shadow, avatar_link
 
 log = logging.getLogger("closecrab.voice.livekit_out")
 
@@ -742,15 +742,20 @@ def _reply_line(text: str) -> str:
     return re.sub(r"\n\s*\n\s*", "\n\n", s).strip()
 
 
-def publish_reply_text(text: str, fid: str) -> None:
+def publish_reply_text(text: str, fid: str, source: str = "voice") -> None:
     """【任意线程】bot 一条完整回复开播时，把文字也发进 App 聊天框（左边、bot 一侧）。
 
     负责人 12-07 23:0x：聊天框里只有自己的语音条、看不到 bot 回了什么，像在自言自语。
     走 `lk.transcription` 文本流（App 的 session.messages 本来就收），发给房间里所有人。
-    没连上就算了，这一路是旁路。
+    没连上就算了，这一路是旁路 —— 但**先记影子**（`app_chat_shadow`，段 id 同一个 `ccr-<fid>`）：
+    App 不在场时 bot 说的话，回来后靠 `cc.history` 补出来（2026-12-10）。
+    `source`：播放器念的回复是 ``voice``；BotCore 自己跑 App 打字那一轮时回 ``app``。
     """
     line = _reply_line(text)
-    if not line or not _connected or _loop is None or _loop.is_closed():
+    if not line:
+        return
+    app_chat_shadow.record(f"ccr-{fid}", "bot", source, line)
+    if not _connected or _loop is None or _loop.is_closed():
         return
 
     async def _do() -> None:
@@ -949,6 +954,8 @@ async def _session(cfg: dict, identity: str) -> None:
     )
 
     _register_playback_rpc(room)
+    # App 断线回来补拉聊天记录（服务端影子，见 `app_chat_shadow`）。
+    app_chat_shadow.register_history_rpc(room)
     # App → bot 那一半（`lk.chat` / `cc.voice`）由 LiveKit 通道挂进来，见 `add_room_handler`。
     _run_room_handlers(room)
     # 数字人：读客户端开关 → 要开就派一个进来，并把 TTS 音频改道给它。
@@ -1040,6 +1047,11 @@ def start(bot_name: str, config: dict | None = None) -> bool:
 
     _stopping = False
     ready = threading.Event()
+    # App 聊天框的服务端影子记到这个房间（断线补拉用，见 `app_chat_shadow`）。失败不挡出声。
+    try:
+        app_chat_shadow.configure(bot_name, cfg["room"])
+    except Exception:
+        log.warning("App 聊天影子初始化失败（不影响出声）", exc_info=True)
 
     def _thread_main() -> None:
         global _loop

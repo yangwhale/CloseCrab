@@ -2251,7 +2251,8 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
         return
 
     # 一条完整回复（有 fid）开播时，文字也进 App 聊天框（工具提示音那一档不发）。
-    if fid and outs["livekit"]:
+    # LiveKit 这一路不在线也调：publish_reply_text 先记 App 聊天影子（断线补拉用），没连上就不发。
+    if fid:
         try:
             from . import livekit_out
             livekit_out.publish_reply_text(text, fid)

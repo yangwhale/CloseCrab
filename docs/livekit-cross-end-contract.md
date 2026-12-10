@@ -28,6 +28,12 @@
 | `cc.playback.replay` | `{fid?}` 不传＝当前段 | `{ok}` | ✅ |
 | `cc.playback.seek` | `{delta}` **比例** −1…1 | `{ok}` | ✅ |
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?}` | ✅ |
+| `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
+
+`cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
+不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
+回包按 **14 KB** 截（LiveKit RPC 回包上限 15 KiB）：`more = true` 就拿 `last_seq` 当 `since_seq` 再调；
+单独一行就超的，文字截短到放得下并带 `cut: true`。服务端没开影子时 `ok: false`、`lines: []`。
 
 ⚠️ **这六个现在有三个消费者，不是一个**（2026-09-22 23:39 加第二个，2026-11-30 加第三个）：
 
@@ -88,7 +94,27 @@
 | topic | 谁发 | 谁收 | 含义 |
 |---|---|---|---|
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
-| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复开播时调），发给房间里所有人 | 客户端（`session.messages` → 聊天框左边） | bot 的回复文字（剥掉情感标签）。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
+| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复开播时调；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
+
+`lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
+
+| 前缀 | 谁发 | App 画法 | 影子 side |
+|---|---|---|---|
+| `ccr-<fid>` | 播放器开播（`publish_reply_text`）；BotCore 自己跑 App 打字那轮的回复 | 左边气泡，挂播放控制（fid 认段） | bot |
+| `ccm-` | 别的通道那轮没念出来的回复（`show_bot_reply`：飞书私聊、**inbox 回合**） | 左边气泡 | bot |
+| `ccu-` | 主人在别的通道说的（`show_user_message`：飞书私聊「💬 飞书：」、真人经 inbox「📨 chris：」、语音助手转交「🎙️」） | 右边气泡 | user |
+| `ccn-` | 提示行（`show_notice`，2026-12-10）：**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停 | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
+| `ccv-<clip id>` | 老版 App（不带 clip id）的语音转写回显 | 左边 | — |
+
+App 自己发的东西只进影子、不经 `lk.transcription`：打字 `cca-<字节流 id>`（side user，source app），
+按住说话的转写 `ccv-<clip id>`（side user，source voice，`voice_ref` ＝ clip id）。
+
+**inbox 回合对所有通道对等显示（2026-12-10）。** bot 之间的 Firestore inbox 现在仍由主通道收
+（飞书 `_on_inbox_message_impl`、Discord `_on_inbox_message`），但每一处「往主通道显示」的地方都同时调
+`BotCore.broadcast_external(kind, text, source, …)`，由 BotCore 扇给会话挂着的其他通道
+（`Channel.show_external`；LiveKit 覆盖它、把 origin 带进影子）：收到的指令 → `incoming`，
+最终回复 → `reply`（播放器收下的由 `ccr-` 推，不重复），进度 / 回执 → `notice`。
+长期结构是 inbox 由 BotCore 持有、通道只管显示；到时调用点挪进 BotCore，扇出那一处不用变。
 
 ⚠️ **2026-10-05 起：文字给 bot，语音给语音助手。** 之前 `lk.chat` 是语音助手接的
 （livekit-agents 的 RoomIO 默认 `text_input` 开着）；现在语音助手那边
@@ -151,6 +177,42 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 - topic 用 `cc.` 不用 `lk.`：`lk.*` 是 LiveKit 自家的命名空间。
 - Apple Watch 大按钮同日也改成这条：手表本地录、经手机转发，服务端看到的跟手机说话条完全一样（同一个 app identity、同一个 topic）。
 - 只有 Mac 全局热键**没改**，仍是开 / 闭麦（给语音助手）。
+
+## 5. 聊天影子（服务端，2026-12-10）
+
+**问题**：上面 `lk.transcription` 那一路是「在场才收得到」—— App 锁屏、切后台、没网那段时间里 bot 回的话、
+别的 bot 发来的 inbox，回来以后聊天框里没有。
+
+**做法**：服务端在**同一个出口**（`livekit_out.publish_reply_text`、`channels/livekit.py` 的 `_publish_line`，
+以及 App 打字 / 语音转写的接收处）每发一行就记一份影子（`closecrab/voice/app_chat_shadow.py`），
+App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判连没连上** —— 没连上时发不出去，影子照记。
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 段 id，跟 `lk.segment_id` 完全一样（App 按 id 覆盖合并，收两遍不重） |
+| `ts` | unix 秒（float，3 位小数） |
+| `side` | `user` 右 / `bot` 左 / `notice` 居中灰字 / `tally`（「用时 · 步数」，**预留，服务端目前不写** —— App 自己在忙→不忙时写 `cct-`） |
+| `source` | `app`（App 打字）/ `voice`（App 按住说话的转写、播放器念的回复）/ `feishu`（飞书私聊同步）/ `inbox`（bot 间收件箱） |
+| `text` | 截 10K 字符 |
+| `voice_ref` | 语音只记 clip id，**音频不进 Firestore** |
+| `seq` | 单调递增：毫秒时间戳起步，同一毫秒 / 时钟回拨就 +1；启动时从 Firestore 读回的最大值之上续，**跨重启也单调** |
+| `cut` | 只出现在 RPC 回包里：这一行为塞进 15 KiB 被截短了 |
+
+- **存哪**：Firestore `bots/{bot}/app_chat/{room}/lines/{id}`（room 默认 ＝ bot 名）。新加的子集合，
+  不动 `bots/{bot}` 文档本身，老 bot 不受影响。client 照惯例显式带 `FIRESTORE_PROJECT`。
+- **怎么写**：`record()` 只往内存加一行；后台线程每 2 秒攒一批 `batch.set`。**写失败只 log、行留着下一批重试**，
+  从不挡显示。Firestore 长时间不可用时待写行封顶 2000 条（丢最老的）。
+- **保留**：最近 **30 天且最多 2000 条**。**写时裁剪**：启动后第一批、之后每写满 200 行，删一次
+  「按 seq 倒序 offset 2000」和「ts 早于 30 天」的（各最多 500 条）。内存那份每次 `record` 都裁。
+- **RPC 只读内存**：内存里就是最近 2000 行（启动时从 Firestore 读回）。RPC 比启动加载早到时**最多等 5 秒** ——
+  不等的话 App 先拿到重启后的新行、把 seq 推到最新，之后读回来的老行 seq 更小，永远补不出来。
+
+**App 侧合并规则**（`CCChatSyncRules`，离线测试 `Tests/CCChatSyncRulesTests.swift`）：
+- 本地见过的最大 seq 存 UserDefaults（每房间一个键）；**本地记录是空的就从 0 起**（要最近 200 条），不信存下的 seq；
+- 触发：bot 那张嘴（`<房间>-speaker`）**出现在房间里的那一下**（连上 / 重连 / 服务端重启回来）、App 回到前台；
+- 去重：`source == voice` 且本地有这个 `voice_ref` 的 clip → 不画（语音气泡里已有转写）；
+  `source == app` 的 user 行本地 10 分钟内有同一句「我」说的话 → 不画（App 本地那条是 SDK 起的 UUID，id 对不上）；
+- 本地没有的语音画成「🎤 文字」；`cut` 的末尾加「…」；notice → 居中灰字（`CCChatHistory.Line.kind = "notice"`）。
 
 ---
 
