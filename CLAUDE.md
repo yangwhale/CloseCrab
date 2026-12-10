@@ -168,6 +168,7 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
 |-----------|------|
 | `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit） |
 | `bots/{name}/logs/{id}` | 对话日志（timestamp、status、duration_seconds、usage、worker_type、user、source、session_id）。**完整回复在 `assistant`（截 10K），没有 `reply` 字段**；`steps` 是过程轨迹，**每条截 500 字符、最多 200 条**，所以结论要从 `assistant` 读不是从 `steps` 读 |
+| `bots/{name}/app_chat/{room}/lines/{id}` | App 聊天影子（服务端发往 App 的每一行 + App 发来的文字/转写；id/ts/side/source/text/voice_ref/seq），供 `cc.history` 补拉；保留 30 天且最多 2000 条，见 `docs/livekit-cross-end-contract.md` |
 | `messages` | Bot 间收件箱（from、to、instruction、status、result） |
 | `registry` | Bot 运行时状态（hostname、accelerator、last_seen） |
 | `config/global` | 全局常量（cc_pages_url、gcs_bucket） |
