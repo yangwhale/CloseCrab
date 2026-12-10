@@ -60,7 +60,7 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
-from ..voice import livekit_out
+from ..voice import app_chat_shadow, livekit_out
 from ..voice.livekit_out import _app_sender_ok
 
 if TYPE_CHECKING:
@@ -262,8 +262,40 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
     livekit_out.run_in_room(_do)
 
 
-def _publish_line(line: str, segment_id: str) -> None:
-    """【任意线程】往 App 聊天框发一行（房间里所有人）。没连上就算了（旁路）。"""
+#: 段 id 前缀 → 影子里的 side。App 按前缀决定画法（ChatView.swift）：
+#:   ccu- 右边（主人说的）  ccm- / ccr- 左边（bot）  ccn- 居中灰字（提示 / 回执 / 别的 bot 来的指令）
+_SIDE_BY_PREFIX = {"ccu": "user", "ccm": "bot", "ccr": "bot", "ccn": "notice", "cca": "user", "ccv": "user"}
+
+#: 别的 bot 发来的指令 / 回执在 App 里只显示前这么多字（灰字一大坨没法读；完整的在飞书里）。
+_NOTICE_MAX_CHARS = 1000
+_INBOX_LINE_MAX_CHARS = 500
+
+
+def _seg_id(prefix: str) -> str:
+    """段 id：前缀 + 毫秒时间戳（hex）+ 进程内计数，同一毫秒发两行也不撞。"""
+    global _seg_counter
+    _seg_counter = (_seg_counter + 1) % 4096
+    return f"{prefix}-{int(time.time() * 1000):x}{_seg_counter:03x}"
+
+
+_seg_counter = 0
+
+
+def _clip(text: str, n: int) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= n else text[:n].rstrip() + "…"
+
+
+def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: str = "") -> None:
+    """【任意线程】往 App 聊天框发一行（房间里所有人）。没连上就算了（旁路）。
+
+    **先记影子**（`app_chat_shadow`，同一个段 id）：App 不在场时发的行，回来后靠 `cc.history` 补出来。
+    side 由段 id 前缀定（`_SIDE_BY_PREFIX`），`source` 是这一行从哪条路来的（原样交给影子，
+    由 `app_chat_shadow.source_of` 归成 app / voice / feishu / inbox）。
+    """
+    side = _SIDE_BY_PREFIX.get(segment_id.split("-", 1)[0], "bot")
+    app_chat_shadow.record(segment_id, side, source, line, voice_ref=voice_ref)
+
     async def _do(room) -> None:  # noqa: ANN001
         try:
             await room.local_participant.send_text(
@@ -297,22 +329,50 @@ class LiveKitChannel(Channel):
     async def send_message(self, target: str, text: str):
         await self._reply(text)
 
-    # ── 别的通道（飞书私聊）里的一轮，显示到 App 聊天框 ─────────────────────
+    # ── 别的通道里发生的事，显示到 App 聊天框 ───────────────────────────────
     #
     # Chris 12-09 20:55 要两边一致。走 `lk.transcription`（App 的 session.messages 本来就收），
     # 段 id 的前缀告诉 App 画在哪边：`ccu-` 是主人说的（右边），`ccm-` 是 bot 的回复（左边，
-    # 不用 `ccr-` —— 那个前缀 App 会当成播放器里的一段、挂上重播按钮）。
+    # 不用 `ccr-` —— 那个前缀 App 会当成播放器里的一段、挂上重播按钮），`ccn-` 是提示（居中灰字，
+    # 12-10 加：inbox 回执 / 多阶段进度 / 别的 bot 发来的指令）。
 
     async def show_user_message(self, user_key: str, msg: UnifiedMessage) -> None:
         text = (msg.metadata.get("display_text") or "").strip()
-        if text:
+        if not text:
+            return
+        source = str(msg.metadata.get("source") or "")
+        if source == "inbox":
+            sender = str(msg.metadata.get("sender") or "inbox")
+            line = f"📨 {sender}：{_clip(text, _INBOX_LINE_MAX_CHARS)}"
+            # 真人（chris 经 inbox）算主人说的 → 右边；别的 bot 发来的指令 → 灰字提示
+            prefix = "ccu" if msg.metadata.get("human") else "ccn"
+            _publish_line(line, _seg_id(prefix), source="inbox")
+        elif source == "voice":
+            # 语音助手（`<bot>-voice`）转交的 —— 真人用嘴说的
+            _publish_line(f"🎙️ {text}", _seg_id("ccu"), source="voice")
+        else:
             line = f"🎤 飞书语音：{text}" if msg.metadata.get("voice") else f"💬 飞书：{text}"
-            _publish_line(line, f"ccu-{int(time.time() * 1000):x}")
+            _publish_line(line, _seg_id("ccu"), source=source)
 
-    async def show_bot_reply(self, user_key: str, text: str) -> None:
+    async def show_bot_reply(self, user_key: str, text: str, *, origin: str = "") -> None:
         line = livekit_out._reply_line(text or "")
         if line:
-            _publish_line(line, f"ccm-{int(time.time() * 1000):x}")
+            _publish_line(line, _seg_id("ccm"), source=origin)
+
+    async def show_notice(self, user_key: str, text: str, *, origin: str = "") -> None:
+        line = _clip(livekit_out._reply_line(text or ""), _NOTICE_MAX_CHARS)
+        if line:
+            _publish_line(line, _seg_id("ccn"), source=origin)
+
+    async def show_external(self, user_key: str, kind: str, text: str, *,
+                            sender: str = "", origin: str = "", human: bool = False) -> None:
+        """BotCore 扇出过来的（inbox 回合等）。跟基类一样转给上面三个，只是把 `origin` 带进影子。"""
+        if kind == "reply":
+            await self.show_bot_reply(user_key, text, origin=origin or "inbox")
+        elif kind == "notice":
+            await self.show_notice(user_key, text, origin=origin or "inbox")
+        else:
+            await super().show_external(user_key, kind, text, sender=sender, origin=origin, human=human)
 
     async def send_to_user(self, user_key: str, text: str):
         await self._reply(text)
@@ -401,7 +461,7 @@ class LiveKitChannel(Channel):
 
     async def _reply(self, text: str) -> None:
         """BotCore 自己跑这一轮时（没有通道接），回复回到 App 聊天框（bot 一侧）。"""
-        livekit_out.publish_reply_text(text, f"{int(time.time() * 1000):x}")
+        livekit_out.publish_reply_text(text, f"{int(time.time() * 1000):x}", source="app")
 
     # ── 文字 ──────────────────────────────────────────────────────────────
 
@@ -441,6 +501,9 @@ class LiveKitChannel(Channel):
             if sid:
                 self._chat_seen.forget(sid)
             return False
+        # 影子：App 自己打的字也记一份（另一台设备 / 重装后补拉得到）。段 id 用字节流 id —— App 本地那条
+        # 是 SDK 起的 UUID，对不上，App 补拉时按 source=app ＋ 文字去重（CCChatSync）。
+        app_chat_shadow.record(f"cca-{sid or _seg_id('x')}", "user", "app", text)
         log.info("App 文字 → bot (from=…%s): %s", sender[-8:], text[:60])
         return True
 
@@ -460,7 +523,7 @@ class LiveKitChannel(Channel):
             return "", "failed"
         return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
 
-    async def _voice_to_bot(self, path: str, notify=None) -> bool:  # noqa: ANN001
+    async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "") -> bool:  # noqa: ANN001
         """【BotCore 的 loop】存档 → 转写 → 交给 BotCore。失败要说出来。返回是否交出去了。临时文件最后删。
 
         `notify(status, text)`：转写一出结果就调（回传给 App 聊天框，见 `_publish_transcript`），
@@ -499,6 +562,9 @@ class LiveKitChannel(Channel):
                 await self._core.notify_session(self._core.session_key(), written, self,
                                                 spoken="" if no_voice else _VOICE_FAIL_SPOKEN)
                 return False
+            # 影子：转写记一份，语音只记 clip id（音频不进 Firestore）。App 本地有这个 clip 就不重复画。
+            app_chat_shadow.record(f"ccv-{clip_id or _seg_id('x')}", "user", "voice", text,
+                                   voice_ref=clip_id)
             msg = self._make_msg(_voice_content(text, _hkt_now()), text,
                                  voice=True, source="closecrab-app-voice")
             await self._core.submit_from_channel(msg, self)
@@ -562,7 +628,8 @@ class LiveKitChannel(Channel):
             log.warning("App 语音落盘失败: %s", e)
             return False
 
-        coro = self._voice_to_bot(path, notify=lambda st, tx: _publish_transcript(sender, sid, st, tx))
+        coro = self._voice_to_bot(path, notify=lambda st, tx: _publish_transcript(sender, sid, st, tx),
+                                  clip_id=sid)
         if self._post(coro, "App 语音") is None:
             if sid:
                 self._voice_seen.forget(sid)

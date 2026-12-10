@@ -708,6 +708,9 @@ class FeishuChannel(Channel):
         # 多阶段任务协议 V1 (详见 docs/inbox-task-protocol.md):
         # task_id -> _TaskState. 进程内存, jarvis 重启即丢 (V1 接受).
         self._task_registry: dict[str, _TaskState] = {}
+        # 真人经 inbox 发来、转成合成飞书事件的那些 message_id（见 _on_inbox_message_impl）：
+        # 走到镜像点时只同步回复到 App、不再同步原话（原话在 inbox 入口已经扇出过）。
+        self._inbox_synth_ids: set[str] = set()
 
         # V22: 全局 last inbox activity 时间. 任何 inbox 消息 (kickoff/progress/
         # done/老 fallback receipt) 来都更新. _global_watchdog_ticker 看这个.
@@ -1857,7 +1860,10 @@ class FeishuChannel(Channel):
         if not chat_id:
             return
         text = msg.metadata.get("display_text", "")
-        if msg.metadata.get("voice"):
+        if msg.metadata.get("source") == "inbox":
+            # BotCore.broadcast_external 扇过来的（别的通道收到的 inbox）—— 跟这边 inbox 那行一个写法
+            line = f"📨 {msg.metadata.get('sender') or 'inbox'}: {text}"
+        elif msg.metadata.get("voice"):
             line = f"📱🎤 CloseCrab 语音：{text}"
         else:
             line = f"📱 CloseCrab：{text}"
@@ -2320,8 +2326,14 @@ class FeishuChannel(Channel):
 
     async def _execute_task(self, task_id: str, summary: str, description: str,
                            chat_id: str, id_type: str = "chat_id",
-                           inbox_from: str = "", inbox_record_id: str = ""):
-        """执行飞书任务：发进度卡片 → 调 Claude → 更新任务 → 完成。"""
+                           inbox_from: str = "", inbox_record_id: str = "",
+                           inbox_display: Optional[str] = None):
+        """执行飞书任务：发进度卡片 → 调 Claude → 更新任务 → 完成。
+
+        inbox 触发的（`inbox_from` 非空）：收到的指令和最终回复同时扇出到别的通道（App），
+        见 `BotCore.broadcast_external`。`inbox_display` 是给别的通道看的那行指令：
+        None ＝ 用指令原文；"" ＝ 不显示（多阶段 done 那条已经单独发过汇总，prompt 本身太长）。
+        """
         user_key = list(self._user_chats.keys())[-1] if self._user_chats else chat_id
         log.info(f"_execute_task: task={task_id[:8]}, user={user_key}, chat={chat_id}, id_type={id_type}")
 
@@ -2367,6 +2379,16 @@ class FeishuChannel(Channel):
                 )
             except Exception as e:
                 log.warning(f"voice-src transcript echo failed: {e}")
+
+        # inbox 触发的一轮：收到的指令同时显示到别的通道（App）。2026-12-10 Chris：
+        # inbox 消息本身触发一个新 turn，往哪个通道显示只是岔路，谁开着就给谁推。
+        _inbox_origin = "voice" if is_voice_src else "inbox"
+        if inbox_from:
+            shown_instr = instruction if inbox_display is None else inbox_display
+            if shown_instr:
+                await self._fanout(
+                    "incoming", shown_instr, sender=inbox_from, origin=_inbox_origin,
+                    human=is_voice_src, user_key=user_key)
 
         # 发送进度卡片
         _start_time = asyncio.get_running_loop().time()
@@ -2493,6 +2515,9 @@ class FeishuChannel(Channel):
             # 语音来源下面那条分支会把整段念出来，正好顶掉刚暂停的播放。
             await reply_fn(str(result))
             self._kick_voice_progress(result, user_key, chat_id)
+            if inbox_from:
+                await self._fanout(
+                    "reply", str(result), origin=_inbox_origin, user_key=user_key)
         elif result:
             raw_result = result
             result, voice_file = self._extract_voice_file(result)
@@ -2505,8 +2530,14 @@ class FeishuChannel(Channel):
             # 语音用户听到的只有最后两三句。voice 模式下正文本身就是口语稿，整段送 TTS 才对；
             # 滤表格/代码块、给漏标签的段落补 [casually] 在 BotCore 那边（speech.keep_tagged_paragraphs_for_tts）。
             # 这条路原来没有中间播报，所以语音模式只在这里传、不挂到 metadata 上。
-            asyncio.create_task(self._core.speak_reply(
-                msg, raw_result, speech=SPEECH_VOICE if is_voice_src else SPEECH_SUMMARY))
+            # inbox 触发的：念完（或没念）再把回复同步到别的通道 —— 播放器收下的由它推 ccr-，
+            # 没收下的由 finish_reply 补一条（跟主人私聊那条路同一个规矩，BotCore 一处管）。
+            _speech = SPEECH_VOICE if is_voice_src else SPEECH_SUMMARY
+            if inbox_from:
+                asyncio.create_task(self._core.finish_reply(
+                    msg, raw_result, self, shown=result, speech=_speech, origin=_inbox_origin))
+            else:
+                asyncio.create_task(self._core.speak_reply(msg, raw_result, speech=_speech))
             # inbox / 定时器触发的回复里举手（<ask-user> 带推荐答案）也补按钮卡。
             # 之前只有用户直接发消息、点卡片、后台回报三条路径会补，经理转来的「需拍板」
             # 回复因此一直没有按钮（Chris 2026-12-06：「他怎么不弹出那个选择的按钮？」）。
@@ -2549,6 +2580,20 @@ class FeishuChannel(Channel):
         # marker 就静静躺在盘上等下一条人类消息。**不是失败，是根本没被调用**，
         # 所以日志里连一行警告都没有。
         await self._check_self_restart(user_key, chat_id)
+
+    async def _fanout(self, kind: str, text: str, **kw) -> None:
+        """inbox 回合里「往这边显示」的同时，扇出到会话挂着的其他通道（App）。
+
+        扇出本身在 `BotCore.broadcast_external` 一处（谁开着推给谁，飞书 / Discord / LiveKit 对等），
+        这里只是个不许失败的薄壳：显示岔路出错不能把 inbox 处理带崩。
+        """
+        fn = getattr(self._core, "broadcast_external", None)
+        if fn is None:
+            return
+        try:
+            await fn(kind, text, self, **kw)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"inbox {kind} 同步到其他通道失败（不影响处理）: {e}")
 
     async def _on_inbox_message(
         self,
@@ -2624,6 +2669,8 @@ class FeishuChannel(Channel):
             chat_id = next(reversed(self._user_chats.values()), "")
             if chat_id:
                 await self._send_long(chat_id, f"📬 **{from_bot}** 回报：\n{instruction}")
+            await self._fanout(
+                "notice", f"📬 {from_bot} 回报：{instruction}", sender=from_bot)
             return
 
         # 多阶段任务协议 V1 分流
@@ -2704,6 +2751,16 @@ class FeishuChannel(Channel):
                 return
             log.info(f"Inbox human sender {from_bot} → normal chat path: {instruction[:60]}")
             await self._async_send_text(chat_id, f"📨 {from_bot}: {instruction}")
+            # 别的通道（App）：原话这里扇出（合成事件可能在命令 / 急停那几处就截走了，到不了镜像点）；
+            # 回复由 _handle_message_async 的镜像那条路补（记下这个合成 id，让它只镜像回复、不再镜像原话）。
+            await self._fanout(
+                "incoming", instruction, sender=from_bot, origin="inbox", human=True,
+                user_key=user_open_id)
+            if not hasattr(self, "_inbox_synth_ids"):
+                self._inbox_synth_ids = set()
+            if len(self._inbox_synth_ids) > 200:
+                self._inbox_synth_ids.clear()
+            self._inbox_synth_ids.add(synthetic_id)
             await self._handle_message_async(synthetic_event)
             return
 
@@ -2751,6 +2808,8 @@ class FeishuChannel(Channel):
                 await self._async_send_text(chat_id, f"🎙️ {instruction}\n{reply}")
             except Exception as e:
                 log.warning(f"inbox stop reply failed: {e}")
+        await self._fanout(
+            "notice", f"🎙️ {instruction}\n{reply}", sender=from_bot, origin="voice")
         return True
 
     # ===================================================================
@@ -2904,6 +2963,9 @@ class FeishuChannel(Channel):
 
         # 发聚合主卡片 — 把 main_card_id 写入 task 供后续 patch
         await self._send_or_patch_task_card(task, kickoff_text=kickoff_text)
+        await self._fanout(
+            "notice", f"📨 {from_bot} 开始任务「{task_name or task_id}」"
+                      + (f"：{kickoff_text[:200]}" if kickoff_text else ""), sender=from_bot)
 
         if self._inbox:
             await loop.run_in_executor(
@@ -2965,6 +3027,10 @@ class FeishuChannel(Channel):
         # V1.1: patch 主聚合卡片 (旁路 BotCore, 不触发 turn)
         # 进度内容按 seq 排序整齐展示, 即使乱序到达
         await self._send_or_patch_task_card(task)
+        await self._fanout(
+            "notice", f"⏳ {from_bot}「{task.task_name or task_id}」进度 {phase_seq}"
+                      + (f" {phase_label}" if phase_label else "")
+                      + (f"：{content.strip()[:200]}" if (content or "").strip() else ""), sender=from_bot)
 
         if self._inbox:
             await loop.run_in_executor(
@@ -3032,6 +3098,11 @@ class FeishuChannel(Channel):
 
         prompt = self._assemble_done_prompt(task, done_text, phase_label)
         chat_id = task.chat_id or self._resolve_task_chat(from_bot)
+        # 别的通道（App）看一行汇总就够了；下面那轮的 prompt 是整段组装稿，不再当指令显示一遍。
+        await self._fanout(
+            "notice", f"✅ {from_bot}「{task.task_name or task_id}」完成"
+                      + (f" — {phase_label}" if phase_label else "")
+                      + (f"：{done_text.strip()[:300]}" if (done_text or "").strip() else ""), sender=from_bot)
 
         # _execute_task 的 summary 字段就是 prompt body, 直接传组装好的 prompt
         # 这是一个新的螃蟹动画卡 (LLM 处理 turn), 跟聚合卡区分
@@ -3041,6 +3112,7 @@ class FeishuChannel(Channel):
             description="",
             chat_id=chat_id, id_type="chat_id",
             inbox_from=from_bot, inbox_record_id=record_id,
+            inbox_display="",
         )
 
         # GC: 保留 30 min 供 UI 引用, 然后从 registry 移除
@@ -4158,10 +4230,17 @@ class FeishuChannel(Channel):
             _mirror = (chat_type == "p2p" and not is_team_msg and bool(raw_content)
                        and str(message_id or "").startswith("om_")
                        and user_key == self._core.session_key())
+            # 真人经 inbox 发来的（合成事件）：原话在 inbox 入口已经扇出过了，这里只让回复也同步过去。
+            _synth_ids = getattr(self, "_inbox_synth_ids", None) or set()
+            _inbox_synth = str(message_id or "") in _synth_ids
+            if _inbox_synth:
+                _synth_ids.discard(str(message_id))
             if _mirror:
                 metadata["display_text"] = raw_content
                 metadata["source"] = "feishu"
                 metadata["voice"] = msg_type == "audio"
+            elif _inbox_synth:
+                metadata["source"] = "inbox"
 
             msg = UnifiedMessage(
                 channel_type="feishu",
@@ -4327,7 +4406,7 @@ class FeishuChannel(Channel):
                 # （语音模式整段念；否则念 <voice-summary> 或去格式的正文）。2026-12-09 第 3 步。
                 # 主人私聊里的这一轮再同步到 App（没念出来的那种，念了的由播放器推）。
                 asyncio.create_task(self._core.finish_reply(
-                    msg, raw_result, self, shown=result if _mirror else None))
+                    msg, raw_result, self, shown=result if (_mirror or _inbox_synth) else None))
                 # bot 举手且带了推荐答案：正文后面补一张按钮卡。
                 await self._send_ask_options_card(chat_id, user_key)
             else:

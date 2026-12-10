@@ -641,6 +641,20 @@ class DiscordChannel(Channel):
         except Exception as e:
             log.error(f"send_to_user: failed to send DM to {user}: {e}")
 
+    async def _fanout(self, kind: str, text: str, **kw) -> None:
+        """inbox 回合里「往这边显示」的同时，扇出到会话挂着的其他通道（App）。
+
+        扇出本身在 `BotCore.broadcast_external` 一处（谁开着推给谁，飞书 / Discord / LiveKit 对等），
+        这里只是个不许失败的薄壳：显示岔路出错不能把 inbox 处理带崩。
+        """
+        fn = getattr(self._core, "broadcast_external", None)
+        if fn is None:
+            return
+        try:
+            await fn(kind, text, self, **kw)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"inbox {kind} 同步到其他通道失败（不影响处理）: {e}")
+
     _inbox_processing: set | None = None  # doc_ids currently being processed
 
     async def _on_inbox_message(self, from_bot: str, instruction: str, doc_id: str, task_id: str = ""):
@@ -686,8 +700,10 @@ class DiscordChannel(Channel):
                     except Exception:
                         pass
             if target_channel and user_key:
-                # Display to user
+                # Display to user（别的通道 —— App —— 同一行灰字，BotCore 扇出，见 broadcast_external）
                 await self._send_long(target_channel, f"📬 **{from_bot}** 回报：\n{instruction}")
+                await self._fanout(
+                    "notice", f"📬 {from_bot} 回报：{instruction}", sender=from_bot)
                 # Feed into Claude session so bot is aware
                 worker = await self._core._get_or_create_worker(user_key)
                 notification = f"[Teammate {from_bot} 的回复]\n\n{instruction}"
@@ -698,6 +714,7 @@ class DiscordChannel(Channel):
                     )
                     if result:
                         await self._send_long(target_channel, result)
+                        await self._fanout("reply", result, origin="inbox")
                 except Exception as e:
                     log.warning(f"Receipt injection failed: {e}")
                     result = None
@@ -771,6 +788,8 @@ class DiscordChannel(Channel):
                 await target_channel.send(f"🎙️ {instruction}\n{stop_reply}")
             except Exception as e:
                 log.warning(f"inbox stop reply failed: {e}")
+            await self._fanout(
+                "notice", f"🎙️ {instruction}\n{stop_reply}", sender=from_bot, origin="voice")
             self._inbox_processing.discard(doc_id)
             return
 
@@ -778,12 +797,17 @@ class DiscordChannel(Channel):
 
         try:
             await self._send_long(target_channel, f"📨 **{from_bot}** 派活：{instruction[:200]}")
+            # inbox 回合对所有通道对等显示（2026-12-10）：收到的指令、回复同时扇出到 App。
+            await self._fanout(
+                "incoming", instruction, sender=from_bot, origin="inbox",
+                human=from_bot.lower() in ("chris", "chrisya"))
             result = await worker.send(
                 instruction,
                 on_input_needed=self._make_input_callback(target_channel, user_key, is_inbox=True),
             )
             if result:
                 await self._send_long(target_channel, result)
+                await self._fanout("reply", result, origin="inbox")
         except Exception as e:
             log.error(f"Inbox task execution error: {e}", exc_info=True)
             result = f"error: {e}"

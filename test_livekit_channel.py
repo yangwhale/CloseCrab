@@ -371,7 +371,7 @@ def _feishu_event(text, message_id="om_real1"):
 def test_feishu_owner_message_and_reply_mirrored_to_app(monkeypatch):
     """Chris 12-09 20:55：飞书私聊里说的话和没念出来的回复，App 聊天框里也要有（ccu- 右边，ccm- 左边）。"""
     got = []
-    monkeypatch.setattr(L, "_publish_line", lambda line, sid: got.append((line, sid)))
+    monkeypatch.setattr(L, "_publish_line", lambda line, sid, **kw: got.append((line, sid)))
     p = Pipeline()
     p.vc.route = ""      # 一个出口都不在线 ⇒ 播放器没推文字，由同步补上
     try:
@@ -386,7 +386,7 @@ def test_feishu_owner_message_and_reply_mirrored_to_app(monkeypatch):
 
 def test_app_message_not_mirrored_back_to_app(monkeypatch):
     got = []
-    monkeypatch.setattr(L, "_publish_line", lambda line, sid: got.append((line, sid)))
+    monkeypatch.setattr(L, "_publish_line", lambda line, sid, **kw: got.append((line, sid)))
     p = Pipeline()
     p.vc.route = ""
     try:
@@ -402,7 +402,7 @@ def test_livekit_reply_publishes_to_app(monkeypatch):
     """BotCore 自己跑时回复交回 LiveKit 通道 → 发进 App 聊天框（lk.transcription，ccr-<fid>）。"""
     from closecrab.voice import livekit_out as M
     got = []
-    monkeypatch.setattr(M, "publish_reply_text", lambda text, fid: got.append((text, fid)))
+    monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
     ch = L.LiveKitChannel(types.SimpleNamespace(loop=None))
     asyncio.run(ch._reply("[casually] 好"))
     assert got and got[0][0] == "[casually] 好" and re.fullmatch(r"[0-9a-f]+", got[0][1])

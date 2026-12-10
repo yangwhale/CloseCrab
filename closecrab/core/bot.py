@@ -226,23 +226,53 @@ class BotCore:
                 asyncio.ensure_future(self._show_user_message(ch, msg))
 
     async def finish_reply(self, msg: UnifiedMessage, result: str, source: "Channel",
-                           shown: Optional[str] = None) -> str:
+                           shown: Optional[str] = None, *, speech: Optional[str] = None,
+                           origin: str = "") -> str:
         """主通道显示完一轮回复之后调：先按语音模式念（`speak_reply`），
-        `shown` 给了（这一轮是主人在主通道私聊里发的）就再同步到副通道。
+        `shown` 给了（这一轮是主人在主通道私聊里发的，或 inbox 触发的）就再同步到其他通道。
 
         念了且统一播放器收下的，回复文字由播放器开播时推进 App（`publish_reply_text`），
         这里再发一遍就是同一句两个气泡，所以只在没进播放器时发。
+        `speech` 透传给 `speak_reply`（inbox 那条路用）；`origin` 是这一轮从哪条路来的，
+        不给就取 `msg.metadata["source"]`，再不行用 `msg.channel_type`。
         """
-        route = await self.speak_reply(msg, result)
+        route = await self.speak_reply(msg, result, speech=speech)
         if shown and route != "player":
-            for ch in self._channels:
-                if ch is source:
-                    continue
-                try:
-                    await ch.show_bot_reply(msg.user_id, shown)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("回复同步到 %s 失败: %s", type(ch).__name__, e)
+            origin = origin or str(msg.metadata.get("source") or "") or msg.channel_type
+            await self.broadcast_external("reply", shown, source, origin=origin,
+                                          user_key=msg.user_id)
         return route
+
+    async def broadcast_external(self, kind: str, text: str, source: Optional["Channel"], *,
+                                 sender: str = "", origin: str = "inbox", human: bool = False,
+                                 user_key: str = "") -> None:
+        """一件在 `source` 通道里发生的事，显示到会话挂着的**其他**通道（2026-12-10）。
+
+        Chris 的口径：inbox 消息本身触发一个新 turn；往哪个通道显示只是显示流的岔路，
+        谁开着就给谁推，飞书和 LiveKit 对等。所以扇出写在这一处，通道只管画
+        （`Channel.show_external`）：
+
+            incoming  收到的指令 / 消息（`sender` 谁发的，`human` 是不是真人）
+            reply     bot 的回复
+            notice    进度 / 回执
+
+        现在 inbox 还是由主通道（飞书 / Discord）收、在那条路上「开岔」调这里；
+        长期结构是 inbox 由 BotCore 持有、通道只管显示，到时调用点挪进来、这个函数不用变。
+        单个通道显示失败只记一笔，不挡别的通道、不挡这一轮。
+        """
+        if not text or not text.strip():
+            return
+        channels = list(getattr(self, "_channels", None) or [])
+        if not any(ch is not source for ch in channels):
+            return
+        uk = user_key or self.session_key()
+        for ch in channels:
+            if ch is source:
+                continue
+            try:
+                await ch.show_external(uk, kind, text, sender=sender, origin=origin, human=human)
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s 同步到 %s 失败: %s", kind, type(ch).__name__, e)
 
     async def notify_session(self, user_key: str, text: str, source: "Channel",
                              spoken: str = "") -> None:

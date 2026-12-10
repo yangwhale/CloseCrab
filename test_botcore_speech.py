@@ -371,7 +371,8 @@ def test_feishu_does_not_call_voice_client_speak():
     # 显示用的东西留在飞书
     assert "def _build_voice_control_card" in src and "async def on_bot_speech" in src
     # 回复显示完交给 BotCore 念
-    assert code.count("self._core.speak_reply(") + code.count("self._core.finish_reply(") == 4
+    # 5 ＝ 原来 4 处 ＋ inbox 那条拆成 if/else（inbox 触发的走 finish_reply 同步到 App，2026-12-10）
+    assert code.count("self._core.speak_reply(") + code.count("self._core.finish_reply(") == 5
 
 
 def test_botcore_is_the_one_calling_say():
