@@ -29,11 +29,15 @@
 | `cc.playback.seek` | `{delta}` **比例** −1…1 | `{ok}` | ✅ |
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?}` | ✅ |
 | `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
+| `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
 回包按 **14 KB** 截（LiveKit RPC 回包上限 15 KiB）：`more = true` 就拿 `last_seq` 当 `since_seq` 再调；
 单独一行就超的，文字截短到放得下并带 `cut: true`。服务端没开影子时 `ok: false`、`lines: []`。
+
+`cc.audio`（历史行的音频按需取回，详见下面 **§5b**）：RPC **只回执**，音频本身随后用字节流（topic `cc.audio`）发给调用方 ——
+RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子行的 `voice_ref`），`kind=reply` 的 `ref` 是 fid（`ccr-<fid>`）。
 
 ⚠️ **这六个现在有三个消费者，不是一个**（2026-09-22 23:39 加第二个，2026-11-30 加第三个）：
 
@@ -142,6 +146,8 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 | `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），以及 Apple Watch 大按钮（手表自己录 → WatchConnectivity 先走 `sendMessage` 带数据的快通道、短重试，不行才退 `transferFile` → 手机 `CCWatchLink.relayVoice` 按 clip id 去重后转发）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（AAC 单声道 `audio/mp4`，`.m4a`；手机录 48 kHz / 64 kbps，手表录 16 kHz / 24 kbps 好塞进快通道）。字节流 id ＝ App 的 clip id，`cc.voice.transcript` 按它回结果 | ✅ |
 | `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（**无损 ALAC**，采样率 / 声道 / 位深照落盘 PCM 原样 ＝ 48 kHz 立体声 16 bit，约 43 KB/s；`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串） | ✅ |
 
+| `cc.audio` | `<房间名>-speaker`（`app_audio.register_audio_rpc` 里，`cc.audio` RPC 回执 ok 之后）；`destinationIdentities = [调用方]` | 客户端（`CCHistoryAudio`） | 历史行的一段音频（2026-12-10）。名字 `<ref><后缀>`；attributes `kind`（voice / reply）、`ref`、`mime`。voice ＝ App 录的原件原样（多为 `audio/mp4` AAC）；reply ＝ 从播放器重播缓存现编的 ALAC m4a（跟 `cc.reply-audio` 同一个编码）。**可能比 RPC 回执先到**，客户端收到就落盘，回执后看文件在不在 | ✅ |
+
 ⚠️ **2026-12-09 起：气泡上的播放控制「本地有文件走本地，没有走 RPC」**（Chris 12-09）。
 App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<fid>.m4a`，只留最近 20 段。
 点某个气泡的重播 / ±10 秒 / 暂停：本地有该 fid → `CCLocalReplyPlayer` 本地播；没有 → 照旧 `cc.playback.*`。
@@ -214,6 +220,27 @@ App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判
 - 去重：`source == voice` 且本地有这个 `voice_ref` 的 clip → 不画（语音气泡里已有转写）；
   `source == app` 的 user 行本地 10 分钟内有同一句「我」说的话 → 不画（App 本地那条是 SDK 起的 UUID，id 对不上）；
 - 本地没有的语音画成「🎤 文字」；`cut` 的末尾加「…」；notice → 居中灰字（`CCChatHistory.Line.kind = "notice"`）。
+
+## 5b. 历史行的音频（服务端 `closecrab/voice/app_audio.py`，2026-12-10）
+
+**问题**：后上线的 App（新设备、重装）用 `cc.history` 补出来的语音行只有文字 —— 影子只记 clip id，音频不进 Firestore。
+
+**做法**：点了才取。App 点历史行的播放键、本地没有 → `cc.audio {kind, ref}` → 服务端回执 ok 并用字节流发整段 →
+App 存本地（之后离线也能播）。取不到回 `expired`，气泡上写「音频已过期」。
+
+| kind | 服务端从哪取 | 保留 |
+|---|---|---|
+| `voice` | App 按住说话的原件：`_voice_to_bot` 转写成功后按 clip id 存 `~/.closecrab/app-voice/<房间>/<clip id>.<后缀>`（**文件名就是索引**；不带 clip id 的老版 App 不存） | **30 天且最多 2000 段，另加总量 1 GiB 封顶**（谁先到按谁删最旧的，每存一段裁一次）。估算：64 kbps AAC ≈ 8 KB/s，一句 10 秒 ≈ 80 KB，2000 段 ≈ 160 MB；最坏每段 120 秒 ≈ 1 MB 时撞 1 GiB 那条 |
+| `reply` | 播放器重播缓存 `/tmp/jarvis-tts-buf/<fid>.pcm`，取时现编 ALAC m4a | 跟重播缓存走：**7 天**（`discord_voice_sidecar._maybe_gc_buf`），`/tmp` 重启也会清 |
+
+- 跟 `~/voice-regression/audio` 的 STT 复盘语料（只留 20 段、按序号命名）是两回事，互不影响。
+- 不鉴权（同 `cc.playback.*`）；音频只发给调用方一个人。
+- **App 侧**（`CCHistoryAudioRules`，离线测试 `Tests/CCHistoryAudioRulesTests.swift`）：
+  - 语音行（影子 `source == voice` 带 `voice_ref`，或实时同步来的 `ccv-<clip id>`）、本机 `CCVoiceClips` 没这段 → 画成语音气泡（播放键 ＋ 转写）；
+    取回存 `Application Support/CCHistoryAudio/<房间>/`；
+  - 回复行（`ccr-<fid>`）**先走原来那条路**（本地有 → 本地放；没有 → `cc.playback.replay {fid}` 服务端重播），
+    服务端重播回 `ok: false` 才用 `cc.audio` 取，取回放进 `CCReplyAudioStore` 的目录、走本地播放；
+  - **本地两处缓存都只留最近 20 段，按最后取回 / 播放时间**（超出删最旧的，Chris 12-10）。
 
 ---
 

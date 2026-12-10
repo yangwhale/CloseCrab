@@ -1,0 +1,312 @@
+# Copyright 2025-2026 Chris Yang (yangwhale)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""历史聊天行的音频按需取回 —— `cc.audio` RPC ＋ 字节流（2026-12-10）。
+
+Chris 12-10：后上线的 App 用 `cc.history` 补出来的语音行只有文字，**音频也要能在新设备上播**。
+影子（`app_chat_shadow`）里只记文字和编号（`voice_ref` ＝ App 的 clip id、`ccr-<fid>`），
+音频不进 Firestore；这里负责「按编号把音频找出来、点了才发过去」。
+
+## 两种音频
+
+    kind=voice  App 按住说话的原件。收到时（`channels/livekit.py` 的 `_voice_to_bot`，转写成功的那段）
+                原样存一份到 `VOICE_ROOT/<房间>/<clip id>.<后缀>` —— **文件名就是索引**，不另建表。
+                跟 `~/voice-regression/audio` 那份 STT 复盘语料（只留 20 段、按序号命名）是两回事。
+    kind=reply  bot 念的回复。播放器本来就把整段 PCM 落在 `/tmp/jarvis-tts-buf/<fid>.pcm`
+                （重播缓存，`discord_voice_sidecar._maybe_gc_buf` 保留 7 天，/tmp 重启也会清）。
+                取的时候现编成 ALAC m4a（跟 `cc.reply-audio` 同一个编码函数，无损）。缓存没了就是「不可用」。
+
+## 保留（voice 原件，跟影子一致）
+
+最近 **30 天且最多 2000 段**，另加总量 **1 GiB** 封顶（三条谁先到按谁删，删最旧的）。
+每存一段顺手裁一次。磁盘占用估算：手机录 AAC 64 kbps ≈ 8 KB/s，一句 10 秒 ≈ 80 KB，
+2000 段 ≈ 160 MB；最坏（每段都录满前台上限 120 秒 ≈ 1 MB）会撞 1 GiB 那条，按它裁 ——
+所以**这个目录最多 1 GiB**。
+
+## 协议
+
+RPC `cc.audio`（注册在 `<房间>-speaker` 上，App 调）：入参 `{"kind": "voice"|"reply", "ref": "<clip id 或 fid>"}`。
+- 找得到：回 `{"ok": true, "kind", "ref", "mime", "bytes"}`，**然后**用字节流把整段发给调用方：
+  topic `cc.audio`，名字 `<ref><后缀>`，attributes `kind` / `ref` / `mime`，`destination_identities = [调用方]`。
+- 找不到 / 过期：`{"ok": false, "kind", "ref", "error": "expired"}`；参数不对 `error: "bad_request"`。
+
+RPC 回包 15 KiB 装不下音频，所以音频走字节流、RPC 只回执（跟 `cc.voice` 不回执是反过来的原因）。
+音频**不进 Firestore**。不在这一层鉴权（同 `cc.playback.*`：能进房间就是拿过 bot 签的 token）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json as _json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+from typing import Optional
+
+log = logging.getLogger("closecrab.voice.app_audio")
+
+AUDIO_RPC = "cc.audio"
+AUDIO_TOPIC = "cc.audio"
+KINDS = ("voice", "reply")
+
+#: clip id / fid 只许字母数字下划线连字符（跟 `_REPLY_AUDIO_FID_RE`、sidecar `_FID_RE` 同一条），顺带防路径穿越。
+REF_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")
+
+VOICE_ROOT = os.path.expanduser("~/.closecrab/app-voice")
+KEEP_MAX = 2000
+KEEP_DAYS = 30
+KEEP_BYTES = 1024 * 1024 * 1024
+#: 单段上限跟收 `cc.voice` 时一样（`channels/livekit._VOICE_MAX_BYTES`）。
+VOICE_MAX_BYTES = 5 * 1024 * 1024
+
+#: 回复音频的重播缓存（`player._BUF_DIR` / sidecar `_BUF_DIR`，三处同一个目录）。
+REPLY_BUF_DIR = "/tmp/jarvis-tts-buf"
+
+_MIME_BY_SUFFIX = {
+    ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".wav": "audio/wav",
+    ".webm": "audio/webm", ".mp3": "audio/mpeg", ".flac": "audio/flac",
+}
+
+_room_name: Optional[str] = None
+_lock = threading.Lock()
+_send_tasks: set = set()     # 发字节流的 task，留强引用防被 GC
+
+
+def configure(room: str) -> None:
+    """`livekit_out.start` 调：原件存到哪个房间的目录（跟影子同一个房间名）。"""
+    global _room_name
+    _room_name = room or None
+
+
+def _voice_dir(room: Optional[str] = None, root: Optional[str] = None) -> Optional[str]:
+    room = room or _room_name
+    if not room or not REF_RE.match(room):
+        return None
+    return os.path.join(root or VOICE_ROOT, room)
+
+
+def valid_ref(ref) -> bool:  # noqa: ANN001
+    return isinstance(ref, str) and REF_RE.match(ref) is not None
+
+
+# ── voice 原件：存、找、裁 ────────────────────────────────────────────────
+
+def save_voice(clip_id: str, src_path: str, *, room: Optional[str] = None,
+               root: Optional[str] = None, now: Optional[float] = None) -> Optional[str]:
+    """【阻塞，放 executor】把 App 发来的一段按 clip id 存一份，顺手裁剪。返回存下的路径，失败 / 不存返回 None。
+
+    没配置房间（这个 bot 没开 LiveKit）、clip id 不合法（老版 App 不带 id）、文件太大都不存。永远不抛。
+    """
+    try:
+        d = _voice_dir(room, root)
+        if d is None or not valid_ref(clip_id):
+            return None
+        size = os.path.getsize(src_path)
+        if size <= 0 or size > VOICE_MAX_BYTES:
+            return None
+        suffix = os.path.splitext(src_path)[1].lower()
+        if suffix not in _MIME_BY_SUFFIX:
+            suffix = ".m4a"
+        os.makedirs(d, exist_ok=True)
+        with _lock:
+            for old in _matches(d, clip_id):      # 同一个 clip 再存（重发）：后到的覆盖
+                try:
+                    os.unlink(old)
+                except OSError:
+                    pass
+            dst = os.path.join(d, clip_id + suffix)
+            tmp = dst + ".part"
+            shutil.copyfile(src_path, tmp)
+            os.replace(tmp, dst)
+            prune(d, now=now)
+        return dst
+    except Exception as e:  # noqa: BLE001 —— 旁路，不影响转写和对话
+        log.warning("App 语音原件存档失败 clip=%s: %s", clip_id, e)
+        return None
+
+
+def _matches(d: str, clip_id: str) -> list[str]:
+    try:
+        return [os.path.join(d, n) for n in os.listdir(d)
+                if os.path.splitext(n)[0] == clip_id and os.path.splitext(n)[1] in _MIME_BY_SUFFIX]
+    except OSError:
+        return []
+
+
+def find_voice(clip_id: str, *, room: Optional[str] = None, root: Optional[str] = None,
+               now: Optional[float] = None) -> Optional[str]:
+    """clip id → 原件路径；没有 / 超过 30 天返回 None。"""
+    d = _voice_dir(room, root)
+    if d is None or not valid_ref(clip_id):
+        return None
+    cutoff = (time.time() if now is None else now) - KEEP_DAYS * 86400
+    for p in _matches(d, clip_id):
+        try:
+            if os.path.getmtime(p) >= cutoff and os.path.getsize(p) > 0:
+                return p
+        except OSError:
+            continue
+    return None
+
+
+def prune(d: str, *, now: Optional[float] = None, keep_max: Optional[int] = None,
+          keep_days: Optional[float] = None, keep_bytes: Optional[int] = None) -> int:
+    """删掉超过 30 天的、超过 2000 段的、总量超过 1 GiB 的（都从最旧删起）。返回删了几个。"""
+    now = time.time() if now is None else now
+    keep_max = KEEP_MAX if keep_max is None else keep_max
+    keep_days = KEEP_DAYS if keep_days is None else keep_days
+    keep_bytes = KEEP_BYTES if keep_bytes is None else keep_bytes
+    cutoff = now - keep_days * 86400
+    files = []
+    try:
+        with os.scandir(d) as it:
+            for e in it:
+                if not e.is_file(follow_symlinks=False):
+                    continue
+                if os.path.splitext(e.name)[1] not in _MIME_BY_SUFFIX:
+                    continue
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                files.append((st.st_mtime, st.st_size, e.path))
+    except OSError:
+        return 0
+    files.sort(reverse=True)            # 新的在前
+    keep, drop, total, full = [], [], 0, False
+    for mtime, size, path in files:
+        # 一旦超了条数 / 总量，更旧的一律删（不拿更小的老文件去填缝 —— 留下的永远是「最近的连续一段」）
+        full = full or len(keep) >= keep_max or total + size > keep_bytes
+        if full or mtime < cutoff:
+            drop.append(path)
+        else:
+            keep.append(path)
+            total += size
+    n = 0
+    for p in drop:
+        try:
+            os.unlink(p)
+            n += 1
+        except OSError:
+            pass
+    if n:
+        log.info("App 语音原件裁掉 %d 段（留 %d 段 %.1f MB）", n, len(keep), total / 1e6)
+    return n
+
+
+# ── reply：从播放器重播缓存现编 ─────────────────────────────────────────
+
+def find_reply_pcm(fid: str, *, buf_dir: Optional[str] = None) -> Optional[str]:
+    if not valid_ref(fid):
+        return None
+    p = os.path.join(buf_dir or REPLY_BUF_DIR, f"{fid}.pcm")
+    try:
+        return p if os.path.getsize(p) > 0 else None
+    except OSError:
+        return None
+
+
+def load(kind: str, ref: str) -> Optional[tuple[bytes, str, str]]:
+    """【阻塞，放 executor】按 kind / ref 取音频。返回 `(字节, mime, 后缀)`，取不到返回 None。"""
+    if kind == "voice":
+        p = find_voice(ref)
+        if p is None:
+            return None
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        suffix = os.path.splitext(p)[1].lower()
+        return (data, _MIME_BY_SUFFIX.get(suffix, "audio/mp4"), suffix) if data else None
+    if kind == "reply":
+        pcm = find_reply_pcm(ref)
+        if pcm is None:
+            return None
+        from . import livekit_out
+        data = livekit_out._encode_reply_m4a(pcm)
+        if not data or len(data) > livekit_out._REPLY_AUDIO_MAX_BYTES:
+            return None
+        return data, "audio/mp4", ".m4a"
+    return None
+
+
+# ── RPC ＋ 字节流 ─────────────────────────────────────────────────────────
+
+def _dumps(obj) -> str:  # noqa: ANN001
+    return _json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def parse_request(payload) -> tuple[str, str] | None:  # noqa: ANN001
+    try:
+        req = _json.loads(payload or "{}")
+    except Exception:   # noqa: BLE001
+        return None
+    if not isinstance(req, dict):
+        return None
+    kind, ref = req.get("kind"), req.get("ref")
+    if kind not in KINDS or not valid_ref(ref):
+        return None
+    return kind, ref
+
+
+async def _send(room, dest: str, kind: str, ref: str, data: bytes, mime: str, suffix: str) -> bool:  # noqa: ANN001
+    try:
+        writer = await room.local_participant.stream_bytes(
+            f"{ref}{suffix}",
+            total_size=len(data),
+            mime_type=mime,
+            attributes={"kind": kind, "ref": ref, "mime": mime},
+            destination_identities=[dest],
+            topic=AUDIO_TOPIC,
+        )
+        await writer.write(data)
+        await writer.aclose()
+    except Exception as e:  # noqa: BLE001
+        log.warning("cc.audio 发送失败 %s/%s → %s: %s", kind, ref, dest, e)
+        return False
+    log.info("cc.audio 已发 %s/%s → …%s: %d KB", kind, ref, dest[-8:], len(data) // 1024)
+    return True
+
+
+def register_audio_rpc(room) -> None:  # noqa: ANN001
+    """在房间连接上注册 `cc.audio`。`livekit_out._session` 每次连上调一次（新 room 新注册）。
+
+    预期调用方：App 的 `CCHistoryAudio`（点历史语音行 / 历史回复行的播放键、本地没有时）。手机和 Mac 同一套。
+    """
+    async def _audio(data) -> str:  # noqa: ANN001
+        req = parse_request(getattr(data, "payload", ""))
+        if req is None:
+            return _dumps({"ok": False, "error": "bad_request"})
+        kind, ref = req
+        caller = str(getattr(data, "caller_identity", "") or "")
+        got = await asyncio.get_running_loop().run_in_executor(None, load, kind, ref)
+        if got is None or not caller:
+            log.info("cc.audio %s/%s 不可用 (from=%s)", kind, ref, caller or "?")
+            return _dumps({"ok": False, "kind": kind, "ref": ref, "error": "expired"})
+        blob, mime, suffix = got
+        # 先回执再发：RPC 有超时，大段音频发完再回会超。App 收到 ok 之后等字节流。
+        task = asyncio.get_running_loop().create_task(_send(room, caller, kind, ref, blob, mime, suffix))
+        _send_tasks.add(task)
+        task.add_done_callback(_send_tasks.discard)
+        return _dumps({"ok": True, "kind": kind, "ref": ref, "mime": mime, "bytes": len(blob)})
+
+    try:
+        room.local_participant.register_rpc_method(AUDIO_RPC, _audio)
+        log.info("历史音频 RPC 已注册: %s", AUDIO_RPC)
+    except Exception:
+        log.exception("注册 RPC 失败: %s", AUDIO_RPC)

@@ -46,7 +46,7 @@ import tempfile
 import threading
 import time
 
-from . import app_chat_shadow, avatar_link
+from . import app_audio, app_chat_shadow, avatar_link
 
 log = logging.getLogger("closecrab.voice.livekit_out")
 
@@ -956,6 +956,8 @@ async def _session(cfg: dict, identity: str) -> None:
     _register_playback_rpc(room)
     # App 断线回来补拉聊天记录（服务端影子，见 `app_chat_shadow`）。
     app_chat_shadow.register_history_rpc(room)
+    # 历史行的音频按需取回（补拉出来的语音 / 回复行点播放时，见 `app_audio`）。
+    app_audio.register_audio_rpc(room)
     # App → bot 那一半（`lk.chat` / `cc.voice`）由 LiveKit 通道挂进来，见 `add_room_handler`。
     _run_room_handlers(room)
     # 数字人：读客户端开关 → 要开就派一个进来，并把 TTS 音频改道给它。
@@ -1052,6 +1054,8 @@ def start(bot_name: str, config: dict | None = None) -> bool:
         app_chat_shadow.configure(bot_name, cfg["room"])
     except Exception:
         log.warning("App 聊天影子初始化失败（不影响出声）", exc_info=True)
+    # App 按住说话的原件按 clip id 存到同一个房间名的目录（`cc.audio` 取，见 `app_audio`）。
+    app_audio.configure(cfg["room"])
 
     def _thread_main() -> None:
         global _loop

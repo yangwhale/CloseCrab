@@ -60,7 +60,7 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
-from ..voice import app_chat_shadow, livekit_out
+from ..voice import app_audio, app_chat_shadow, livekit_out
 from ..voice.livekit_out import _app_sender_ok
 
 if TYPE_CHECKING:
@@ -589,6 +589,12 @@ class LiveKitChannel(Channel):
             # 影子：转写记一份，语音只记 clip id（音频不进 Firestore）。App 本地有这个 clip 就不重复画。
             seg = f"ccv-{clip_id or _seg_id('x')}"
             app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id)
+            # 原件按 clip id 存一份（30 天 / 2000 段 / 1 GiB），别的设备补拉到这行时用 `cc.audio` 取。
+            if clip_id:
+                try:
+                    await asyncio.get_running_loop().run_in_executor(None, app_audio.save_voice, clip_id, path)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("App 语音原件按 clip id 存档异常: %s", e)
             if sender:
                 _publish_to_other_devices(f"🎤 {text}", seg, sender)
             msg = self._make_msg(_voice_content(text, _hkt_now()), text,
