@@ -185,7 +185,13 @@ _local_start() {
     # 于是 kilo worker 的 bot（hulk / tommy）从 launcher 起来就连不上自己的
     # kilo serve。两份循环还会各自漂移（run.sh 处理 exit 0 和 143，副本不处理）。
     cd "$PROJECT_DIR"
-    setsid nohup ./run.sh "$bot_name" >> "$state_dir/nohup.out" 2>&1 < /dev/null &
+    # macOS 没有 setsid(1)，用 perl 的 POSIX::setsid 兜底（exec 后 PID 不变）
+    if command -v setsid >/dev/null 2>&1; then
+        setsid nohup ./run.sh "$bot_name" >> "$state_dir/nohup.out" 2>&1 < /dev/null &
+    else
+        perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' \
+            nohup ./run.sh "$bot_name" >> "$state_dir/nohup.out" 2>&1 < /dev/null &
+    fi
     local pid=$!
     echo "$pid" > "$state_dir/bot.pid"
 
