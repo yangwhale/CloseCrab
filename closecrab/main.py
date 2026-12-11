@@ -458,7 +458,7 @@ def build_system_prompt(
     #   - Kilo 自己 anthropic.txt 已 cover "responses short/concise" 等基础原则
     #   - Kilo/OpenClaw 通常不配 Chrome MCP, 配的 MCP 通过自己配置文件加载
     #   - dsh 同理: MCP 在 profile 的 cordis.patch.yml 里声明, 不经 prompt
-    if worker_type in ("gemini", "kilo", "openclaw", "dsh", "jetski"):
+    if worker_type in ("gemini", "kilo", "openclaw", "dsh", "jetski", "agy"):
         _prompts_dir = Path(__file__).parent / "prompts"
         try:
             _common = (_prompts_dir / "common-worker-guide.md").read_text(encoding="utf-8")
@@ -492,7 +492,7 @@ def build_system_prompt(
 
     # 非 Claude worker 的语言指令
     # Claude Code CLI 自带 "Always respond in 中文"，但其他 worker 需要显式注入
-    if worker_type in ("gemini", "kilo", "openclaw", "dsh", "jetski"):
+    if worker_type in ("gemini", "kilo", "openclaw", "dsh", "jetski", "agy"):
         prompt += (
             "\n\n## 语言\n"
             "始终使用中文回答。所有解释、分析、总结都用中文。"
@@ -501,7 +501,7 @@ def build_system_prompt(
 
     # Jetski 的 schedule 工具会把这一轮挂到触发时刻才结束，期间 per-user lock
     # 一直被占着，bot 对谁都不应答。定时一律走 timeline（cron-tool）。
-    if worker_type == "jetski":
+    if worker_type in ("jetski", "agy"):
         prompt += (
             "\n\n## 定时任务\n"
             "**禁止使用 `schedule` 工具。** 它会让这一轮一直挂到触发时刻，期间你对任何消息都无法回应。"
@@ -662,7 +662,7 @@ def main():
     # and renders it as a budgeted <system-reminder>. DSHWorker publishes the
     # index there on every start, so injecting it again would put the same 20K
     # in front of the model twice.
-    if worker_type in ("gemini", "openclaw", "jetski"):
+    if worker_type in ("gemini", "openclaw", "jetski", "agy"):
         project_name = os.path.expanduser("~").replace("/", "-")
         memory_dir = Path.home() / ".claude" / "projects" / project_name / "memory"
         memory_index = memory_dir / "MEMORY.md"

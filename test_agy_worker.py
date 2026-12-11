@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""AgyACPWorker 单元测试。
+
+跑法：`python3 test_agy_worker.py` 或 `pytest test_agy_worker.py`
+"""
+import os
+import sys
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from closecrab.workers.agy_acp import AgyACPWorker, _resolve_agy_bin  # noqa: E402
+from closecrab.workers.jetski_acp import JetskiACPWorker  # noqa: E402
+
+
+def test_resolve_bin_order():
+    assert _resolve_agy_bin("/opt/agy") == "/opt/agy"
+    with mock.patch.dict(os.environ, {"AGY_BIN": "/env/agy"}):
+        assert _resolve_agy_bin() == "/env/agy"
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("AGY_BIN", None)
+        with mock.patch("shutil.which", return_value="/usr/bin/agy"):
+            assert _resolve_agy_bin() == "/usr/bin/agy"
+        with mock.patch("shutil.which", return_value=None):
+            assert _resolve_agy_bin() == str(Path.home() / ".local" / "bin" / "agy")
+
+
+def test_build_cmd_default_app_data_dir():
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("AGY_APP_DATA_DIR", None)
+        os.environ.pop("JETSKI_INTERNAL", None)
+        w = AgyACPWorker(agy_bin="/x/agy", bot_name="")
+        assert w._build_cmd() == [
+            "/x/agy", "acp", "--app_data_dir", "antigravity", "--dangerously-skip-permissions"
+        ]
+
+
+def test_build_cmd_never_internal():
+    with mock.patch.dict(os.environ, {"JETSKI_INTERNAL": "1", "AGY_APP_DATA_DIR": ""}):
+        w = AgyACPWorker(agy_bin="/x/agy", bot_name="")
+        assert w._build_cmd() == ["/x/agy", "acp", "--dangerously-skip-permissions"]
+
+
+def test_explicit_app_data_dir_wins():
+    with mock.patch.dict(os.environ, {"AGY_APP_DATA_DIR": "from-env"}):
+        w = AgyACPWorker(agy_bin="/x/agy", app_data_dir="custom", bot_name="")
+        assert "--app_data_dir" in w._build_cmd()
+        assert w._build_cmd()[w._build_cmd().index("--app_data_dir") + 1] == "custom"
+
+
+def test_own_workspace_dir(tmp_path=None):
+    import tempfile
+    home = Path(tempfile.mkdtemp())
+    with mock.patch("pathlib.Path.home", return_value=home):
+        w = AgyACPWorker(agy_bin="/x/agy", bot_name="tester")
+    assert w._gemini_cwd == str(home / ".closecrab" / "agy-workspace" / "tester")
+    assert Path(w._gemini_cwd).is_dir()
+
+
+def test_is_jetski_subclass():
+    assert issubclass(AgyACPWorker, JetskiACPWorker)
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print(f"ok  {name}")

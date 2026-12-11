@@ -6034,7 +6034,7 @@ class FeishuChannel(Channel):
         elements.append({"tag": "hr"})
         time_str = f"{elapsed:.0f}s" if elapsed >= 1 else "刚开始"
         wt = u.get("worker_type", "")
-        w_label = {"claude": "CC", "openclaw": "OC", "kilo": "KL", "gemini": "GM", "jetski": "JS"}.get(wt, wt[:2].upper() if wt else "?")
+        w_label = {"claude": "CC", "openclaw": "OC", "kilo": "KL", "gemini": "GM", "jetski": "JS", "agy": "AG"}.get(wt, wt[:2].upper() if wt else "?")
         # 优先用 sessions.json 里的真实 model（OpenClaw 路径），fallback backbone_model
         m_label = _shorten_model_name(u.get("session_model") or u.get("backbone_model", ""))
         parts = [f"⏱ {time_str}", f"📊 ctx {ctx_pct:.0f}%", f"🔄 T{turns}"]
