@@ -262,6 +262,13 @@ def run_probe(prompt: str, prev: str, skips: int, model: str = DEFAULT_MODEL) ->
             inline = head[len(v):].lstrip(":： ").strip()
             body = "\n".join(x for x in [inline, rest.strip()] if x)
             return v, body
+    # Sonnet 5 常在 SKIP 前先嘀咕一句自检（「上次巡检才 3 分钟，这轮不记」），
+    # 最后一行才是 SKIP —— 2026-12-11 老王因此连续三轮被判违约停掉。
+    # 只对「最后一行恰好是 SKIP」放宽：SKIP 的后果是静默，误收也不会多播一条；
+    # DONE / REPORT 仍要求写在第一行，免得把正文里提到的词当成判决。
+    tail = out.rstrip().rsplit("\n", 1)[-1].strip().upper()
+    if tail == "SKIP":
+        return "SKIP", ""
     # 模型没守契约。**偶尔一次**当成有话要说 —— 它可能写了段好播报只是漏了抬头，
     # 宁可多播一条也别把进展吞掉。但**连续不守**是另一回事：那说明这个探针根本
     # 没在参与协议，每一轮都会掉进这个兜底、每一轮都播报一次。计数交给 _run_one。
