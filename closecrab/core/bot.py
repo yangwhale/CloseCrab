@@ -32,6 +32,7 @@ from ..workers.claude_code import ClaudeCodeWorker
 from ..workers.gemini_acp import GeminiACPWorker
 from ..workers.dsh_worker import DSHWorker
 from ..workers.jetski_acp import JetskiACPWorker
+from ..workers.agy_acp import AgyACPWorker
 from ..workers.kilo import KiloWorker
 from ..workers.openclaw_acp import OpenClawWorker
 from ..workers.base import Worker
@@ -1552,6 +1553,16 @@ class BotCore:
         if self._worker_type == "jetski":
             return JetskiACPWorker(
                 jetski_bin=os.environ.get("JETSKI_BIN"),
+                work_dir=self._work_dir,
+                timeout=self._timeout,
+                system_prompt=self._system_prompt,
+                session_id=session_id,
+                model=self._backbone_model,
+                bot_name=self.bot_name,
+            )
+        if self._worker_type == "agy":
+            return AgyACPWorker(
+                agy_bin=os.environ.get("AGY_BIN"),
                 work_dir=self._work_dir,
                 timeout=self._timeout,
                 system_prompt=self._system_prompt,
