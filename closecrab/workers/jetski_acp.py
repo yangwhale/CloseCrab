@@ -34,6 +34,8 @@ import logging
 import os
 import shutil
 import signal
+import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -44,6 +46,41 @@ from .gemini_acp import GeminiACPWorker
 log = logging.getLogger("closecrab.workers.jetski_acp")
 
 DEFAULT_JETSKI_BIN = "/google/bin/releases/jetski-devs/tools/cli"
+_MACOS_JETSKI_BIN = "/usr/local/bin/jetski"
+_SHELL_NAMES = ("bash", "sh", "zsh")
+
+
+def _resolve_jetski_bin(explicit: str | None = None) -> str:
+    env_bin = explicit or os.environ.get("JETSKI_BIN")
+    if env_bin:
+        return env_bin
+    if sys.platform == "darwin":
+        if os.access(_MACOS_JETSKI_BIN, os.X_OK):
+            return _MACOS_JETSKI_BIN
+        found = shutil.which("jetski") or shutil.which("agy")
+        if found:
+            return found
+        agy_local = str(Path.home() / ".local" / "bin" / "agy")
+        if os.access(agy_local, os.X_OK):
+            return agy_local
+        return _MACOS_JETSKI_BIN
+    return shutil.which("jetski") or DEFAULT_JETSKI_BIN
+
+
+def _parse_ps_etime(raw: str) -> float:
+    days = 0
+    s = raw.strip()
+    if "-" in s:
+        d_part, s = s.split("-", 1)
+        days = int(d_part)
+    parts = [int(p) for p in s.split(":")]
+    if len(parts) == 3:
+        h, m, sec = parts
+    elif len(parts) == 2:
+        h, m, sec = 0, parts[0], parts[1]
+    else:
+        raise ValueError(f"unexpected etime: {raw!r}")
+    return float(days * 86400 + h * 3600 + m * 60 + sec)
 
 # Inserted into the accumulated reply text at every new tool call, so send()
 # can tell narration ("let me check the BUILD file") from the answer.
@@ -88,8 +125,7 @@ class JetskiACPWorker(GeminiACPWorker):
             model=model,
             bot_name=bot_name,
         )
-        self._jetski_bin = (jetski_bin or os.environ.get("JETSKI_BIN")
-                            or shutil.which("jetski") or DEFAULT_JETSKI_BIN)
+        self._jetski_bin = _resolve_jetski_bin(jetski_bin)
         if bot_name:
             self._gemini_cwd = str(Path.home() / ".closecrab" / "jetski-workspace" / bot_name)
             Path(self._gemini_cwd).mkdir(parents=True, exist_ok=True)
@@ -101,6 +137,7 @@ class JetskiACPWorker(GeminiACPWorker):
         self._killed: set[int] = set()
         self._prompt_done = True
         self._watch_notes: list[str] = []
+        self._last_ps_watch = 0.0
 
     # ── spawn / session ──────────────────────────────────────────
 
@@ -117,12 +154,23 @@ class JetskiACPWorker(GeminiACPWorker):
         # the stdio MCPs the Gemini workers already use (jina, wiki, ...).
         return super()._load_mcp_servers()
 
+    def _build_cmd(self) -> list[str]:
+        cmd = [self._jetski_bin, "acp"]
+        internal_env = os.environ.get("JETSKI_INTERNAL")
+        if internal_env is not None:
+            use_internal = internal_env.strip().lower() not in ("0", "false", "no")
+        else:
+            use_internal = Path(self._jetski_bin).name.lower() != "agy"
+        if use_internal:
+            cmd.append("--is_google_internal")
+        cmd.append("--dangerously-skip-permissions")
+        return cmd
+
     async def _ensure_process(self, _retry: bool = False):
         if self._proc and self._proc.returncode is None:
             return
 
-        cmd = [self._jetski_bin, "acp", "--is_google_internal",
-               "--dangerously-skip-permissions"]
+        cmd = self._build_cmd()
         env = os.environ.copy()
         env.pop("CLAUDECODE", None)
 
@@ -312,10 +360,19 @@ class JetskiACPWorker(GeminiACPWorker):
 
     @staticmethod
     def _cmdline(pid: int) -> str:
+        if os.path.isdir("/proc"):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    return f.read().replace(b"\0", b" ").decode(errors="replace").strip()[:160]
+            except OSError:
+                return "?"
         try:
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                return f.read().replace(b"\0", b" ").decode(errors="replace").strip()[:160]
-        except OSError:
+            r = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "command="],
+                capture_output=True, text=True, timeout=1, check=False,
+            )
+            return r.stdout.strip()[:160] or "?"
+        except Exception:
             return "?"
 
     def _kill(self, pid: int, why: str):
@@ -330,11 +387,54 @@ class JetskiACPWorker(GeminiACPWorker):
             self._watch_notes.append(f"{why}，已强制结束：`{cmd[:80]}`")
         self._killed.add(pid)
 
+    def _watchdog_ps(self):
+        if not self._proc or self._proc.returncode is not None:
+            return
+        now = time.monotonic()
+        if now - self._last_ps_watch < 5.0:
+            return
+        self._last_ps_watch = now
+        r = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,etime=,comm="],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+        if r.returncode != 0:
+            return
+        children: dict[int, list[int]] = {}
+        info: dict[int, tuple[int, float, str]] = {}
+        for line in r.stdout.splitlines():
+            parts = line.split(None, 3)
+            if len(parts) < 4:
+                continue
+            try:
+                pid, ppid = int(parts[0]), int(parts[1])
+                age = _parse_ps_etime(parts[2])
+            except ValueError:
+                continue
+            comm = os.path.basename(parts[3].strip()).lstrip("-")
+            children.setdefault(ppid, []).append(pid)
+            info[pid] = (ppid, age, comm)
+        root = self._proc.pid
+        for shell_pid in children.get(root, []):
+            _, age, comm = info.get(shell_pid, (0, 0.0, ""))
+            if comm not in _SHELL_NAMES or age < _CMD_TIMEOUT:
+                continue
+            subtree, todo = [shell_pid], [shell_pid]
+            while todo:
+                for c in children.get(todo.pop(), []):
+                    subtree.append(c)
+                    todo.append(c)
+            for sub in subtree:
+                self._kill(sub, f"命令运行超过 {int(_CMD_TIMEOUT)} 秒")
+
     def _watchdog(self):
         # Run for the whole turn, not just while a tool call is open: Jetski
         # turns any command running past ~10 s into a background task, closes
         # the tool call, and has the model wait on the task instead.
         if self._prompt_done:
+            return
+        if not os.path.isdir("/proc"):
+            self._watchdog_ps()
             return
         now = time.monotonic()
         pids = self._descendants()
