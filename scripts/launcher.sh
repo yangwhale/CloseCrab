@@ -63,7 +63,11 @@ _is_running() {
     local pidfile="$(_pidfile "$bot_name")"
     if [[ -f "$pidfile" ]]; then
         local pid=$(cat "$pidfile" 2>/dev/null)
-        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        # kill -0 只说明这个 PID 有进程，不说明是这个 bot：重启后旧 PID 常被
+        # 开机进程复用（2026-12-11 gLinux 实例：hulk 被判「已在跑」而没起来）。
+        # 所以还要核对命令行里有 bot 名。
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null \
+           && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE "(run\.sh|--bot) $bot_name( |$)"; then
             return 0
         fi
     fi
