@@ -44,6 +44,20 @@ iptables -t nat -A POSTROUTING -o ens4 -p udp --sport 50000:60000 -j SNAT --to-s
 
 缺了这一条，信令能通，媒体不通。2026-12-12 已实测：去掉 SNAT 就不通。
 
+**光有 SNAT 还不够，入站必须配一条 DNAT**（2026-12-12 晚 tommy 连不上时查出来的）：
+
+```
+iptables -t nat -I PREROUTING -i ens4 -d <NLB IP> -p udp --dport 50000:60000 -j DNAT --to-destination <本机内网 IP>
+```
+
+原因：入站包目的地址是 NLB IP，在连接跟踪表里记成一条「客户端 → NLB IP:端口」的记录；
+LiveKit 的回包从内网 IP 发出，被当成另一条新连接。SNAT 想把它改成 NLB IP:同一端口时，
+跟入站那条撞了，内核只好**换一个源端口**（实测 53303 发出去变成 36229）。客户端收到的回包端口不对，ICE 失败。
+谁先发包决定撞不撞：客户端的探测包先到就撞，服务器先发就不撞。所以手机、cc-tw 测着都通，
+家里宽带上的 Mac（探测包发得又快又密）就一直连不上。加了 DNAT 以后，入站包先被改成发往内网 IP，
+回包正好落在同一条连接跟踪记录里，原路改回 NLB IP 和原端口，两种先后顺序都对。
+排查方法：在本机 `tcpdump -ni ens4 "src host <NLB IP> and udp"`，看回包的源端口是不是还在 50000–60000 里。
+
 ## 文件
 
 - `Caddyfile` → `/etc/caddy/Caddyfile`。**不要写 `admin off`**，否则 `systemctl reload caddy`
