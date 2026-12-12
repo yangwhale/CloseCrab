@@ -66,6 +66,8 @@
 
 ---
 
+> **2026-12-12：LiveKit 搬到专机 lk-hk**（SFU + `cc-native-token` 签发服务），hk-jmp 只剩 CC Pages。lk-hk 无公网 IP：信令和签票走 GCLB `/native/*` → 实例组，UDP 媒体走区域直通 NLB；bot 也走公网地址 `wss://live.higcp.com/native/lk`，不走内网。服务账号只能读独立库 `livekit`。搭建与回滚见 [`infra/lk-hk/README.md`](../infra/lk-hk/README.md)。
+
 > **2026-12-09：数字人整条线（liveavatar-gateway、LiveAvatar fork、前端 avatar 接口）归档暂停**，Chris 定「暂时不用」。没有在跑的服务；代码和文档原样保留，下文数字人相关的表格只作历史记录。
 
 > **2026-12-09：网页版语音界面（livekit-frontend / Next.js，cc-tw:3000）归档**：服务已停并 disable；App 取票和房间列表改由 hk-jmp 本机的 `cc-native-token`（`infra/native-token/`）提供，Caddy 上网页相关路径回 410。恢复：`sudo systemctl enable --now livekit-frontend` + hk-jmp 还原 `/etc/caddy/Caddyfile.bak-pre-web-archive-20261209`。

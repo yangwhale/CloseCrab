@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""CloseCrab App（iOS / Mac）native 入口的签票服务，跑在 SFU 所在的 hk-jmp 上。
+"""CloseCrab App（iOS / Mac）native 入口的签票服务，跑在 SFU 所在的 LiveKit 专机 lk-hk 上
+（2026-12-12 从 hk-jmp 搬来，见 infra/lk-hk/README.md）。
 
 取代 cc-tw 上 Next.js 前端（infra/livekit/frontend）里给 App 用的三条路由，
 **逐项照抄它的行为**，App 代码不用改：
@@ -16,14 +17,14 @@ scope 对 token 是房间名、对 rooms 是字面量 ``rooms``，时间戳只�
 ## 跟 Next.js 唯一的有意差别：没有「浏览器免签」分支
 
 Next.js 看到没有 ``X-CC-Entry: native`` 就当成 IAP 那条路、直接放行。
-这里没有 IAP 那条路 —— 只有 hk-jmp 的 Caddy 在 ``/native/api/*`` 上打
+这里没有 IAP 那条路 —— 只有本机 Caddy 在 ``/native/api/*`` 上打
 ``X-CC-Entry: native`` 后转过来。所以不带这个头的请求**一律拒绝（403）**，
 而不是放行：本服务只听 127.0.0.1，但「哪天有人把它换到别的入口后面」
 不该让它变成一个免签发 token 的接口。
 
 ## 实现约束
 
-只用标准库（hk-jmp 是 Debian 系统 Python，不往里 pip 装东西）。
+只用标准库（lk-hk 是 Debian 系统 Python，不往里 pip 装东西）。
 JWT 是 HS256 自己签，claims 的形状逐字段对齐 livekit-server-sdk（Node）
 签出来的那份：header 只有 ``alg``、``nbf`` 为 0、带一份全缺省值的 ``roomConfig``。
 配置全部来自环境变量（systemd EnvironmentFile，root 0600，不进 git）。

@@ -1,0 +1,35 @@
+# lk-hk：LiveKit 专机。GCLB（cc-alb）把 /native/* 转到这里的 :80（lk-bs → lk-ig）。
+# 规则照抄原 hk-jmp 的 /native 段：X-CC-Entry 由这里覆盖写成 native，客户端自带的同名头进不来；
+# 管理接口不对外。
+{
+	auto_https off
+}
+
+:80 {
+	handle /healthz {
+		respond "ok"
+	}
+
+	@admin path /native/admin* /native/api/admin/*
+	handle @admin {
+		respond "not found" 404
+	}
+
+	handle_path /native/lk/* {
+		reverse_proxy 127.0.0.1:7880 {
+			header_up X-CC-Entry native
+		}
+	}
+
+	@token path /native/api/token /native/api/rooms /native/api/avatar/*
+	handle @token {
+		uri strip_prefix /native
+		reverse_proxy 127.0.0.1:3001 {
+			header_up X-CC-Entry native
+		}
+	}
+
+	handle {
+		respond "not found" 404
+	}
+}
