@@ -6,6 +6,7 @@
 }
 
 :80 {
+	header -Server
 	handle /healthz {
 		respond "ok"
 	}

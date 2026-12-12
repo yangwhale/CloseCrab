@@ -21,6 +21,12 @@ hk-jmp 上，hk-jmp 本职是 CC Pages，现在已经全部搬走。
 | 信令（WebSocket）＋签票 | `https://live.higcp.com/native/*` → 经典外部 ALB 的路径规则 → backend service（HTTP，超时 86400 s）→ 非托管实例组 → 本机 Caddy :80 |
 | UDP 媒体 50000–60000 | 区域静态 IP → 区域外部直通 NLB 转发规则（仅 UDP 50000–60000）→ 区域 UDP backend service → zonal NEG（`GCE_VM_IP`） |
 
+整个 `live.higcp.com` 域名在 url-map 上有独立的 host rule，默认就指向这台，跟别的机器没有交集。
+
+**Cloud Armor（`lk-armor`，挂在 ALB 的 backend service 上）**：只放 `/native/*`，并按 IP 限速每分钟 300 次（超出回 429），其余路径在 Google 边缘直接回 404，请求到不了本机。**故意不开 OWASP 预置规则**：信令请求的查询串里带着很长的 JWT，容易被误判，反而把 App 挡在外面。Cloud Armor 管不到 NLB 上的 UDP 媒体。
+
+> 压测限速时不要从 Cloud NAT 后面的机器并发起几百条新连接：NAT 端口会先被打满，curl 返回 000，看起来像被拦了，其实是测试本身失败。要复用同一条连接、顺序发请求。
+
 健康检查：ALB 那条打 `/healthz`（Caddy 直接回 ok），NLB 那条用 TCP 7880。
 
 > 同一个实例组不能同时挂在 ALB 的 backend（`UTILIZATION`）和 NLB 的 backend 上，
