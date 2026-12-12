@@ -87,14 +87,19 @@ _ROOM_CONFIG_ALIASES = {
 # ── 房间名单：从 Firestore 里「打开了 LiveKit 的 bot」自动推出来，每分钟刷新 ──────
 #
 # Chris 12-09 16:5x：房间名 = bot 名。名单不再单独维护（原来的 config/livekit.allowed_rooms
-# 要手改、还要重跑 install.sh 才生效）：bots/<名字>.channels.livekit.enabled == true 的就算进名单。
+# 要手改、还要重跑 install.sh 才生效），改成按「哪些 bot 打开了 LiveKit」自动推。
 # 新 bot 打开 LiveKit，最多一分钟后 App 里就出现；关掉就消失。
 #
-# 读 Firestore 走 REST + 元数据服务器的令牌（hk-jmp 默认服务账号，cloud-platform scope），
+# 2026-12-12 起读的是 **LiveKit 自己的库 `livekit`** 的 `rooms/<房间名>`（各 bot 的语音客户端
+# 启动时登记、每分钟心跳，见 closecrab/voice/livekit_registry.py），**不再读 bot 主库**。
+# 这台机器的服务账号只被授权读 `livekit` 这一个库（IAM 条件锁 resource.name），
+# 主库里的渠道令牌和部署密钥它碰不到。
+#
+# 读 Firestore 走 REST + 元数据服务器的令牌（本机服务账号，cloud-platform scope），
 # 只用标准库。读失败就**沿用上一次成功的名单**；一次都没成功过就用 env 里的 ALLOWED_ROOMS 兜底
 # —— 名单还管着「票只能进这几个房间」，宁可旧、不可空。
 FIRESTORE_PROJECT = os.environ.get("FIRESTORE_PROJECT", "chris-pgp-host")
-FIRESTORE_DATABASE = os.environ.get("FIRESTORE_DATABASE", "closecrab")
+LIVEKIT_ROOMS_DATABASE = os.environ.get("LIVEKIT_ROOMS_DATABASE", "livekit")
 ROOMS_REFRESH_SECONDS = 60
 _META = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 _rooms_lock = threading.Lock()
@@ -106,17 +111,14 @@ def _fetch_livekit_bots() -> list:
     with urllib.request.urlopen(req, timeout=5) as r:
         token = json.load(r)["access_token"]
     url = (f"https://firestore.googleapis.com/v1/projects/{FIRESTORE_PROJECT}/databases/"
-           f"{FIRESTORE_DATABASE}/documents/bots?mask.fieldPaths=channels.livekit.enabled&pageSize=300")
+           f"{LIVEKIT_ROOMS_DATABASE}/documents/rooms?mask.fieldPaths=enabled&pageSize=300")
     names = []
     while url:
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(req, timeout=10) as r:
             d = json.load(r)
         for doc in d.get("documents", []):
-            f = doc.get("fields", {})
-            for key in ("channels", "livekit"):
-                f = f.get(key, {}).get("mapValue", {}).get("fields", {})
-            if f.get("enabled", {}).get("booleanValue") is True:
+            if doc.get("fields", {}).get("enabled", {}).get("booleanValue") is True:
                 names.append(doc["name"].rsplit("/", 1)[-1])
         nxt = d.get("nextPageToken")
         url = (url.split("&pageToken=")[0] + f"&pageToken={nxt}") if nxt else None
