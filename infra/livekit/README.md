@@ -106,6 +106,7 @@ iOS 房间 bunny ──ask_bunny──► Firestore inbox ──► bunny 本体
 | 去程 | `agent.py` 的 `_make_ask_tool()` | 助手说「已经交给它了」，Firestore 里没有那条消息 |
 | sender 后缀 | `BOT_NAME=<bot>-voice` | 本体按**文字**模式作答，只有末尾两句被念出来 |
 | 回程开关 | `bots/<bot>.channels.livekit.enabled` | 活派出去了，答案永远回不来（`/lkon` 打开） |
+| App 房间名单 | 独立库 `livekit` 的 `rooms/<room>.enabled`（bot 起语音客户端时自己登记） | App 列表里没这个房间、签不出票。bot 重启一次就会补登记 |
 | 回程音轨 | `closecrab/voice/livekit_out.py` | 同上，日志里搜 `LiveKit 输出已连上房间` |
 
 三个容易被漏掉的点：

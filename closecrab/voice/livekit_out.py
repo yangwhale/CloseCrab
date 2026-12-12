@@ -46,7 +46,7 @@ import tempfile
 import threading
 import time
 
-from . import app_audio, app_chat_shadow, avatar_link
+from . import app_audio, app_chat_shadow, avatar_link, livekit_registry
 
 log = logging.getLogger("closecrab.voice.livekit_out")
 
@@ -74,6 +74,7 @@ _stopping = False
 _pending = bytearray()          # 只在 _loop 线程里碰
 _has_data: asyncio.Event | None = None
 _stop_evt: asyncio.Event | None = None   # 让重连退避能被 /lkoff 立刻叫醒
+_room_name: str | None = None            # 当前登记在 LiveKit 名单库里的房间名
 
 # 重连退避：连上就归零，连不上翻倍封顶。
 _RETRY_MIN = 1.0
@@ -1112,6 +1113,10 @@ def start(bot_name: str, config: dict | None = None) -> bool:
     _thread.start()
     ready.wait(timeout=5)
     log.info("LiveKit 输出线程已启动 (bot=%s, room=%s)", bot_name, cfg["room"])
+    # 登记到 LiveKit 自己的名单库（签发服务只读它，见 `livekit_registry`）。
+    global _room_name
+    _room_name = cfg["room"]
+    livekit_registry.register(bot_name, cfg["room"], is_connected)
     return True
 
 
@@ -1122,6 +1127,7 @@ def stop() -> None:
     global _thread, _stopping, _connected
     _stopping = True
     _connected = False
+    livekit_registry.stop_heartbeat(_room_name)
     # 两个等待点都要叫醒：_pump 那个「等音频」，和看门狗那个「等退避」。
     # 只叫醒前一个的话，/lkoff 会卡到本轮退避走完（最长 30 秒）。
     for ev in (_has_data, _stop_evt):
@@ -1165,6 +1171,8 @@ def start_sidecar(bot_name: str) -> tuple[bool, str]:
 def stop_sidecar(bot_name: str) -> tuple[bool, str]:
     """【/lkoff】运行时断开这一路 + 持久化 enabled=false。"""
     _persist_enabled(bot_name, False)
+    cfg = _load_config(bot_name, require_enabled=False)
+    livekit_registry.set_disabled((cfg or {}).get("room") or bot_name)
     if not is_connected() and _thread is None:
         return True, "LiveKit 这一路本来就没开（已确保关闭态）。"
     stop()
