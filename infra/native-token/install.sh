@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# 在 cc-tw 上跑：从 Firestore config/livekit 取凭据，渲染 env，推到 hk-jmp 装好 cc-native-token。
+# 在 cc-tw 上跑：从 Firestore config/livekit 取凭据，渲染 env，推到 LiveKit 专机（lk-hk）装好 cc-native-token。
 # 幂等，可反复跑（改了 token_server.py / 名单 / 密钥后重跑即可）。
 # 凭据只经过 0700 临时目录 → scp → 远端 root 0600 文件，不落 git、不上命令行参数。
 #
 # 只装服务，不碰 Caddy。Caddy 那段见同目录 Caddyfile.native-token.snippet。
 #
-# 用法: infra/native-token/install.sh [ssh-host，默认 hk-jmp]
+# 用法: infra/native-token/install.sh [ssh-host，默认 lk-hk（~/.ssh/config 里走 IAP 的别名）]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-HOST="${1:-hk-jmp}"
+HOST="${1:-lk-hk}"
 # 回给 App 的信令地址。不是密钥，Firestore 里也没有这一项，所以写在这里。
 NATIVE_URL="wss://live.higcp.com/native/lk"
 

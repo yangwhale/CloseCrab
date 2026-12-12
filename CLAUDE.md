@@ -175,7 +175,7 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
 | `config/global` | 全局常量（cc_pages_url、gcs_bucket） |
 | `config/secrets` | deploy.sh 拉取的部署期 secrets |
 | `config/zello` | Zello 账号与频道配置（`zello_voice_sidecar.py`） |
-| **库 `livekit`** → `rooms/{room}` | **独立 database**，不在主库里。LiveKit 房间名单（bot、room、enabled、connected、host、last_seen），各 bot 的 `livekit_out` 启动时登记、每分钟心跳（`voice/livekit_registry.py`）；签发服务只读这个库。hk-jmp 的服务账号 IAM 条件锁死只能读它，**主库对它 403** —— 别把主库的东西挪进来，也别给那台机器加回主库权限 |
+| **库 `livekit`** → `rooms/{room}` | **独立 database**，不在主库里。LiveKit 房间名单（bot、room、enabled、connected、host、last_seen），各 bot 的 `livekit_out` 启动时登记、每分钟心跳（`voice/livekit_registry.py`）；签发服务只读这个库。LiveKit 专机 lk-hk 的服务账号 `sa-livekit` 被 IAM 条件锁死只能读它，**主库对它 403** —— 别把主库的东西挪进来，也别给那台机器加回主库权限 |
 | `config/livekit` | LiveKit SFU 凭据（url / api_key / api_secret），全 bot 共享；`livekit_out.py` 读 |
 | `config/watch_sweep` / `config/inbox_sweep` | 两个清扫器的游标 |
 | `scheduled_jobs` | cron-tool 任务（job_id、target、fire_at、cron、message、status） |
