@@ -78,6 +78,9 @@ _stop_evt: asyncio.Event | None = None   # 让重连退避能被 /lkoff 立刻�
 # 重连退避：连上就归零，连不上翻倍封顶。
 _RETRY_MIN = 1.0
 _RETRY_MAX = 30.0
+# SDK 自己的断线重连只试十来次（约十几秒）就放弃，而且放弃后**不发 disconnected**。
+# 连接不在 CONNECTED 超过这么久，就当它死了，交给 `_run` 从头重连。
+_STUCK_S = 45.0
 
 
 # ── 状态查询 ──────────────────────────────────────────────────────────
@@ -989,9 +992,11 @@ async def _session(cfg: dict, identity: str) -> None:
     _gate(False, "刚连上，还没有要说的")
     log.info("LiveKit 输出已连上房间 %s (identity=%s)", room.name, identity)
 
+    watchdog = asyncio.create_task(_watch_stuck(room, dead))
     try:
         await _pump(dead)
     finally:
+        watchdog.cancel()
         _connected = False
         # 重连后房间对象是新的，状态缓存必须跟着清 —— 否则 `_apply` 的
         # 「没变就不写」会认为还是上次那个值，永远不再回报。
@@ -1001,6 +1006,33 @@ async def _session(cfg: dict, identity: str) -> None:
         except Exception:
             log.debug("disconnect 失败", exc_info=True)
         _room = _source = _track = None
+
+
+async def _watch_stuck(room, dead: asyncio.Event) -> None:  # noqa: ANN001
+    """SDK 重连放弃后不发 `disconnected`，`dead` 永远等不到 —— 这里补上。
+
+    2026-12-12 实例：hk-jmp 停机三分钟，SDK 在十几秒里试满十次后打出
+    `failed to reconnect to the livekit room` 就再无动静；房间状态卡在非
+    CONNECTED，`_pump` 原地等，SFU 回来后所有 bot 都没回房，App 连上了却
+    一个 bot 都看不见。
+    """
+    global _connected
+    from livekit import rtc
+    down_since: float | None = None
+    while not dead.is_set():
+        await asyncio.sleep(5)
+        if room.connection_state == rtc.ConnectionState.CONN_CONNECTED:
+            down_since = None
+            continue
+        now = time.monotonic()
+        down_since = down_since or now
+        if now - down_since >= _STUCK_S:
+            log.warning("LiveKit 输出连接已 %.0fs 不在 CONNECTED（SDK 重连已放弃），强制重连",
+                        now - down_since)
+            _connected = False
+            _set_sink(None)
+            dead.set()
+            return
 
 
 async def _run(cfg: dict, identity: str) -> None:
