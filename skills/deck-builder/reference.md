@@ -67,16 +67,25 @@ plt.savefig("chart.png",transparent=True)
 Model `gemini-3.1-flash-image` (global). Prompt for clean, **no text, no real
 logos**, brand-neutral. Great for hero strips & concept diagrams. Don't generate
 fake photos of real, identifiable people — source those instead.
+If `GOOGLE_GEMINI_BASE_URL` is set (Gemini-API-compatible gateway, e.g. LiteLLM), the same
+request body goes to the gateway with `GEMINI_API_KEY` instead of Vertex + gcloud token:
 ```python
 import os,json,base64,subprocess,time,urllib.request
-PROJECT="cloud-llm-preview1"   # same project as Drive calls; change only if you lack access
-TOKEN=subprocess.check_output(["gcloud","auth","print-access-token"]).decode().strip()
+GATEWAY=os.environ.get("GOOGLE_GEMINI_BASE_URL","").rstrip("/")
+PROJECT="cloud-llm-preview1"   # Vertex only: same project as Drive calls; change only if you lack access
+MODEL="gemini-3.1-flash-image"
+if GATEWAY:
+    URL=f"{GATEWAY}/v1beta/models/{MODEL}:generateContent"
+    AUTH={"x-goog-api-key":os.environ["GEMINI_API_KEY"]}
+else:
+    TOKEN=subprocess.check_output(["gcloud","auth","print-access-token"]).decode().strip()
+    URL=f"https://aiplatform.googleapis.com/v1/projects/{PROJECT}/locations/global/publishers/google/models/{MODEL}:generateContent"
+    AUTH={"Authorization":f"Bearer {TOKEN}"}
 def gen(name,prompt,ar="16:9"):
-    url=f"https://aiplatform.googleapis.com/v1/projects/{PROJECT}/locations/global/publishers/google/models/gemini-3.1-flash-image:generateContent"
     body={"contents":[{"role":"user","parts":[{"text":prompt}]}],
           "generationConfig":{"responseModalities":["IMAGE"],"imageConfig":{"aspectRatio":ar}}}
-    req=urllib.request.Request(url,data=json.dumps(body).encode(),
-        headers={"Authorization":f"Bearer {TOKEN}","Content-Type":"application/json"})
+    req=urllib.request.Request(URL,data=json.dumps(body).encode(),
+        headers={**AUTH,"Content-Type":"application/json"})
     resp=json.loads(urllib.request.urlopen(req,timeout=180).read().decode())
     for p in resp["candidates"][0]["content"]["parts"]:
         if "inlineData" in p:

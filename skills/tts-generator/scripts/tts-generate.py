@@ -295,6 +295,21 @@ def _split_segments(text: str) -> list[tuple[str, str]]:
     return [(st, tx) for st, tx in merged]
 
 
+def _gateway_base() -> str:
+    """Gemini-API-compatible gateway (e.g. a LiteLLM proxy). When GOOGLE_GEMINI_BASE_URL is
+    set, every Gemini call goes there in api-key mode (GEMINI_API_KEY, any key format) and
+    Vertex / ADC / the internal CLI are skipped. Unset = original behaviour."""
+    return os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip().rstrip("/")
+
+
+def _speech_body(parts: list, voice_name: str) -> dict:
+    speech_config = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}}
+    if TTS_LANG:
+        speech_config["languageCode"] = TTS_LANG
+    return {"contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech_config}}
+
+
 def _http_post_json(url: str, body: dict, headers: dict, timeout: int = 90) -> dict:
     import json
     import urllib.request
@@ -352,6 +367,37 @@ def _generate_metadata_vertex(segments, voice_name: str) -> bytes | None:
         return None
 
 
+def _generate_metadata_gateway(segments, voice_name: str) -> bytes | None:
+    """Gateway generateContent with parts[].speechMetadata.style — same body as the Vertex
+    variant (the gateway forwards Gemini-native requests to Vertex as-is)."""
+    base, api_key = _gateway_base(), os.environ.get("GEMINI_API_KEY", "")
+    if not base or not api_key:
+        return None
+    try:
+        body = _speech_body([({"text": tx, "speechMetadata": {"style": st}} if st else {"text": tx})
+                             for st, tx in segments], voice_name)
+        resp = _http_post_json(f"{base}/v1beta/models/{TTS_MODEL}:generateContent",
+                               body, {"x-goog-api-key": api_key})
+        b64 = resp["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+        return base64.b64decode(b64)
+    except Exception as e:
+        print(f"[tts] metadata gateway failed: {_http_error_text(e)}", file=sys.stderr)
+        return None
+
+
+def _generate_metadata(segments, voice_name: str) -> bytes | None:
+    """speech_metadata.style request: gateway only when GOOGLE_GEMINI_BASE_URL is set,
+    otherwise Vertex → Developer API interactions."""
+    if _gateway_base():
+        _ensure_gemini_api_key()
+        return _generate_metadata_gateway(segments, voice_name)
+    data = _generate_metadata_vertex(segments, voice_name)
+    if data is None:
+        _ensure_gemini_api_key()
+        data = _generate_metadata_dev(segments, voice_name, os.environ.get("GEMINI_API_KEY", ""))
+    return data
+
+
 def _generate_metadata_dev(segments, voice_name: str, api_key: str) -> bytes | None:
     """Developer API Interactions endpoint, the documented 3.8 interface (REST).
     Its generateContent rejects speechMetadata (400 Unknown name), so only this."""
@@ -386,9 +432,13 @@ def _generate_metadata_dev(segments, voice_name: str, api_key: str) -> bytes | N
 def _ensure_gemini_api_key():
     """Ensure GEMINI_API_KEY is in env; load from ~/.zshenv or ~/.claude/settings.json if missing."""
     INVALID_VALUES = {"proxy", "", "your-api-key-here"}
+    # Gateway keys are not Google API keys, so the AIza prefix check only applies without one.
+    gateway = bool(_gateway_base())
     for var in ("GEMINI_API_KEY", "GOOGLE_GENAI_API_KEY", "GOOGLE_API_KEY"):
         val = os.environ.get(var, "")
-        if val and val.lower() not in INVALID_VALUES and val.startswith("AIza"):
+        if val and val.lower() not in INVALID_VALUES and (gateway or val.startswith("AIza")):
+            if gateway and var != "GEMINI_API_KEY" and not os.environ.get("GEMINI_API_KEY"):
+                os.environ["GEMINI_API_KEY"] = val
             return
     # Try ~/.zshenv
     zshenv = os.path.expanduser("~/.zshenv")
@@ -443,7 +493,9 @@ def _generate_gemini_sdk(text: str, voice_name: str, api_key: str) -> bytes | No
     Fails with 400 FAILED_PRECONDITION in restricted regions (e.g. Hong Kong)."""
     try:
         from google import genai
-        client = genai.Client(api_key=api_key)
+        # Gateway mode: the SDK reads GOOGLE_GEMINI_BASE_URL itself; vertexai=False so a
+        # stray GOOGLE_GENAI_USE_VERTEXAI=true cannot turn this into a Vertex call.
+        client = genai.Client(api_key=api_key, **({"vertexai": False} if _gateway_base() else {}))
         r = client.models.generate_content(
             model=TTS_MODEL,
             contents=text,
@@ -481,20 +533,12 @@ def _generate_gemini_vertex(text: str, voice_name: str) -> bytes | None:
 def _generate_gemini_curl(text: str, voice_name: str, api_key: str) -> bytes | None:
     """Last-resort fallback: curl REST API (bypasses gLinux ECP proxy)."""
     import json
-    speech_config = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}}
-    if TTS_LANG:
-        speech_config["languageCode"] = TTS_LANG
-    payload = json.dumps({
-        "contents": [{"parts": [{"text": text}]}],
-        "generationConfig": {
-            "responseModalities": ["AUDIO"],
-            "speechConfig": speech_config,
-        }
-    })
+    payload = json.dumps(_speech_body([{"text": text}], voice_name))
+    base = _gateway_base() or "https://generativelanguage.googleapis.com"
     try:
         result = subprocess.run(
             ["curl", "-s",
-             f"https://generativelanguage.googleapis.com/v1beta/models/{TTS_MODEL}:generateContent",
+             f"{base}/v1beta/models/{TTS_MODEL}:generateContent",
              "-H", f"x-goog-api-key: {api_key}",
              "-H", "Content-Type: application/json",
              "-d", payload],
@@ -549,6 +593,7 @@ def generate_gemini(text: str, voice: str, style_mode: str = "inline", style: st
     """Generate OGG Opus audio via Gemini 3.8 Flash TTS.
     Order: internal `generate` CLI (cloudtop only) → Vertex AI (ADC) →
     Developer API (api key) → curl REST.
+    With GOOGLE_GEMINI_BASE_URL set (gateway mode): SDK → curl against the gateway only.
     Vertex is preferred because generativelanguage.googleapis.com is region-restricted
     in Hong Kong / mainland China (returns 400 FAILED_PRECONDITION).
 
@@ -558,11 +603,7 @@ def generate_gemini(text: str, voice: str, style_mode: str = "inline", style: st
 
     if style_mode == "inline" and style and not _LEGACY_TTS:
         # Whole paragraph in ONE part, [tags] kept inline, plus one global style.
-        data = _generate_metadata_vertex([(style, text)], voice_name)
-        if data is None:
-            _ensure_gemini_api_key()
-            data = _generate_metadata_dev([(style, text)], voice_name,
-                                          os.environ.get("GEMINI_API_KEY", ""))
+        data = _generate_metadata([(style, text)], voice_name)
         if data is not None:
             wav_path = tempfile.mktemp(suffix=".wav", prefix="tts-")
             _wav_write(wav_path, data)
@@ -572,11 +613,7 @@ def generate_gemini(text: str, voice: str, style_mode: str = "inline", style: st
     if style_mode == "metadata":
         segments = _split_segments(text)
         if segments:
-            data = _generate_metadata_vertex(segments, voice_name)
-            if data is None:
-                _ensure_gemini_api_key()
-                data = _generate_metadata_dev(
-                    segments, voice_name, os.environ.get("GEMINI_API_KEY", ""))
+            data = _generate_metadata(segments, voice_name)
             if data is not None:
                 wav_path = tempfile.mktemp(suffix=".wav", prefix="tts-")
                 _wav_write(wav_path, data)
@@ -584,6 +621,19 @@ def generate_gemini(text: str, voice: str, style_mode: str = "inline", style: st
             print("[tts] metadata mode failed, falling back to inline", file=sys.stderr)
 
     prompt = _build_prompt(text)
+
+    if _gateway_base():
+        # Gateway mode: api key → SDK → curl, both against GOOGLE_GEMINI_BASE_URL. No Vertex.
+        _ensure_gemini_api_key()
+        api_key = os.environ.get("GEMINI_API_KEY", "")
+        data = _generate_gemini_sdk(prompt, voice_name, api_key)
+        if data is None:
+            data = _generate_gemini_curl(prompt, voice_name, api_key)
+        if data is None:
+            raise RuntimeError("Gemini TTS failed via gateway SDK and curl (see stderr above)")
+        wav_path = tempfile.mktemp(suffix=".wav", prefix="tts-")
+        _wav_write(wav_path, data)
+        return _wav_to_ogg(wav_path)
 
     wav_path = _generate_beyond(prompt, voice_name)
     if wav_path:

@@ -14,7 +14,7 @@ MODELS = {
     "pro": "lyria-3-pro-preview",
 }
 
-GCS_BUCKET = "gs://chris-pgp-host-asia/cc-pages/assets/music"
+GCS_BUCKET = f"gs://{os.environ.get('GCS_BUCKET', 'chris-pgp-host-asia')}/cc-pages/assets/music"
 
 
 def build_prompt(base_prompt, style=None, key=None, tempo=None, vocal=False):
@@ -32,17 +32,26 @@ def build_prompt(base_prompt, style=None, key=None, tempo=None, vocal=False):
 
 def generate(prompt, model_id):
     from google import genai
+    from google.genai import types
 
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         print("Error: GEMINI_API_KEY environment variable not set", file=sys.stderr)
         sys.exit(1)
 
-    client = genai.Client(api_key=api_key)
+    config = None
+    if os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip():
+        # Gateway mode (Gemini-API-compatible proxy such as LiteLLM; the SDK reads the base URL
+        # from GOOGLE_GEMINI_BASE_URL). Such gateways typically forward to Vertex, where Lyria
+        # requires response_modalities AUDIO+TEXT — AUDIO alone or no config returns 400.
+        client = genai.Client(api_key=api_key, vertexai=False)
+        config = types.GenerateContentConfig(response_modalities=["AUDIO", "TEXT"])
+    else:
+        client = genai.Client(api_key=api_key)
     print(f"Model: {model_id}", file=sys.stderr)
     print(f"Prompt: {prompt[:120]}{'...' if len(prompt) > 120 else ''}", file=sys.stderr)
 
-    response = client.models.generate_content(model=model_id, contents=prompt)
+    response = client.models.generate_content(model=model_id, contents=prompt, config=config)
 
     if hasattr(response, "prompt_feedback") and response.prompt_feedback:
         fb = response.prompt_feedback

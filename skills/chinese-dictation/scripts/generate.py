@@ -70,13 +70,79 @@ def run(cmd: list[str]) -> subprocess.CompletedProcess:
     return res
 
 
-def word_hash(hanzi: str, voice: str, engine: str, repeat: int) -> str:
-    """Stable short hash — same word/voice/engine/repeat → same filename."""
+def word_hash(hanzi: str, voice: str, engine: str, repeat: int, pinyin: str | None = None) -> str:
+    """Stable short hash — same word/voice/engine/repeat(/pinyin hint) → same filename."""
     key = f"{PROMPT_VERSION}|{engine}|{voice}|{repeat}|{hanzi}"
+    if pinyin:
+        key += f"|py:{pinyin}"
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
 
 
-def tts_word(hanzi: str, repeat: int, voice: str, engine: str) -> Path:
+
+def pinyin_numbered(py: str) -> str:
+    import unicodedata
+    marks = {"\u0304": "1", "\u0301": "2", "\u030c": "3", "\u0300": "4"}
+    out = []
+    for syl in py.split():
+        tone, base = "5", ""
+        for ch in unicodedata.normalize("NFD", syl):
+            if ch in marks:
+                tone = marks[ch]
+            else:
+                base += ch
+        out.append(unicodedata.normalize("NFC", base).replace("ü", "v").replace("u\u0308", "v") + tone)
+    return " ".join(out)
+
+
+def _gateway_tts(text: str, voice: str, rate: float, base: str) -> Path:
+    """Cloud TTS through an OpenAI-compatible gateway (e.g. LiteLLM `/v1/audio/speech`).
+
+    Used when GOOGLE_GEMINI_BASE_URL is set. Key: GEMINI_API_KEY. Model name on the gateway:
+    CLOUD_TTS_GATEWAY_MODEL (default "cloud-tts"). The gateway treats input starting with
+    <speak> as SSML, so the phoneme hints pass through unchanged.
+    """
+    import urllib.request, tempfile
+    key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+    if not key:
+        raise RuntimeError("GOOGLE_GEMINI_BASE_URL is set but GEMINI_API_KEY is empty")
+    body = {"model": os.environ.get("CLOUD_TTS_GATEWAY_MODEL", "cloud-tts"), "input": text,
+            "voice": {"languageCode": "cmn-CN", "name": voice},
+            "response_format": "opus", "speed": rate}
+    req = urllib.request.Request(base + "/v1/audio/speech", data=json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + key,
+                                          "Content-Type": "application/json"})
+    audio = urllib.request.urlopen(req, timeout=60).read()
+    if audio[:4] != b"OggS":
+        raise RuntimeError(f"gateway TTS did not return OGG audio: {audio[:200]!r}")
+    out = Path(tempfile.mkstemp(suffix=".ogg")[1])
+    out.write_bytes(audio)
+    return out
+
+
+def gcloud_tts(text: str, voice: str, rate: float = 0.9, ssml: bool = False) -> Path:
+    import base64, urllib.request, tempfile
+    try:
+        import opencc
+        text = opencc.OpenCC("t2s").convert(text)
+    except ImportError:
+        pass
+    base = os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip().rstrip("/")
+    if base:
+        return _gateway_tts(text, voice, rate, base)
+    project = subprocess.check_output(["gcloud", "config", "get-value", "project"], text=True).strip()
+    token = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
+    body = {"input": ({"ssml": text} if ssml else {"text": text}), "voice": {"languageCode": "cmn-CN", "name": voice},
+            "audioConfig": {"audioEncoding": "OGG_OPUS", "speakingRate": rate}}
+    req = urllib.request.Request("https://texttospeech.googleapis.com/v1/text:synthesize",
+                                 data=json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + token, "x-goog-user-project": project,
+                                          "Content-Type": "application/json"})
+    data = json.load(urllib.request.urlopen(req, timeout=60))
+    out = Path(tempfile.mkstemp(suffix=".ogg")[1])
+    out.write_bytes(base64.b64decode(data["audioContent"]))
+    return out
+
+def tts_word(hanzi: str, repeat: int, voice: str, engine: str, pinyin: str | None = None) -> Path:
     """Generate TTS audio for one word, read `repeat` times.
 
     For Gemini, prepend a director tag that gets compiled into
@@ -84,12 +150,23 @@ def tts_word(hanzi: str, repeat: int, voice: str, engine: str) -> Path:
     characters (會, 實, 機, 預, 學, ...) aren't mis-read as Japanese kanji.
     """
     transcript = ("。".join([hanzi] * repeat)) + "。"
+    if engine == "gcloud":
+        # Google Cloud TTS (cmn-CN WaveNet/Chirp)：標準普通話播音語料訓練，讀音比 Gemini 穩。
+        # 繁體先轉簡體再送（讀音不變，避免繁體字被誤讀）。voice 例：cmn-CN-Wavenet-A
+        if pinyin:
+            # 用 SSML <phoneme alphabet="pinyin"> 按課本拼音強制讀音（輕聲記作 5）
+            one = f'<phoneme alphabet="pinyin" ph="{pinyin_numbered(pinyin)}">{hanzi}</phoneme>'
+            return gcloud_tts("<speak>" + '<break time="700ms"/>'.join([one] * repeat) + "</speak>", voice, ssml=True)
+        return gcloud_tts(transcript, voice)
     if engine == "gemini":
         text = (
             "[clearly, like a Chinese CCTV news anchor dictating each word "
             "for elementary school students, standard Mandarin pronunciation, "
             "precise tones, at a clear and slightly brisk pace, "
-            "with a brief pause between repetitions] "
+            "with a brief pause between repetitions"
+            + (f"; pronounce it exactly as this pinyin, every syllable and tone: {pinyin}; "
+               "say only the Chinese word, do not read the pinyin aloud" if pinyin else "")
+            + "] "
             + transcript
         )
     else:
@@ -514,17 +591,18 @@ def render_html(spec: dict, date_str: str) -> str:
     )
 
 
-def synth_lesson(lesson: dict, slug: str, voice: str, engine: str, repeat: int) -> int:
+def synth_lesson(lesson: dict, slug: str, voice: str, engine: str, repeat: int, pinyin_hint: bool = False) -> int:
     """Generate (or reuse) audio for each word in a lesson. Returns count of new TTS calls."""
     assets_dir = WEB_ROOT / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
     new_tts = 0
     for w in lesson.get("words", []):
-        h = word_hash(w["hanzi"], voice, engine, repeat)
+        py = w.get("pinyin") if pinyin_hint else None
+        h = word_hash(w["hanzi"], voice, engine, repeat, py)
         audio_filename = f"dictation-{slug}-{h}.ogg"
         audio_dst = assets_dir / audio_filename
         if not audio_dst.exists():
-            src = tts_word(w["hanzi"], repeat, voice, engine)
+            src = tts_word(w["hanzi"], repeat, voice, engine, py)
             shutil.move(str(src), audio_dst)
             new_tts += 1
         w["audio_url"] = f"{URL_PREFIX}/assets/{audio_filename}"
@@ -565,11 +643,12 @@ def main() -> int:
             continue
         print(f"  [{lesson['id']}] {lesson['title']} — {n_words} words", file=sys.stderr)
         for i, w in enumerate(lesson["words"], 1):
-            h = word_hash(w["hanzi"], spec["voice"], spec["engine"], spec["repeat"])
+            h = word_hash(w["hanzi"], spec["voice"], spec["engine"], spec["repeat"],
+                          w.get("pinyin") if spec.get("pinyin_hint") else None)
             cached = (WEB_ROOT / "assets" / f"dictation-{slug}-{h}.ogg").exists()
             print(f"    {i:2d}. {w['hanzi']:6s} {'(cached)' if cached else '(synth)'}",
                   file=sys.stderr)
-        new = synth_lesson(lesson, slug, spec["voice"], spec["engine"], spec["repeat"])
+        new = synth_lesson(lesson, slug, spec["voice"], spec["engine"], spec["repeat"], bool(spec.get("pinyin_hint")))
         total_new_tts += new
 
     print(f"[info] {total_new_tts} new TTS calls (rest cached)", file=sys.stderr)

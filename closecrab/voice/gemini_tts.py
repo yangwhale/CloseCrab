@@ -229,6 +229,10 @@ _TTS_TIMEOUT_MS = int(os.environ.get("TTS_TIMEOUT_MS", "90000"))
 
 def _build_genai_client(api_key: str | None) -> genai.Client:
     http_options = genai_types.HttpOptions(timeout=_TTS_TIMEOUT_MS)
+    # GOOGLE_GEMINI_BASE_URL 设了 → Gemini-API 兼容网关（api key 模式），优先于 Vertex
+    from ..utils.genai_gateway import gateway_client, gateway_enabled
+    if gateway_enabled():
+        return gateway_client(http_options=http_options)
     # Vertex AI 优先 — 从 asia-east1 到 global endpoint 比 aistudio 快 2x
     project = os.environ.get("GOOGLE_CLOUD_PROJECT")
     if project:

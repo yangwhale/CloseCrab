@@ -596,7 +596,9 @@ def main():
     # config/global.gcp_project 兜底（gpu-launchpad-playground，Chris 12-09 定的口径）。
     # 不设的话 gemini_tts 会退回 GEMINI_API_KEY，而那把 key 已经调不了 Gemini（API_KEY_INVALID）。
     # 放在 Python 里而不是 run.sh：run.sh 的 wrapper 一跑好几天，自重启不会重读它。
-    if not os.environ.get("GOOGLE_CLOUD_PROJECT"):
+    # 设了 GOOGLE_GEMINI_BASE_URL（Gemini 走兼容网关、api key 模式）就不兜底：
+    # 兜上 GOOGLE_CLOUD_PROJECT 会让 gemini_tts / tts-generate 这类「有项目就先试 Vertex」的代码绕回 Vertex。
+    if not os.environ.get("GOOGLE_CLOUD_PROJECT") and not os.environ.get("GOOGLE_GEMINI_BASE_URL"):
         try:
             from .constants import get as _gcfg
             _proj = _gcfg("gcp_project", "")

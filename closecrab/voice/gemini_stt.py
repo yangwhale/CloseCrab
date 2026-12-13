@@ -43,6 +43,10 @@ _DEFAULT_PROMPT = (
 
 
 def _build_genai_client(api_key: str | None) -> genai.Client:
+    # GOOGLE_GEMINI_BASE_URL 设了 → Gemini-API 兼容网关（api key 模式），优先于 Vertex
+    from ..utils.genai_gateway import gateway_client, gateway_enabled
+    if gateway_enabled():
+        return gateway_client()
     use_vertex = os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").lower() == "true"
     if use_vertex:
         return genai.Client(

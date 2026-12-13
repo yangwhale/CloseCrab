@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Gemini Image — Text-to-image and image-to-image generation via Google GenAI SDK (Vertex AI)."""
+"""Gemini Image — Text-to-image and image-to-image generation via Google GenAI SDK (Vertex AI).
+
+Gateway mode: when GOOGLE_GEMINI_BASE_URL is set (a Gemini-API-compatible proxy such as
+LiteLLM), the client uses api-key mode with GEMINI_API_KEY and the SDK sends requests to that
+base URL; no GCP project / ADC is needed. Unset = Vertex as before.
+"""
 
 import argparse
 import base64
@@ -18,6 +23,18 @@ MIME_BY_EXT = {
     ".webp": "image/webp",
     ".gif": "image/gif",
 }
+
+
+def make_client():
+    from google import genai
+
+    if os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip():
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        if not api_key:
+            print("Error: GOOGLE_GEMINI_BASE_URL is set but GEMINI_API_KEY is empty", file=sys.stderr)
+            sys.exit(1)
+        return genai.Client(api_key=api_key, vertexai=False)
+    return genai.Client(vertexai=True, project=get_project(), location="global")
 
 
 def get_project():
@@ -63,8 +80,7 @@ def generate_image(prompt, model, aspect, resolution, image_paths=None):
     from google import genai
     from google.genai import types
 
-    project = get_project()
-    client = genai.Client(vertexai=True, project=project, location="global")
+    client = make_client()
 
     contents = []
     if image_paths:
@@ -143,7 +159,7 @@ def main():
             f.write(img_bytes)
 
         # Upload via gcloud to ensure correct Content-Type and bypass gcsfuse delay
-        gcs_dest = f"gs://chris-pgp-host-asia/cc-pages/assets/imagen/{filename}"
+        gcs_dest = f"gs://{os.environ.get('GCS_BUCKET', 'chris-pgp-host-asia')}/cc-pages/assets/imagen/{filename}"
         try:
             subprocess.run([
                 "gcloud", "storage", "cp", tmp_path, gcs_dest,
