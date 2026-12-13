@@ -55,6 +55,15 @@ def test_worker_short_names():
         == ["CC", "KL", "GM", "JS", "AG", "DS", "?"]
 
 
+def test_unlisted_gemini_names_stay_short():
+    from closecrab.utils.model_display import shorten_model_name as s
+    assert s("gemini-4-neon-high") == "Gemini 4"        # 代号 / 档位后缀只留主版本
+    assert s("gemini-4-flash") == "G4F"                  # 标准档位按 G + 版本 + 后缀
+    assert s("gemini-3.5-flash-lite") == "G35FL"
+    assert s("gemini-4.1-pro-preview") == "G41P-prev"
+    assert s("claude-opus-5-5[1m]@default") == "Opus 5.5"
+
+
 def test_feishu_footer_uses_shared_worker_table():
     from closecrab.channels.feishu import FeishuChannel
     card = FeishuChannel._build_progress_card(

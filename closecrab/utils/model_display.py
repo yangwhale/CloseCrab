@@ -63,6 +63,16 @@ def shorten_model_name(raw: str) -> str:
     m = re.fullmatch(r"claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?", base)
     if m:
         return f"{m.group(1).capitalize()} {m.group(2)}.{m.group(3) or 0}{suffix}"
+    # 表里没有的 Gemini：标准档位按规则缩（gemini-4-flash → G4F），其余变体（内部代号、
+    # 思考档位等后缀）一律只留「Gemini 主版本」，跟「Opus 5.5」一样长短。
+    # 2026-12-13 Chris：hulk / tommy 的状态行把整串 gemini 模型 id 打出来，太长。
+    m = re.fullmatch(r"gemini-(\d+)(?:\.(\d+))?-(.+)", base)
+    if m:
+        ver = m.group(1) + (m.group(2) or "")
+        tier = {"flash": "F", "pro": "P", "flash-lite": "FL"}.get(m.group(3))
+        if tier:
+            return f"G{ver}{tier}{suffix}"
+        return f"Gemini {m.group(1)}{'.' + m.group(2) if m.group(2) else ''}{suffix}"
     return name
 
 
