@@ -315,6 +315,75 @@ def publish_step(payload: dict) -> None:
         pass
 
 
+# ── 底部状态行（`cc.status`）：App 聊天页输入栏下面那行小灰字 ─────────────
+#
+# 内容跟飞书进度卡片底部那行一样（耗时 · ctx · 轮次 · worker · 模型），JSON 由
+# `core/app_status.build_app_status` 产出。跟 `cc.bot.state` 分开一个键：那份是「这一轮在干什么」，
+# 一轮结束就没有新内容了；这份空闲时也要在（ctx、轮次、模型），而且字段少、变得慢。
+#
+# 耗时不在里面 —— 给 `started_at`，App 自己每秒算，所以一轮里属性只在 ctx / 轮次变了时才动。
+
+_STATUS_ATTR = "cc.status"
+
+#: 上一次**发出去**（或没连上时记下）的原文。去重用；重连后补发也用它。
+_last_status_text: str | None = None
+_last_status_at: float = 0.0
+#: 同一轮里 ctx / 轮次变化最快多久发一次。比 `cc.bot.state` 的 0.5 秒宽得多：
+#: 这行字一秒变一次谁也不看，信令却是房间里每个人都要收的。
+_STATUS_MIN_INTERVAL = 3.0
+
+
+def publish_status(payload: dict) -> None:
+    """发一份底部状态行。去重 + 限频；`busy` 翻转（开始 / 结束）那一下不限频。
+
+    **没连上也记下来**（不发），连上房间时 `_session` 会补发最后一份 ——
+    启动时那份空闲状态多半就是在连上之前算出来的，不记就丢了，App 要等到下一轮才有这行字。
+    """
+    global _last_status_text, _last_status_at
+    try:
+        text = _json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    except Exception:
+        log.exception("状态行序列化失败，丢弃")
+        return
+    if text == _last_status_text:
+        return
+    now = time.monotonic()
+    prev_busy = None
+    if _last_status_text:
+        try:
+            prev_busy = bool(_json.loads(_last_status_text).get("busy"))
+        except Exception:       # noqa: BLE001
+            prev_busy = None
+    flipped = prev_busy is None or prev_busy != bool(payload.get("busy"))
+    if not flipped and now - _last_status_at < _STATUS_MIN_INTERVAL:
+        return
+    _last_status_text, _last_status_at = text, now
+    # ⚠️ 先记下、再看连没连上。`_session` 那边是先置 `_connected` 再读这份 ——
+    #    两边顺序反过来的话，恰好夹在中间的那一份两边都看不见，就丢了。
+    if not _connected or _loop is None or _loop.is_closed():
+        return
+    try:
+        _loop.call_soon_threadsafe(_spawn_publish_status, text)
+    except RuntimeError:
+        pass
+
+
+def _spawn_publish_status(text: str) -> None:
+    if _room is None or _loop is None:
+        return
+    _loop.create_task(_do_publish_status(text))
+
+
+async def _do_publish_status(text: str) -> None:
+    room = _room
+    if room is None:
+        return
+    try:
+        await room.local_participant.set_attributes({_STATUS_ATTR: text})
+    except Exception as e:      # noqa: BLE001
+        log.warning("发底部状态行失败: %s", e)
+
+
 def _spawn_publish_state(text: str) -> None:
     if _room is None or _loop is None:
         return
@@ -989,6 +1058,10 @@ async def _session(cfg: dict, identity: str) -> None:
     # 写入方，客户端收状态不认发送者，两个人写后到的赢。
 
     _room, _source, _track, _connected = room, source, track, True
+    # 底部状态行补发一次：参与者属性跟着参与者走，重连后是新的参与者，旧值没了；
+    # 启动时那份空闲状态也多半是在连上之前记下的（见 `publish_status`）。
+    if _last_status_text:
+        _spawn_publish_status(_last_status_text)
     # 一连上先静音 —— 这时候没东西可说，不该往外发包。见 `_gate`。
     _gate(False, "刚连上，还没有要说的")
     log.info("LiveKit 输出已连上房间 %s (identity=%s)", room.name, identity)

@@ -76,6 +76,7 @@ from ..core.speech import SPEECH_SUMMARY, SPEECH_VOICE, extract_voice_file, extr
 from ..utils.stt import STTEngine, archive_voice_corpus
 from ..utils.text_chunking import chunk_text_for_outbound
 from ..utils.model_display import shorten_model_name as _shorten_model_name
+from ..utils.model_display import shorten_worker_name as _shorten_worker_name
 
 # 飞书纯文本消息长度上限（飞书 API 实际允许 ~30k，但 4000 与 OpenClaw 对齐，保留缓冲）
 FEISHU_TEXT_CHUNK_LIMIT = 4000
@@ -6034,7 +6035,7 @@ class FeishuChannel(Channel):
         elements.append({"tag": "hr"})
         time_str = f"{elapsed:.0f}s" if elapsed >= 1 else "刚开始"
         wt = u.get("worker_type", "")
-        w_label = {"claude": "CC", "openclaw": "OC", "kilo": "KL", "gemini": "GM", "jetski": "JS", "agy": "AG"}.get(wt, wt[:2].upper() if wt else "?")
+        w_label = _shorten_worker_name(wt)
         # 优先用 sessions.json 里的真实 model（OpenClaw 路径），fallback backbone_model
         m_label = _shorten_model_name(u.get("session_model") or u.get("backbone_model", ""))
         parts = [f"⏱ {time_str}", f"📊 ctx {ctx_pct:.0f}%", f"🔄 T{turns}"]

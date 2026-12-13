@@ -626,6 +626,13 @@ class BotCore:
 
         _publish_bot_state()
 
+        # App 底部那行小灰字（cc.status）：开始时刻给出去，耗时由 App 自己算。
+        # 过程中只在 ctx / 轮次变了时再发（`_on_step` 里，这里先限一道 1 秒、livekit_out 再限 3 秒）。
+        import time as _time
+        _status_started = _time.time()
+        _status_last = [0.0]
+        self.publish_app_status(user_key, busy=True, started_at=_status_started)
+
         # 实时日志：对话开始时创建 log doc，每个 step 实时追加
         # fire-and-forget: 不阻塞 worker.send()，后台写 Firestore
         log_ref = None
@@ -737,6 +744,10 @@ class BotCore:
                     _publish_bot_state()
             except Exception:
                 log.debug("状态机吃事件出错", exc_info=True)
+            _now = _time.monotonic()
+            if _now - _status_last[0] >= 1.0:
+                _status_last[0] = _now
+                self.publish_app_status(user_key, busy=True, started_at=_status_started)
 
             # voice hook: 在 d 还是 raw 的时候, 同时处理两个 voice 信号:
             #   (1) 第一个 tool_use 之前的第一段 text → opening 立即推 TTS
@@ -928,6 +939,9 @@ class BotCore:
                 _publish_bot_state()
             except Exception:
                 log.debug("收尾发 bot 状态失败", exc_info=True)
+            # 底部状态行回到空闲（去掉耗时，ctx / 轮次是这一轮跑完后的值）。
+            # 跟上面一样：无论怎么结束都发，停在「⏱ 还在计时」比不显示更糟。
+            self.publish_app_status(user_key, busy=False)
 
             # 无论成功/异常/中断，都 finalize log doc
             if log_ref:
@@ -1329,12 +1343,28 @@ class BotCore:
         """返回指定用户 worker 的 context 使用情况。"""
         worker = self._workers.get(user_key)
         if worker and worker.is_alive():
-            usage = worker.get_context_usage()
+            usage = dict(worker.get_context_usage() or {})
         else:
             usage = {}
         usage["worker_type"] = self._worker_type
         usage["backbone_model"] = self._backbone_model
         return usage
+
+    def publish_app_status(self, user_key: str = "", *, busy: bool = False,
+                           started_at: Optional[float] = None) -> None:
+        """发 App 底部那行状态（`cc.status`，见 `core/app_status.py`）。
+
+        `user_key` 空 ＝ 会话主人（`session_key()`）—— LiveKit 通道启动时发空闲那份用。
+        ⚠️ 这一路是旁路：任何异常都吞掉留 debug，**绝不能**影响回答。
+        """
+        try:
+            from closecrab.core.app_status import build_app_status
+            from closecrab.voice.bot_voice_client import get_client
+            uk = user_key or self.session_key()
+            usage = self.get_context_usage(uk) or {}
+            get_client().publish_status(build_app_status(usage, busy=busy, started_at=started_at))
+        except Exception:
+            log.debug("发底部状态行失败", exc_info=True)
 
     def _spawn_density_scoring_task(
         self, log_id: str, user_text: str, assistant_text: str

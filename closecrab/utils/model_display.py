@@ -64,3 +64,14 @@ def shorten_model_name(raw: str) -> str:
     if m:
         return f"{m.group(1).capitalize()} {m.group(2)}.{m.group(3) or 0}{suffix}"
     return name
+
+
+#: worker_type → 状态行上的两字母简称（飞书进度卡片底部、App 底部那行共用）。
+_WORKER_SHORT = {"claude": "CC", "openclaw": "OC", "kilo": "KL", "gemini": "GM",
+                 "jetski": "JS", "agy": "AG"}
+
+
+def shorten_worker_name(worker_type: str) -> str:
+    """worker_type → 简称。表里没有的取前两个字母大写；空串给 "?"（跟飞书卡片原来一样）。"""
+    wt = worker_type or ""
+    return _WORKER_SHORT.get(wt, wt[:2].upper() if wt else "?")

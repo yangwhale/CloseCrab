@@ -404,6 +404,12 @@ class LiveKitChannel(Channel):
     def attach(self) -> None:
         """挂到 livekit_out 那条唯一的房间连接上。要在它连房间之前调（main.py 里在语音 client 启动前）。"""
         livekit_out.add_room_handler(self._register)
+        # App 底部那行小灰字（`cc.status`）先给一份空闲的：ctx · 轮次 · worker · 模型。
+        # 这时候多半还没连上房间 —— livekit_out 会记下来，连上时补发（见 `publish_status`）。
+        # 之后每一轮的开始 / 过程 / 结束由 BotCore 发（`_handle_message_locked`）。
+        publish = getattr(self._core, "publish_app_status", None)
+        if callable(publish):
+            publish(busy=False)
 
     def _register(self, room) -> None:  # noqa: ANN001
         """【livekit 线程】每次连上房间（含重连）回调一次：在新 room 上注册两个流处理器。"""

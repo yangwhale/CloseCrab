@@ -206,3 +206,22 @@ result      subtype=success              num_turns=2
 旧值至少是真的发生过的。
 
 字段语义变了（不是新增）就把 `v` 加一。
+
+## 附：底部状态行 `cc.status`（2026-12-13 加）
+
+跟 `cc.bot.state` **分开一个键**：那份讲「这一轮在干什么」，一轮结束就没有新内容；
+这份是 App 聊天页输入栏下面那行小灰字，内容同飞书进度卡片底部那行
+（`⏱ 45s · 📊 ctx 74% · 🔄 T40 · 👷 CC · 🧠 Opus 5.5`），**空闲时也要在**。
+
+| 字段 | 类型 | 含义 |
+|---|---|---|
+| `busy` | bool | 这一轮在不在跑 |
+| `started_at` | float \| null | 这一轮开始的 epoch 秒；空闲时 null。**客户端用它本地算耗时**，服务端不每秒推 |
+| `ctx_pct` | int | 上下文占用百分比（worker 的 `usage_pct` 四舍五入） |
+| `turns` | int | 会话轮次（`turns`） |
+| `worker` | string | worker 简称：CC / OC / KL / GM / JS / AG，其余取前两字母大写 |
+| `model` | string | 模型简称（`shorten_model_name`，优先 worker 实际在用的 `session_model`） |
+
+产出：`closecrab/core/app_status.py`；发送：`livekit_out.publish_status()`（去重；同一轮内
+3 秒限频，`busy` 翻转不限频；没连上先记下、连上补发）。
+
