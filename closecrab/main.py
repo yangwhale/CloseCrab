@@ -672,6 +672,7 @@ def main():
         if memory_index.exists():
             try:
                 memory_content = memory_index.read_text(encoding="utf-8")
+                # 这行标题是 jetski_acp._MEMORY_MARKER 的切分点（规则段 / 记忆段分开算哈希），改了两边一起改
                 system_prompt += (
                     f"\n\n## Auto Memory（与其他 bot 共享）\n"
                     f"以下是持久化记忆索引，由所有 bot 共同维护。\n\n"
