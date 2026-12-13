@@ -20,7 +20,8 @@ are inherited from GeminiACPWorker. What differs:
 
   - spawn: `<cli> acp --is_google_internal --dangerously-skip-permissions`
   - system prompt: passed via session `_meta.antigravity.systemPrompt.append`
-    (advertised in initialize) instead of a GEMINI.md file
+    (advertised in initialize) instead of a GEMINI.md file, on session/new
+    only (see _session_meta / _try_load_session for why not on load)
   - MCP: Jetski loads ~/.gemini/jetski/mcp_config.json itself
   - model: `session/set_model` after the session exists, only if the id is
     in the server's availableModels (Firestore ids from other workers are
@@ -30,6 +31,8 @@ are inherited from GeminiACPWorker. What differs:
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import shutil
@@ -103,6 +106,32 @@ _CMD_TIMEOUT = float(os.environ.get("JETSKI_CMD_TIMEOUT", "300"))
 _LONG_RUNNING_TOOLS = {"schedule", "invoke_subagent", "manage_subagents", "swarm",
                        "run_workflow", "manage_task"}
 
+# systemPrompt.append 的服务端语义（读 ACP server 源码确认）：
+#   - 只有 append，没有 replace / override 之类的覆盖字段；
+#   - session/new 时传的那份随会话保存，之后每轮都带上，改不了；
+#   - session/load 时再传，是另一层每轮合并的 overlay，和保存的那份只按「整段字节相等」去重。
+# 所以 load 时传一份哪怕只差一个字（MEMORY.md 索引改了一行）的提示词，会话里就叠成两整份，
+# 前缀缓存也跟着碎。结论：只在 session/new 时传；load 时不传，靠本地记下的哈希判断要不要新建会话。
+#
+# main.py 把 MEMORY.md 索引拼在这行标题之后（GBrain 索引再往后）。标题之前是 CloseCrab 规则
+# （频道风格、身份、Team 角色……），之后是几乎每天都变的记忆索引。两段分开算哈希。
+_MEMORY_MARKER = "\n\n## Auto Memory（与其他 bot 共享）\n"
+# 规则段变了以后，load 旧会话怎么办：
+#   new（默认）—— 新建会话。旧会话冻结的是旧规则，不新建就永远用不上新规则；代价是丢掉旧会话上下文。
+#   keep        —— 照常 load，继续用建会话时那版规则，等主人自己 /end 再换。
+_PROMPT_CHANGE_POLICY = os.environ.get("JETSKI_PROMPT_CHANGE", "new").strip().lower()
+_PROMPT_RECORD_MAX = 200
+
+
+def _prompt_hashes(prompt: str) -> tuple[str, str]:
+    """返回 (规则段哈希, 记忆段哈希)。服务端会 TrimSpace，这里也去掉首尾空白再算。"""
+    rules, _, memory = (prompt or "").partition(_MEMORY_MARKER)
+
+    def h(x: str) -> str:
+        return hashlib.sha256(x.strip().encode("utf-8")).hexdigest()[:16]
+
+    return h(rules), h(memory)
+
 
 class JetskiACPWorker(GeminiACPWorker):
 
@@ -142,9 +171,60 @@ class JetskiACPWorker(GeminiACPWorker):
     # ── spawn / session ──────────────────────────────────────────
 
     def _session_meta(self) -> dict:
+        # 只给 session/new 用，load 时传会叠出第二份（见 _MEMORY_MARKER 上方的说明）。
         if not self._system_prompt:
             return {}
         return {"_meta": {"antigravity": {"systemPrompt": {"append": self._system_prompt}}}}
+
+    def _prompt_record_path(self) -> Path:
+        return Path.home() / ".closecrab" / "acp-session-prompts" / f"{self._bot_name or 'default'}.json"
+
+    def _read_prompt_records(self) -> dict:
+        try:
+            return json.loads(self._prompt_record_path().read_text())
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            log.warning(f"读取会话提示词哈希记录失败: {e}")
+            return {}
+
+    def _record_session_prompt(self, session_id: str):
+        """记下这个会话建立时用的提示词哈希——那份会被服务端冻结在会话里。"""
+        rules, memory = _prompt_hashes(self._system_prompt)
+        records = self._read_prompt_records()
+        records.pop(session_id, None)
+        records[session_id] = {"rules": rules, "memory": memory, "ts": int(time.time())}
+        records = dict(list(records.items())[-_PROMPT_RECORD_MAX:])
+        path = self._prompt_record_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(records, indent=1))
+            tmp.replace(path)
+        except OSError as e:
+            log.warning(f"写会话提示词哈希记录失败: {e}")
+
+    def _prompt_allows_load(self, target_id: str) -> bool:
+        """load 前比对建会话时的提示词哈希。返回 False 表示该新建会话。"""
+        rec = self._read_prompt_records().get(target_id)
+        if rec is None:
+            # 这条记录机制之前建的会话：不知道冻结的是哪版，但它一定已经带着一份
+            # （session/new 一直都传），所以照常 load、不再追加就是对的。
+            log.info(f"Jetski session {target_id}: 没有建会话时的提示词记录，照常 load（不再追加提示词）")
+            return True
+        rules, memory = _prompt_hashes(self._system_prompt)
+        if rec.get("rules") != rules:
+            if _PROMPT_CHANGE_POLICY == "keep":
+                log.warning(f"Jetski session {target_id}: CloseCrab 规则自建会话后已变，"
+                            f"JETSKI_PROMPT_CHANGE=keep，继续用旧规则 load")
+                return True
+            log.warning(f"Jetski session {target_id}: CloseCrab 规则自建会话后已变，新建会话以用上新规则"
+                        f"（想保留旧会话设 JETSKI_PROMPT_CHANGE=keep）")
+            return False
+        if rec.get("memory") != memory:
+            log.warning(f"Jetski session {target_id}: MEMORY.md 索引自建会话后已变，照常 load，"
+                        f"会话里仍是建会话时那版索引（具体记忆文件模型可以自己读）")
+        return True
 
     def _write_gemini_md(self):
         pass
@@ -233,11 +313,13 @@ class JetskiACPWorker(GeminiACPWorker):
         self._current_model = models.get("currentModelId", self._current_model)
 
     async def _try_load_session(self, target_id: str, mcp_servers: list) -> bool:
+        if not self._prompt_allows_load(target_id):
+            return False
+        # 不带 systemPrompt.append：会话里已经冻结着建会话时那份。
         resp = await self._rpc("session/load", {
             "cwd": self._gemini_cwd,
             "mcpServers": self._load_mcp_servers(),
             "sessionId": target_id,
-            **self._session_meta(),
         }, timeout=90)
         if resp and "error" not in resp:
             result = resp.get("result", {})
@@ -268,6 +350,7 @@ class JetskiACPWorker(GeminiACPWorker):
         self._acp_session_id = result["sessionId"]
         self._session_id = self._acp_session_id
         self._ctx_used = 0
+        self._record_session_prompt(self._acp_session_id)
         log.info(f"Jetski session created: {self._acp_session_id} model={self._current_model}")
         return True
 
