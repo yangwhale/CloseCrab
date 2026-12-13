@@ -63,8 +63,7 @@ def shorten_model_name(raw: str) -> str:
     m = re.fullmatch(r"claude-(opus|sonnet|haiku)-(\d+)(?:-(\d+))?", base)
     if m:
         return f"{m.group(1).capitalize()} {m.group(2)}.{m.group(3) or 0}{suffix}"
-    # 表里没有的 Gemini：标准档位按规则缩（gemini-4-flash → G4F），其余变体（内部代号、
-    # 思考档位等后缀）一律只留「Gemini 主版本」，跟「Opus 5.5」一样长短。
+    # 表里没有的 Gemini：标准档位按规则缩（gemini-4-flash → G4F），其余变体显示变体名。
     # 2026-12-13 Chris：hulk / tommy 的状态行把整串 gemini 模型 id 打出来，太长。
     m = re.fullmatch(r"gemini-(\d+)(?:\.(\d+))?-(.+)", base)
     if m:
@@ -72,7 +71,12 @@ def shorten_model_name(raw: str) -> str:
         tier = {"flash": "F", "pro": "P", "flash-lite": "FL"}.get(m.group(3))
         if tier:
             return f"G{ver}{tier}{suffix}"
-        return f"Gemini {m.group(1)}{'.' + m.group(2) if m.group(2) else ''}{suffix}"
+        # 带变体名的（gemini-<版本>-<变体>[-<思考档>]）显示变体名，思考档缩成一个字母：
+        # 「<变体> H」。Chris 12-13：要看出用的是哪个变体，不要笼统写「Gemini 4」。
+        parts = m.group(3).split("-")
+        effort = {"high": "H", "medium": "M", "low": "L", "minimal": "Min"}.get(parts[-1]) if len(parts) > 1 else None
+        variant = "-".join(parts[:-1] if effort else parts).capitalize()
+        return f"{variant}{' ' + effort if effort else ''}{suffix}"
     return name
 
 
