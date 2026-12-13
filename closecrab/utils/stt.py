@@ -391,11 +391,17 @@ class STTEngine:
         from google import genai
         from google.genai import types
 
-        client = genai.Client(
-            vertexai=True,
-            project=self._project,
-            location="global",
-        )
+        from .genai_gateway import gateway_client, gateway_enabled
+
+        if gateway_enabled():
+            # GOOGLE_GEMINI_BASE_URL 设了 → 走 Gemini-API 兼容网关（api key 模式），不碰 Vertex
+            client = gateway_client()
+        else:
+            client = genai.Client(
+                vertexai=True,
+                project=self._project,
+                location="global",
+            )
 
         with open(file_path, "rb") as f:
             audio_bytes = f.read()

@@ -67,9 +67,14 @@ Send that URL to the user.
 | `pause_seconds` | `5` | **Default value pre-filled in the page's input box** — user can change it live (1-60s) without regenerating. Pick a sensible default for the typical student. |
 | `repeat` | `2` | How many times each word is read. Standard dictation reads twice. (Baked into each word's ogg; not adjustable client-side.) |
 | `voice` | `erinome` | **Verified by Chris (2026-05-23) as the best Gemini voice for 繁體中文 dictation** — sounds like a CCTV news anchor. The only "Clear"-tagged female voice in Gemini's 30. Don't change unless explicitly asked. |
-| `engine` | `gemini` | `edge` is also supported (`voice: zh-TW-HsiaoChenNeural`) but lacks emotion — Chris prefers gemini+erinome. |
+| `engine` | `gemini` | `edge` is also supported (`voice: zh-TW-HsiaoChenNeural`) but lacks emotion — Chris prefers gemini+erinome. `gcloud` = Google Cloud TTS (`voice` e.g. `cmn-CN-Wavenet-A`): trained on standard Mandarin, steadier pronunciation; 繁體 is converted to 简体 before sending. |
+| `pinyin_hint` | `false` | `true` → each word's `pinyin` forces pronunciation: `gcloud` uses SSML `<phoneme alphabet="pinyin">` (neutral tone = 5), `gemini` gets the pinyin in its director tag. Part of the audio cache key. |
 | `title` | `聽寫-MMDD` | Chinese display name shown on the page (h1 + browser tab). |
 | `slug` | _(none)_ | Optional ASCII slug for the URL. If omitted, URL is `dictation-{timestamp}.html`. |
+
+**Gateway mode**: with `GOOGLE_GEMINI_BASE_URL` set, `gcloud` goes to `$GOOGLE_GEMINI_BASE_URL/v1/audio/speech`
+(OpenAI-compatible, key `GEMINI_API_KEY`, model `$CLOUD_TTS_GATEWAY_MODEL`, default `cloud-tts`) instead of
+calling Cloud TTS with gcloud credentials; `gemini` follows tts-generator's gateway mode.
 
 ### What the generated HTML contains
 
