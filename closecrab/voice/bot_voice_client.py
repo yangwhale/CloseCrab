@@ -6,7 +6,7 @@
 
     说一段话        say / interrupt / wait_idle / hint_allowed / live_listeners
     播放控制        control / progress（飞书五个按钮、App、手表、语音口令共用）
-    状态和步骤      publish_state / publish_step
+    状态和步骤      publish_state / publish_step / publish_status
     起停 / 查询     start / stop / enable / disable / online
 
 ## 这一层**只转调，不改行为**（第 1 步）
@@ -345,6 +345,10 @@ class BotVoiceClient:
     def publish_step(self, step: dict) -> None:
         """发一条过程步骤（cc.bot.step）。不可靠档，丢了就丢了。"""
         _lko().publish_step(step)
+
+    def publish_status(self, status: dict) -> None:
+        """发 App 底部那行状态（cc.status：ctx · 轮次 · worker · 模型，忙时带开始时刻）。去重限频在底下。"""
+        _lko().publish_status(status)
 
     # ── 查询 ────────────────────────────────────────────────────────────
 
