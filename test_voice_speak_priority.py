@@ -5,7 +5,7 @@
        它不该出声**（老实现只是让它排在后面，回复一播完照样冒出来）。
     ② 正式输出之间**严格排队**：上一条没播完，下一条不许顶掉它
        （老 `wait_playout` 只有一个总时限，实测抓到 181 秒的回复在 191 秒
-        被放行，正播着就被下一条盖掉）。
+        被放行，正播着就被下一条盖掉）。**暂停着也不许**（2026-12-14 晚）。
 
 ⛔ 每条规则都配一个**反例**。只测「该丢的丢了」是不够的 ——
    一个永远返回 False 的闸门也能全绿，而它会把所有提示音都吞掉。
@@ -93,6 +93,9 @@ class FakeP:
         self.n += 1
         return self.n <= self.busy_ticks
 
+    # ⚠️ 真的 `UnifiedPlayer.is_paused` 是 **@property**（`wait_playout` 按属性读）。
+    #    这里原来写成方法 —— 绑定方法永远为真，于是每次都被当成「暂停中」，规则② 那条一直是红的。
+    @property
     def is_paused(self):
         return self.paused
 
@@ -124,13 +127,43 @@ def t_wait_playout():
         check("反例：位置卡住不动 → 放行，不焊死队列", dt < 3.0,
               f"等了 {dt:.2f}s，卡死判据是 0.3s")
 
-        # ③ 用户按了暂停 → 立刻放行（他自己按的）
-        playback._STALL_LIMIT = saved_stall
-        playback._player = FakeP(busy_ticks=10 ** 9, advancing=True, paused=True)
+        # ③ 用户按了暂停 → **接着等，不放下一条**（2026-12-14 晚改；原来是「立刻放行」，
+        #    放行后下一段 begin_live 把停着的这段顶掉 —— Chris 21:51「没法暂停，非得一直播到结束」）。
+        #    停着的时间不算卡死、也不算进兜底上限；继续后播完才返回。
+        playback._STALL_LIMIT = 0.3
+        fp = FakeP(busy_ticks=10 ** 9, advancing=True, paused=True)
+        playback._player = fp
+
+        async def pause_then_resume_then_finish():
+            task = asyncio.create_task(playback.wait_playout(0.1))   # 兜底上限 max(0.2, 60.1) 秒
+            await asyncio.sleep(1.0)
+            still_waiting = not task.done()
+            fp.paused = False                     # 继续
+            fp.busy_ticks = fp.n + 3              # 再播一会儿就播完
+            await asyncio.wait_for(task, 3.0)
+            return still_waiting
+
         t0 = time.monotonic()
-        asyncio.run(playback.wait_playout(5.0))
+        waited = asyncio.run(pause_then_resume_then_finish())
         dt = time.monotonic() - t0
-        check("用户暂停 → 立刻放行", dt < 1.0, f"等了 {dt:.2f}s")
+        check("⭐ 用户暂停 → 接着等，不放下一条（停 1 秒、卡死判据 0.3 秒也不算卡死）", waited,
+              "暂停时就返回了 —— 下一段会把停着的这段顶掉")
+        check("继续以后播完才返回", 1.0 <= dt < 3.0, f"用了 {dt:.2f}s")
+
+        # ③' 反例：暂停中被打断（barge-in 让播放器 IDLE）→ 立刻返回，队列不焊死
+        fp2 = FakeP(busy_ticks=10 ** 9, advancing=True, paused=True)
+        playback._player = fp2
+
+        async def pause_then_barge_in():
+            task = asyncio.create_task(playback.wait_playout(5.0))
+            await asyncio.sleep(0.3)
+            fp2.busy_ticks = 0                    # interrupt_playback → stop_playback → IDLE
+            await asyncio.wait_for(task, 1.0)
+
+        t0 = time.monotonic()
+        asyncio.run(pause_then_barge_in())
+        dt = time.monotonic() - t0
+        check("反例：暂停中被打断 → 立刻返回", dt < 1.0, f"等了 {dt:.2f}s")
     finally:
         playback._player = saved_player
         playback._STALL_LIMIT = saved_stall

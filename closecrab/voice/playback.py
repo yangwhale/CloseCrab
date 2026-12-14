@@ -289,13 +289,18 @@ async def wait_playout(timeout: float) -> None:
     时限到了就放行下一条，**于是正播着的正式回复被下一条顶掉**。
     这正是现场那句「上一个还没说完呢，新的输出来了就把人家给打断」。
 
-    ⛔ 但也不能干脆不设上限：用户按了暂停就走开的话，整条队列会永远卡住。
-
-    ⭐ 所以把「一个时限」拆成**两个判据**，各管各的：
-      · **暂停** ——&nbsp;立刻放行（用户自己按的，他知道自己在干嘛）
-      · **卡死** ——&nbsp;位置连着 15 秒没动，判定这段废了，放行
+    所以把「一个时限」拆成判据，各管各的：
+      · **卡死** ——&nbsp;位置连着 15 秒没动（而且不是暂停着），判定这段废了，放行
+      · **暂停** ——&nbsp;**接着等，暂停的时间不算**（见下）
     只要还在往前播，就一直等下去。`timeout` 退化成一个兜底上限，
     给得很宽（音频长度的两倍 ＋ 60s），正常永远走不到。
+
+    ⭐⭐ 2026-12-14 晚改：暂停**不再放行下一条**。原来（09-16 起）暂停是「立刻放行，用户自己按的」——
+    放行之后下一段 `begin_live` 立刻开播、把停着的这段顶掉，**暂停等于跳到下一段**。
+    合成流水线（12-14）上线后后面几乎总排着段，这就成了 Chris 21:51「没法暂停，非得一直播到结束」
+    的服务端那一半（App 那一半见 agent-starter-swift `CCPlaybackRules`）。
+    「暂停了就走开、队列卡住」不用担心：新一轮用户输入走 `barge_in` → `interrupt_playback`
+    → 播放器 IDLE，这里 `is_busy()` 为假立刻返回；停止按钮同理。
 
     ⚠️ 提示音（transient）没有位置可报，`progress()` 对它返回 None ——
     这种拿不到位置的情况**退回老行为**（只看 is_busy ＋ 兜底上限），
@@ -306,6 +311,7 @@ async def wait_playout(timeout: float) -> None:
     waited = 0.0
     stalled = 0.0
     last_pos = None
+    said_paused = False
     while waited < hard:
         # 用 is_busy 而不是 progress —— 提示音没有位置可报，progress 对它返回
         # None，拿它判就会立刻放行，下一条把还没播完的提示音顶掉。
@@ -315,11 +321,16 @@ async def wait_playout(timeout: float) -> None:
         #   `UnifiedPlayer.is_paused` 是 **@property**，不是方法 ——
         #   于是每一次 wait_playout 都抛 TypeError，`_do_speak` 半路崩掉，
         #   `_speak_consumer` 记一条 ERROR 就**接着放下一条**。
-        #   ⭐⭐ 表现出来就是：一段 345 秒的正式回复播到 31.8 秒被提示音顶掉。
-        #   而它伪装成了「闸门没拦住」—— 前后修过两轮闸门，全修错了地方。
         if p.is_paused:
-            log.info("等播完：用户暂停中，放行下一条")
-            return
+            if not said_paused:
+                log.info("等播完：用户暂停中，接着等（不放下一条）")
+                said_paused = True
+            stalled = 0.0            # 停着位置当然不动，不算卡死
+            await asyncio.sleep(0.1)
+            continue                 # 也不算进兜底上限
+        if said_paused:
+            log.info("等播完：用户继续了")
+            said_paused = False
         pr = p.progress()
         pos = pr[0] if pr else None
         if pos is None:
