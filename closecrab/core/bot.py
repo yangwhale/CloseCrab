@@ -203,7 +203,7 @@ class BotCore:
         from .playback_commands import is_control_reply
         route = ""
         if not is_control_reply(result):
-            # 语音模式（App 按住说话）先念：统一播放器收下的话，回复文字由它在开播时推进
+            # 语音模式（App 按住说话）先念：统一播放器收下的话，回复文字在它收下那一刻就推进
             # App 聊天框（ccr-<fid>），这里再发一遍就是同一句两个气泡。没收下才发文字。
             route = await self.speak_reply(msg, str(result))
         if route != "player":
@@ -235,7 +235,7 @@ class BotCore:
         """主通道显示完一轮回复之后调：先按语音模式念（`speak_reply`），
         `shown` 给了（这一轮是主人在主通道私聊里发的，或 inbox 触发的）就再同步到其他通道。
 
-        念了且统一播放器收下的，回复文字由播放器开播时推进 App（`publish_reply_text`），
+        念了且统一播放器收下的，回复文字在播放器收下那一刻就推进 App（`publish_reply_text`，不等轮到它念），
         这里再发一遍就是同一句两个气泡，所以只在没进播放器时发。
         `speech` 透传给 `speak_reply`（inbox 那条路用）；`origin` 是这一轮从哪条路来的，
         不给就取 `msg.metadata["source"]`，再不行用 `msg.channel_type`。
@@ -335,12 +335,15 @@ class BotCore:
         if not text or not text.strip():
             return ""
         fid = f"{int(_time.time() * 1000):x}"  # 这次播报的 buffer 标识 (落盘 + 重播)
+        # 这段回复属于哪一轮（`_handle_message_locked` 记在消息上）。不是某一轮的回复
+        # （后台子 agent 跑完的回报、提示）就是空串 —— App 认作「不属于任何一轮」，不拿它去猜。
+        turn_log = str((msg.metadata.get("turn_log") if msg is not None else "") or "")
         route = ""
         vc = None
         try:
             from ..voice.bot_voice_client import get_client
             vc = get_client()
-            route = vc.say_route(text, fid=fid)
+            route = vc.say_route(text, fid=fid, turn_log=turn_log)
         except Exception:
             log.debug("say_route 失败", exc_info=True)
         streaming = route == "player"
@@ -641,6 +644,10 @@ class BotCore:
         # 没开 Firestore 时也给一个（只在内存里，`mem-` 开头），App 照样能看正在跑的这一轮。
         import uuid as _uuid
         turn_log_id = log_ref.id if log_ref is not None else f"mem-{_uuid.uuid4().hex[:20]}"
+        # 记到消息上：这一轮的回复交给播放器 / App 时（`speak_text` → `publish_reply_text`）带上它，
+        # App 按它把回复气泡挂到这一轮的「步骤」图标上，不再按到达先后猜（2026-12-14）。
+        if isinstance(msg.metadata, dict):
+            msg.metadata["turn_log"] = turn_log_id
         from closecrab.core import step_format as _sf
         from closecrab.core.turn_steps import get_store as _get_turn_store
         _turn_store = _get_turn_store()

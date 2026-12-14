@@ -328,6 +328,8 @@ def test_non_feishu_primary_app_text_reaches_botcore_and_reply_back_to_app():
                             m.content), m.content
         assert m.metadata["source"] == "closecrab-app" and m.metadata["voice"] is False
         assert env.replies == [env.reply_text]
+        # 回复带上这一轮的日志 id，App 按它挂「步骤」图标（2026-12-14）
+        assert env.reply_logs == ["log-T1"]
     finally:
         env.close()
 
@@ -406,6 +408,20 @@ def test_livekit_reply_publishes_to_app(monkeypatch):
     ch = L.LiveKitChannel(types.SimpleNamespace(loop=None))
     asyncio.run(ch._reply("[casually] 好"))
     assert got and got[0][0] == "[casually] 好" and re.fullmatch(r"[0-9a-f]+", got[0][1])
+
+
+def test_livekit_reply_carries_turn_log(monkeypatch):
+    """`_make_msg` 的回复闭包把 metadata["turn_log"] 交给 publish_reply_text(log=)（2026-12-14）。"""
+    from closecrab.voice import livekit_out as M
+    got = []
+    monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append(kw))
+    ch = L.LiveKitChannel(types.SimpleNamespace(loop=None, session_key=lambda: "closecrab-app"))
+    m = ch._make_msg("x", "x", voice=False, source="closecrab-app")
+    m.metadata["turn_log"] = "LOGa"
+    asyncio.run(m.reply("好"))
+    m2 = ch._make_msg("y", "y", voice=False, source="closecrab-app")
+    asyncio.run(m2.reply("好"))                 # 没跑过一轮（没有 turn_log）→ 空串
+    assert got == [{"source": "app", "log": "LOGa"}, {"source": "app", "log": ""}]
 
 
 def test_publish_to_other_devices_skips_sender_and_bots(monkeypatch):

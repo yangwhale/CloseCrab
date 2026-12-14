@@ -54,7 +54,7 @@ import logging
 import os
 import tempfile
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from .base import Channel
 from ..core.speech import SPEECH_VOICE
@@ -471,7 +471,7 @@ class LiveKitChannel(Channel):
     # ── 交给 BotCore ──────────────────────────────────────────────────────
 
     def _make_msg(self, content: str, display_text: str, *, voice: bool, source: str) -> UnifiedMessage:
-        return UnifiedMessage(
+        msg = UnifiedMessage(
             channel_type="livekit",
             user_id=self._core.session_key(),
             content=content,
@@ -481,15 +481,19 @@ class LiveKitChannel(Channel):
             metadata={"source": source, "voice": voice, "display_text": display_text,
                       "speech": SPEECH_VOICE if voice else None},
         )
+        # 回复带上这一轮的日志 id（BotCore 跑这一轮时记在 metadata["turn_log"]），App 按它挂「步骤」图标。
+        msg.reply = lambda text: self._reply(text, log=str(msg.metadata.get("turn_log") or ""))
+        return msg
 
     async def _submit_text(self, text: str) -> None:
         """【BotCore 的 loop】一条 App 文字 → BotCore。"""
         msg = self._make_msg(_chat_content(text, _hkt_now()), text, voice=False, source="closecrab-app")
         await self._core.submit_from_channel(msg, self)
 
-    async def _reply(self, text: str) -> None:
-        """BotCore 自己跑这一轮时（没有通道接），回复回到 App 聊天框（bot 一侧）。"""
-        livekit_out.publish_reply_text(text, f"{int(time.time() * 1000):x}", source="app")
+    async def _reply(self, text: str, log: Optional[str] = None) -> None:
+        """BotCore 自己跑这一轮时（没有通道接），回复回到 App 聊天框（bot 一侧）。
+        `log`：这一轮的日志 id（`_make_msg` 那个闭包给）。"""
+        livekit_out.publish_reply_text(text, f"{int(time.time() * 1000):x}", source="app", log=log)
 
     # ── 文字 ──────────────────────────────────────────────────────────────
 

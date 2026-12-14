@@ -173,7 +173,8 @@ def test_unknown_outlet_raises(mods):
 def test_say_goes_to_unified_player(mods):
     c = client_with(FakePlayback())
     assert c.say("[happy] 你好", fid="f1", backend="qwen3") is True
-    assert mods.dvs.calls == [("stream_speak_text", ("[happy] 你好",), {"fid": "f1", "backend": "qwen3"})]
+    assert mods.dvs.calls == [("stream_speak_text", ("[happy] 你好",),
+                               {"fid": "f1", "backend": "qwen3", "turn_log": None})]
     assert mods.zsv.calls == []        # 播放器收下了就不碰 Zello
 
 

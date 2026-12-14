@@ -2250,14 +2250,10 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
         _tts_active = False
         return
 
-    # 一条完整回复（有 fid）开播时，文字也进 App 聊天框（工具提示音那一档不发）。
-    # LiveKit 这一路不在线也调：publish_reply_text 先记 App 聊天影子（断线补拉用），没连上就不发。
-    if fid:
-        try:
-            from . import livekit_out
-            livekit_out.publish_reply_text(text, fid)
-        except Exception:
-            log.debug("回复文字发 App 失败", exc_info=True)
+    # 回复文字**不在这里**发：2026-12-14 起挪到 `stream_speak_text` 收下这一段的那一刻
+    # （`_publish_reply_text_now`）。这里是串行队列轮到它才进来的，前面一段 TTS 卡住
+    # （12-14 15:30 Gemini 连回 0 字节、Qwen3 兜底连不上，一段卡了 258 秒），后面几轮的回复文字
+    # 全被压着出不来。声音归声音、文字归文字。
 
     def _fanout(stereo: bytes) -> None:
         playback.feed(stereo)
@@ -2451,7 +2447,28 @@ async def _enqueue_speak(text: str, fid: str = "", backend: str = ""):
     log.debug("TTS 入队 (%s, qsize=%d): %s", tag, _speak_queue.qsize(), text[:30])
 
 
-def stream_speak_text(text: str, fid: str = "", backend: str = "") -> bool:
+def _publish_reply_text_now(text: str, fid: str, turn_log: str | None) -> None:
+    """播放器收下一条完整回复（有 fid）的那一刻，文字立刻进 App 聊天框（`ccr-<fid>`）。
+
+    **不等轮到它念**（2026-12-14，Chris：「声音归声音，文字归文字，不能因为还没轮到它发声，
+    就连文字也不推。」）。原来在 `_do_speak` 开播时才发，而 `_do_speak` 是单 consumer 串行的：
+    12-14 15:30:31 那段回复的第 2 批 Gemini 连回 0 字节、Qwen3 兜底 120 秒连不上，
+    一段卡了 258 秒，后面五条回复（15:30:35 / 39、15:31:33 / 35、15:32:10）的文字跟着在队里压了 4 分多钟。
+
+    声音照旧排队按顺序念；App 先画气泡，等这段开播（`cc.playback.progress` 的 fid 对上）
+    或整段音频到了（`cc.reply-audio`）再亮播放控制。LiveKit 不在线也调（先记聊天影子）。
+    """
+    if not fid:
+        return
+    try:
+        from . import livekit_out
+        livekit_out.publish_reply_text(text, fid, log=turn_log, queued=True)
+    except Exception:
+        log.debug("回复文字发 App 失败", exc_info=True)
+
+
+def stream_speak_text(text: str, fid: str = "", backend: str = "",
+                      turn_log: str | None = None) -> bool:
     """【飞书/LiveKit 线程调用】流式直生 TTS 推给**所有在线出口**念。线程安全。
 
     一个出口都不在线 / sidecar 未启动 → 静默返回 False (不主动建连, 不费劲)。
@@ -2493,12 +2510,19 @@ def stream_speak_text(text: str, fid: str = "", backend: str = "") -> bool:
         return False
     try:
         asyncio.run_coroutine_threadsafe(_enqueue_speak(text, fid, backend=backend), loop)
-        if fid and _feishu_ref is not None and _feishu_loop is not None and _feishu_chat_id:
-            _notify_feishu_voice_card(fid)
-        return True
     except Exception:
         log.exception("stream_speak_text 跨线程调度失败")
         return False
+    # 收下了：文字现在就发，不等排到它念（见 `_publish_reply_text_now`）。
+    # `turn_log`：这段属于哪一轮（空串＝不属于任何一轮，None＝调用方不知道），随文字一起给 App。
+    _publish_reply_text_now(text, fid, turn_log)
+    try:
+        if fid and _feishu_ref is not None and _feishu_loop is not None and _feishu_chat_id:
+            _notify_feishu_voice_card(fid)
+    except Exception:
+        # 已经入队、文字也发了：飞书那张进度卡片挂不上不改「收下了」—— 否则调用方会再补发一遍文字。
+        log.exception("飞书语音进度卡片挂不上 fid=%s", fid)
+    return True
 
 
 async def wait_voice_idle(timeout: float = 180.0, *, poll: float = 0.25) -> float:

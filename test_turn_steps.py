@@ -350,7 +350,8 @@ class _VC:
         self.hints.append(text)
         return True
 
-    def say_route(self, text, fid="", backend="", *, zello_fallback=True):
+    def say_route(self, text, fid="", backend="", *, zello_fallback=True, turn_log=None):
+        self.routed = getattr(self, "routed", []) + [(text, fid, turn_log)]
         return ""
 
     def hint_allowed(self):

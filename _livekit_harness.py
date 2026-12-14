@@ -68,10 +68,12 @@ class FakeVoiceClient:
         self.route, self.hint_ok = route, hint_ok
         self.listeners = listeners or {"discord": False, "livekit": False}
         self.said = []        # say_route 的 (text, fid)
+        self.turn_logs = []   # say_route 的 turn_log（跟 said 一一对应）
         self.hints = []       # say 的 (text, zello_fallback)
 
-    def say_route(self, text, fid="", backend="", *, zello_fallback=True):
+    def say_route(self, text, fid="", backend="", *, zello_fallback=True, turn_log=None):
         self.said.append((text, fid))
+        self.turn_logs.append(turn_log)
         return self.route
 
     def say(self, text, fid="", backend="", *, zello_fallback=True):
@@ -122,9 +124,11 @@ class Env:
         self.handled = []         # BotCore.handle_message 收到的 msg
         self.replies = []         # LiveKit 通道 _reply 收到的文字
         self.reply_text = "好的，马上看。"
+        self.turn_log = "log-T1"  # 真 BotCore 跑一轮时记在 msg.metadata["turn_log"] 的日志 id
 
         async def _handle(msg):
             self.handled.append(msg)
+            msg.metadata["turn_log"] = self.turn_log
             return self.reply_text
         self.core.handle_message = _handle
 
@@ -139,8 +143,10 @@ class Env:
         self.stt = stt or FakeSTT()
         self.lk = L.LiveKitChannel(self.core, stt=self.stt, bot_name="jarvis")
 
-        async def _reply(text):
+        self.reply_logs = []      # _reply 收到的 log（这一轮的日志 id）
+        async def _reply(text, log=None):
             self.replies.append(text)
+            self.reply_logs.append(log)
         self.lk._reply = _reply
         self.core.attach_channel(self.lk)
 
