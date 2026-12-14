@@ -265,10 +265,6 @@ cat > "$PATCH" <<EOF
             contextWindow: 1000000
             maxOutput: 32000
             input: [text, image]
-          - id: gemini-3.7-flash
-            contextWindow: 1000000
-            maxOutput: 32000
-            input: [text, image]
 
 - id: agent-default-model
   config:
