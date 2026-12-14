@@ -186,6 +186,15 @@ Worker 侧已经准备好了那一天：`model` 支持 `provider/model` 写法�
 ### 事件映射
 Gemini 工具名与 Claude 不同，`_TOOL_NAME_MAP` 负责映射（如 `run_shell_command` → `Bash`），确保 BotCore 和 Channel 层的进度展示一致。
 
+### 子 agent（jetski / agy 的 `invoke_subagent`，2026-12-15 实测）
+ACP 上只有 `tool_call name=invoke_subagent`（`rawInput` 带 Role / Prompt / TypeName）和约 1 秒后**不带 content**
+的 `tool_call_update completed`（＝派出去了）。子 agent 内部的步骤、结束通知、结果原文**都不经 ACP 回传**，
+也没有父子 id；但 `session/prompt` 会等它派的子 agent 全部跑完才回 response。
+`acp_subagent.py` 把它翻成 Claude worker 那套（`Agent` tool_use ＋ `task_started` ＋ 带 `parent_tool_use_id`
+的任务行），这一轮正常结束时补 `task_notification completed`（被取消的不补，BotCore 标「不知道」）。
+挂在 `GeminiACPWorker` 上，jetski / agy 都继承。⚠️ 别再按 title 含 `subagent` 就 `return` —— 原来就是这样
+把派活那一行整个吞掉的（`test_acp_subagent.py`）。
+
 ### 内置能力
 Gemini CLI 自带以下能力，无需通过 mcpServers 注入：
 - `google_web_search` — Google 搜索（Gemini API grounding）

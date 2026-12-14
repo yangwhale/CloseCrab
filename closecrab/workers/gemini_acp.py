@@ -38,6 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Optional, Callable, Awaitable
 
+from .acp_subagent import ACPSubagentTracker, is_subagent_call
 from .base import Worker
 
 log = logging.getLogger("closecrab.workers.gemini_acp")
@@ -168,6 +169,8 @@ class GeminiACPWorker(Worker):
         self._needs_compaction = False
         self._compaction_count = 0
         self._last_compaction_ts: Optional[float] = None
+        # 这一轮派出的子 agent（`invoke_subagent`），见 acp_subagent.py
+        self._acp_subs = ACPSubagentTracker()
 
     @property
     def session_id(self) -> Optional[str]:
@@ -824,6 +827,7 @@ class GeminiACPWorker(Worker):
             accumulated_text = []
             deadline = time.monotonic() + self._timeout
             subagent_active = False
+            self._acp_subs.reset()
 
             while time.monotonic() < deadline:
                 if self._interrupted:
@@ -895,6 +899,10 @@ class GeminiACPWorker(Worker):
                     log.info(f"ACP prompt done: stop={result.get('stopReason')}, "
                              f"in={tc.get('input_tokens', 0)}, "
                              f"out={tc.get('output_tokens', 0)}")
+                    # 这一轮正常结束 ⇒ 它派的子 agent 都跑完了（CLI 等它们跑完才回 response）。
+                    # 被取消的不算：交给 BotCore 标「不知道」。
+                    await self._emit_subagent_done(
+                        on_step, ok=result.get("stopReason") != "cancelled")
                     break
 
                 # Notification from the agent
@@ -1016,13 +1024,32 @@ class GeminiACPWorker(Worker):
             log.info(f"ACP {update_type}: {cc_name} ({tool_status}) "
                      f"kind={tool_kind} title={tool_title[:80]}")
 
-            # Signal sub-agent lifecycle to caller for deadline extension
-            is_delegation = "delegat" in tool_title.lower() or "subagent" in tool_title.lower()
-            if is_delegation:
+            # Signal sub-agent lifecycle to caller for deadline extension.
+            # ⚠️ 原来这里直接 return，派子 agent 那一行（以及 title 里带 subagent 的
+            #    manage_subagents）一行步骤都不记 —— App 里完全看不到子助手（2026-12-15 hulk）。
+            #    现在只算返回值，步骤照记。
+            delegation_state: Optional[bool] = None
+            if "delegat" in tool_title.lower() or "subagent" in tool_title.lower():
                 if tool_status in ("in_progress", "running", "started"):
-                    return True
-                if tool_status in ("completed", "done", "error"):
-                    return False
+                    delegation_state = True
+                elif tool_status in ("completed", "done", "error", "failed"):
+                    delegation_state = False
+
+            if is_subagent_call(update):
+                # 派子 agent：翻成 Claude worker 那套（Agent 工具调用 ＋ task_started ＋ 子助手页里的行），
+                # BotCore / turn_steps / App 不用改就能立卡片、出 tab、算角标。
+                spawned = self._acp_subs.spawned(update)
+                for ev in self._acp_subs.on_update(update):
+                    if on_step:
+                        await self._safe_callback(on_step, ev, name="on_step")
+                if spawned:
+                    if on_event:
+                        await self._safe_callback(
+                            on_event, f"dispatching sub-agent: {spawned['desc'][:60]}", name="on_event")
+                    if on_log:
+                        await self._safe_callback(
+                            on_log, f"🤖 **Agent**: {spawned['desc'][:120]}", name="on_log")
+                return delegation_state
 
             if tool_status in ("in_progress", "running", "started"):
                 # Build CC-compatible event directly (cc_name is already mapped)
@@ -1073,6 +1100,7 @@ class GeminiACPWorker(Worker):
                 if on_log:
                     await self._safe_callback(
                         on_log, f"❌ **{cc_name}** error: {str(error_msg)[:200]}", name="on_log")
+            return delegation_state
 
         elif update_type == "available_commands_update":
             pass  # Informational, ignore
@@ -1084,6 +1112,16 @@ class GeminiACPWorker(Worker):
             log.debug(f"ACP update: {update_type}")
 
         return None
+
+    async def _emit_subagent_done(self, on_step, ok: bool = True):
+        """这一轮结束时给还开着的子 agent 收尾（见 `ACPSubagentTracker.finish`）。"""
+        events = self._acp_subs.finish(ok=ok)
+        if events:
+            log.info(f"ACP turn end: {len(events) // 2} sub-agent(s) marked "
+                     f"{'completed' if ok else 'unknown'}")
+        for ev in events:
+            if on_step:
+                await self._safe_callback(on_step, ev, name="on_step")
 
     @staticmethod
     def _map_tool_kind(kind: str, title: str, update: dict) -> tuple[str, dict]:
