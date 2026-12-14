@@ -33,6 +33,8 @@
 | `cc.reply.got` | `{fid}` | `{ok}`；fid 不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.reply.done` | `{fid}` | 同上 | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
+| `cc.post` | `{cid, text?, atts:[att id…]}`（atts ≤ 9，text ≤ 2000 字；两样至少有一样） | `{ok:true, id:"cca-<cid>"}`；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14）|
+| `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
@@ -51,6 +53,9 @@ Firestore 那份同一个规则）。不鉴权（同 `cc.history`）。
 
 `cc.audio`（历史行的音频按需取回，详见下面 **§5b**）：RPC **只回执**，音频本身随后用字节流（topic `cc.audio`）发给调用方 ——
 RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子行的 `voice_ref`），`kind=reply` 的 `ref` 是 fid（`ccr-<fid>`）。
+
+`cc.post` / `cc.file.get`（App 收发图片和文件，详见下面 **§5c**）：`cc.post` 是「这几个附件 ＋ 这段字是一条消息」的提交点 ——
+附件先各自走字节流 `cc.file.up` 传上来，再调它；服务端**最多等 30 秒**附件到齐（App 侧 RPC 超时设 40 秒），合成**一条**交给 BotCore。已经明确失败的附件（ack 回过 `too_big` / `failed`）不等满、直接回 `missing`。**同一个 cid 重试是幂等的**：成功过的原样回 ok、不交第二遍；`missing` 不记账，App 补传后用同一个 cid 再发。`cc.file.get` 照 `cc.audio`：RPC **只回执**，内容随后用字节流 `cc.file` 只发给调用方，**可能比回执先到**。
 
 `cc.reply.got` / `cc.reply.done`（回复语音本地按序播放，2026-12-14，设计见 `docs/voice-reply-pipeline.md`）：
 App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘回 `got`；服务端轮到这段时，房间里**每台** App 都回过 got
@@ -114,6 +119,8 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `cc.reply.turn` | `<房间名>-speaker`（`livekit_out.publish_reply_turn`，`discord_voice_sidecar._play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
 | `cc.reply.stop` | `<房间名>-speaker`（`livekit_out.publish_reply_stop`，打断 / 「停」时，`discord_voice_sidecar._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
+| `cc.file.ack` | `<房间名>-speaker`（`LiveKitChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |
+| `cc.line.atts` | `<房间名>-speaker`（`app_files.publish_atts_line`，紧挨在对应那条 `lk.transcription` **之前**发，reliable；发给在线 App —— `cca-` 那行不回给发送方） | 客户端 | 一行聊天带的附件：`{"v":1, "id":<段 id>, "atts":[{id, kind, name, mime, size, w?, h?, cap?}]}`。**没有服务器路径**；`kind` ＝ `image` / `file`；`w` / `h` 只有图片有；`cap` 是 bot `<send-file caption=…>` 的说明。之后每张图的缩略图走字节流 `cc.file`（`variant=thumb`）。9 个附件约 2 KB，单包放得下（2026-12-14 加） |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
 
@@ -132,6 +139,8 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `ccn-` | 提示行（`show_notice`，2026-12-10）：**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停、**`scripts/feishu-notify.py` 的通知**（12-10 起 bot 在跑时交给 bot 零 turn 显示，见 `utils/feishu_notify.py`） | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
 | `ccv-<clip id>` | 主人在**另一台设备**上按住说话的转写（`🎤 …`，发给除发送方以外的 App，12-10）；老版 App（不带 clip id）的语音转写回显 | 右边 | — |
 | `cca-<字节流 id>` | 主人在**另一台设备**上打的字，发给除发送方以外的 App（12-10，手机和 Mac 同步） | 右边 | — |
+| `cca-<cid>` | 主人在一台设备上发的**带附件的消息**（`cc.post`），发给除发送方以外的 App（先 `cc.line.atts`，后缩略图）；App 本机发送时就用这个 id 记了一行 | 右边，附件气泡 | user |
+| `ccf-` | **bot 发的图 / 文件**（回复里的 `<send-file>`，`LiveKitChannel.send_files`），发给所有 App；文字是「[图片] 名」「[文件] 名」每个一行，有说明另起一行 | 左边，附件气泡 | bot |
 
 App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送方以外**的其他 App（`_publish_to_other_devices`），发送方自己不收：打字 `cca-<字节流 id>`（side user，source app），
 按住说话的转写 `ccv-<clip id>`（side user，source voice，`voice_ref` ＝ clip id）。
@@ -183,6 +192,8 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 | `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（**无损 ALAC**，采样率 / 声道 / 位深照落盘 PCM 原样 ＝ 48 kHz 立体声 16 bit，约 43 KB/s；`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串）；2026-12-14 起另带 `seq`（同 `cc.reply.turn.seq`）、`pre`（`"1"` ＝ 合成流水线一合成完就提前推的，还没轮到播 —— `livekit_out.publish_reply_audio_pcm`；新 App 写完盘回 RPC `cc.reply.got`）。老 App 不认新键，照样存 | ✅ |
 
 | `cc.audio` | `<房间名>-speaker`（`app_audio.register_audio_rpc` 里，`cc.audio` RPC 回执 ok 之后）；`destinationIdentities = [调用方]` | 客户端（`CCHistoryAudio`） | 历史行的一段音频（2026-12-10）。名字 `<ref><后缀>`；attributes `kind`（voice / reply）、`ref`、`mime`。voice ＝ App 录的原件原样（多为 `audio/mp4` AAC）；reply ＝ 从播放器重播缓存现编的 ALAC m4a（跟 `cc.reply-audio` 同一个编码）。**可能比 RPC 回执先到**，客户端收到就落盘，回执后看文件在不在 | ✅ |
+| `cc.file.up` | 客户端（App 附件：相册 / 拍照 / 粘贴 / 拖拽 / 选文件）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 一个附件（2026-12-14）。**流 id ＝ att id**（`[0-9a-zA-Z_-]{1,64}`）；`name` ＝ 文件名；`mimeType`；attributes `kind`（`image` / `file`）、`w` / `h`（图片，可缺）、`orig`（`0` / `1`）。上限**图片 20 MB、文件 50 MB**（服务端按 MiB 判；App 按 10^6 判，只会更严），超了**读完再丢**、回 `too_big`。只收 App identity（同 `lk.chat`）。收完回数据包 `cc.file.ack` | ✅ |
+| `cc.file` | `<房间名>-speaker`：缩略图**主动推**给在线 App（`cc.line.atts` 之后）；原件只在 `cc.file.get` 要的时候发给调用方一个人 | 客户端（`CCFileStore`） | 附件内容（2026-12-14）。`name` ＝ 原文件名（缩略图是 `<id>-thumb.jpg`）；`mimeType`；attributes `id`、`variant`（`thumb` / `full`）。缩略图：长边 512 的 JPEG、≤ 50 KB，**只有图片有** | ✅ |
 
 ⚠️ **2026-12-09 起：气泡上的播放控制「本地有文件走本地，没有走 RPC」**（Chris 12-09）。
 App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<fid>.m4a`，只留最近 20 段。
@@ -239,6 +250,7 @@ App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判
 | `text` | 截 10K 字符 |
 | `voice_ref` | 语音只记 clip id，**音频不进 Firestore** |
 | `log` | （可缺）bot 回复行 `ccr-<fid>` 属于哪一轮，语义同 `cc.reply.meta.log`（`""` ＝ 不属于任何一轮）。App 补拉时记进同一本账（`CCChatSyncRules.replyLogs`），2026-12-14 加 |
+| `atts` | （可缺）这一行带的附件，每项 `{id, kind, name, mime, size, w?, h?, cap?}`（同 `cc.line.atts`）。**只有元数据和引用：不存二进制、不存服务器路径**，内容按 id 用 `cc.file.get` 取。影子写入时只放行这几个键（`app_chat_shadow._clean_atts`），2026-12-14 加 |
 | `seq` | 单调递增：毫秒时间戳起步，同一毫秒 / 时钟回拨就 +1；启动时从 Firestore 读回的最大值之上续，**跨重启也单调** |
 | `cut` | 只出现在 RPC 回包里：这一行为塞进 15 KiB 被截短了 |
 
@@ -278,6 +290,51 @@ App 存本地（之后离线也能播）。取不到回 `expired`，气泡上写
   - 回复行（`ccr-<fid>`）**先走原来那条路**（本地有 → 本地放；没有 → `cc.playback.replay {fid}` 服务端重播），
     服务端重播回 `ok: false` 才用 `cc.audio` 取，取回放进 `CCReplyAudioStore` 的目录、走本地播放；
   - **本地两处缓存都只留最近 20 段，按最后取回 / 播放时间**（超出删最旧的，Chris 12-10）。
+
+
+## 5c. 图片和文件（服务端 `closecrab/voice/app_files.py` ＋ `channels/livekit.py` ＋ `core/send_file.py`，2026-12-14）
+
+设计文档（协议以它为准）：App 仓库 `docs/attachments-design.md`。两个方向都走 LiveKit 字节流，不经 GCS。
+
+**App → bot**：每个附件 `cc.file.up` → 服务端边收边写盘、回 `cc.file.ack` → App 调 `cc.post {cid, text, atts}` →
+服务端等齐后拼**一条**交给 BotCore，正文跟飞书**逐字一致**：
+
+```
+[channel: text]
+[当前时间: 2026-12-14 18:00 HKT]
+[from: CloseCrab App · 图片 2 张 · 文件 1 个]
+帮我看看这个报错
+[Attached image: IMG_1.jpg (saved at /…/app-files/<房间>/<att id>/IMG_1.jpg)]
+[Attached file: log.txt (saved at /…)]
+```
+
+worker 用 Read 读那个绝对路径（所有 worker 在飞书上本来就这么吃图）。图片不是 JPEG / PNG / GIF / WebP 的另存一份 `model.jpg` 给模型、原件留着；
+音视频文件在后端不吃原生音视频时照飞书追加那段 `[NOTE: …]`。给别的通道（飞书回显）、影子、`lk.transcription` 的只有人话兜底。
+
+**兜底文字只用三种写法**：「[图片] ×N」「[图片] 名」「[文件] 名」（App 靠它们把标签从说明里去掉，设计文档 §8 第 6 条）。
+
+**bot → App**：回复里写 `<send-file>/abs/path</send-file>`（可带 `caption="…"`，一条最多 9 个，≤ 50 MB）。
+BotCore 在统一出口剥掉（同 `<ask-user/>`，**所有通道**：飞书 / Discord 第一期只看到一行「📎 已发到 App：名」或「⚠️ 没发 名：原因」，不念），
+LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk.transcription` ＋ 缩略图。App 不在线也照记影子，回来补拉。
+这个 bot 没接 App（没开 LiveKit）⇒ 提示行写「没发：这个 bot 没接 App」。
+
+**路径黑名单**（命中就拒发，回复里说明；原路径和软链解开后的真路径各判一次；排在「文件存不存在」之前）：
+`~/.ssh/`、`~/.config/gcloud/`、`.env`、`*credentials*.json`、`*.pem`、`*.key`、`~/.claude.json`、`~/.claude/settings*.json`（设计文档那张），
+另补 `~/.gnupg/`、`~/.aws/`、`~/.kube/`、`~/.docker/`、`.env.*`、`~/.netrc`、`~/.git-credentials`、`~/.closecrab-*`、
+`id_rsa*` 等 SSH 私钥名、`*.p12` / `*.pfx`、`*service-account*.json`、`/etc/shadow`、`/proc`、`/sys`、`/dev`。
+
+**飞书发来的图 → App**：`show_user_message` 把 `[Attached image|file: 名 (saved at /tmp/feishu_…)]` 登记进仓库（优先硬链接，/tmp 那份被清也不丢），
+文字换成「[图片] 名」并带 `atts`。**服务器路径不出服务器**：影子写入时还有一道兜底（`app_chat_shadow.record` 遇到标记就抹）。
+12-14 之前已经写进 Firestore 的老行用 `scripts/app-chat-scrub-paths.py` 清（默认 dry-run，`--apply` 才改，只改 `text`）。
+
+**存储与保留**：`~/.closecrab/app-files/<房间>/<att id>/`（原件 ＋ `thumb.jpg` ＋ 可选 `model.jpg` ＋ `meta.json`，**目录名就是索引**）。
+**30 天且总量 ≤ 5 GiB**（整个目录一起算，同机几个 bot 共用），谁先到按谁删最旧的；每存一个裁一次、LiveKit 通道连上时裁一次、
+进程里后台线程每 6 小时裁一次（不进系统 crontab）；手动：`python3 -m closecrab.voice.app_files`。过期 `cc.file.get` 回 `expired`。
+
+**多设备**：`cca-<cid>` 那行发给除发送方以外的 App，`ccf-` 和飞书来的 `ccu-` 发给所有 App；不在线的回来用 `cc.history`（行上带 `atts`）补，
+缩略图没推到的用 `cc.file.get {variant:"thumb"}` 取。
+
+冒烟：`scripts/app-livekit-e2e.py`（独立测试房间，扮 App 走一遍上传 / 提交 / 下发 / 取回 / 补拉）。
 
 ---
 
