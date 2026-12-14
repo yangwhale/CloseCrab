@@ -32,6 +32,15 @@
 它会回调 `_register(room)`，这边再在 room 上注册 `lk.chat` / `cc.voice` 两个流处理器。
 回给 App 的东西（转写结果、老版 App 的回显、回复文字）也借它的 room 发（`run_in_room`）。
 
+## 图片和文件（2026-12-14，App 附件第一期）
+
+    cc.file.up  字节流：一个附件（图 / 文件），落进附件仓库（`voice/app_files.py`），数据包 `cc.file.ack` 回执
+    cc.post     RPC：「这几样 ＋ 这段字是一条消息」，等附件到齐（≤ 30 秒）后合成**一条**交给 BotCore
+
+bot 回复里的 `<send-file>` 由 BotCore 剥出来、调 `send_files` 推回 App（`ccf-` 一行 ＋ `cc.line.atts` ＋ 缩略图）。
+飞书同步过来的图（`[Attached …(saved at /tmp/…)]`）在 `show_user_message` 里登记进仓库，
+**路径不出服务器**：影子和 `lk.transcription` 里只有「[图片]」和附件元数据。协议见设计文档 §2。
+
 ## 线程
 
 流处理器在 livekit 线程的 loop 里被调；BotCore 和 worker 都在主通道的 loop 里
@@ -60,8 +69,8 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
-from ..voice import app_audio, app_chat_shadow, livekit_out
-from ..voice.livekit_out import _app_sender_ok
+from ..voice import app_audio, app_chat_shadow, app_files, livekit_out
+from ..voice.livekit_out import _app_sender_ok, _app_identities
 
 if TYPE_CHECKING:
     from ..core.bot import BotCore
@@ -264,7 +273,8 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
 
 #: 段 id 前缀 → 影子里的 side。App 按前缀决定画法（ChatView.swift）：
 #:   ccu- 右边（主人说的）  ccm- / ccr- 左边（bot）  ccn- 居中灰字（提示 / 回执 / 别的 bot 来的指令）
-_SIDE_BY_PREFIX = {"ccu": "user", "ccm": "bot", "ccr": "bot", "ccn": "notice", "cca": "user", "ccv": "user"}
+_SIDE_BY_PREFIX = {"ccu": "user", "ccm": "bot", "ccr": "bot", "ccn": "notice", "cca": "user", "ccv": "user",
+                   "ccf": "bot"}
 
 #: 别的 bot 发来的指令 / 回执在 App 里只显示前这么多字（灰字一大坨没法读；完整的在飞书里）。
 _NOTICE_MAX_CHARS = 1000
@@ -286,17 +296,26 @@ def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n].rstrip() + "…"
 
 
-def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: str = "") -> None:
+def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: str = "",
+                  atts: Optional[list] = None) -> None:
     """【任意线程】往 App 聊天框发一行（房间里所有人）。没连上就算了（旁路）。
 
     **先记影子**（`app_chat_shadow`，同一个段 id）：App 不在场时发的行，回来后靠 `cc.history` 补出来。
     side 由段 id 前缀定（`_SIDE_BY_PREFIX`），`source` 是这一行从哪条路来的（原样交给影子，
     由 `app_chat_shadow.source_of` 归成 app / voice / feishu / inbox）。
+
+    `atts`（附件元数据）非空时：`cc.line.atts` → `lk.transcription` → 缩略图，发给房间里所有 App。
+    附件标记里的服务器路径在这里兜底抹掉（正常调用方已经先登记、换成「[图片]」了）。
     """
+    if app_files.has_marker(line):
+        line = app_files.scrub_markers(line)[0]
     side = _SIDE_BY_PREFIX.get(segment_id.split("-", 1)[0], "bot")
-    app_chat_shadow.record(segment_id, side, source, line, voice_ref=voice_ref)
+    app_chat_shadow.record(segment_id, side, source, line, voice_ref=voice_ref, atts=atts)
 
     async def _do(room) -> None:  # noqa: ANN001
+        if atts:
+            await app_files.publish_atts_line(room, segment_id, line, list(atts), _app_identities(room))
+            return
         try:
             await room.local_participant.send_text(
                 line, topic="lk.transcription",
@@ -339,6 +358,9 @@ class LiveKitChannel(Channel):
         self._chat_seen: _SeenIds | None = None     # 懒建
         self._voice_seen: _SeenIds | None = None    # 跟文字分开记，两种流的 id 不该互相挡
         self._tasks: set = set()                    # 读流的 task，留强引用防被 GC
+        self._file_seen: _SeenIds | None = None     # cc.file.up 的流 id（10 分钟）
+        self._upload_status: dict[str, tuple[str, float]] = {}   # att id → (ack 状态, 时刻)，cc.post 快速失败用
+        self._posts: dict[str, tuple[asyncio.Future, float]] = {}  # cid → (结果, 时刻)：重试幂等
 
     # ── Channel 基类 ──────────────────────────────────────────────────────
 
@@ -363,18 +385,28 @@ class LiveKitChannel(Channel):
         if not text:
             return
         source = str(msg.metadata.get("source") or "")
+        atts: list = []
+        if app_files.has_marker(text):
+            # 飞书发来的图 / 文件：登记进附件仓库（硬链接 /tmp 那份），文字里换成「[图片]」，
+            # **路径不出服务器**（设计 §2.3、§0.3 的隐私口子）。bot 自己看到的正文不受影响。
+            try:
+                text, atts = await asyncio.get_running_loop().run_in_executor(
+                    None, app_files.register_markers, text)
+            except Exception:  # noqa: BLE001
+                log.warning("登记飞书附件失败，只抹路径", exc_info=True)
+                text, atts = app_files.scrub_markers(text)[0], []
         if source == "inbox":
             sender = str(msg.metadata.get("sender") or "inbox")
             line = f"📨 {sender}：{_clip(text, _INBOX_LINE_MAX_CHARS)}"
             # 真人（chris 经 inbox）算主人说的 → 右边；别的 bot 发来的指令 → 灰字提示
             prefix = "ccu" if msg.metadata.get("human") else "ccn"
-            _publish_line(line, _seg_id(prefix), source="inbox")
+            _publish_line(line, _seg_id(prefix), source="inbox", atts=atts)
         elif source == "voice":
             # 语音助手（`<bot>-voice`）转交的 —— 真人用嘴说的
-            _publish_line(f"🎙️ {text}", _seg_id("ccu"), source="voice")
+            _publish_line(f"🎙️ {text}", _seg_id("ccu"), source="voice", atts=atts)
         else:
             line = f"🎤 飞书语音：{text}" if msg.metadata.get("voice") else f"💬 飞书：{text}"
-            _publish_line(line, _seg_id("ccu"), source=source)
+            _publish_line(line, _seg_id("ccu"), source=source, atts=atts)
 
     async def show_bot_reply(self, user_key: str, text: str, *, origin: str = "") -> None:
         line = livekit_out._reply_line(text or "")
@@ -423,6 +455,19 @@ class LiveKitChannel(Channel):
             log.info("App 语音处理器已注册: topic=%s", _VOICE_TOPIC)
         except Exception:
             log.exception("注册字节流处理器失败: %s", _VOICE_TOPIC)
+        # 图片和文件：附件仓库跟这个房间走；上行字节流 ＋ 提交 RPC ＋ 取回 RPC。
+        try:
+            app_files.configure(app_files.room_name() or str(getattr(room, "name", "") or ""))
+        except Exception:
+            log.exception("附件仓库初始化失败")
+        try:
+            room.register_byte_stream_handler(app_files.UP_TOPIC, self._on_file_stream)
+            room.local_participant.register_rpc_method(app_files.POST_RPC, self._rpc_post)
+            app_files.register_get_rpc(room)
+            log.info("App 附件处理器已注册: %s / %s / %s", app_files.UP_TOPIC, app_files.POST_RPC,
+                     app_files.GET_RPC)
+        except Exception:
+            log.exception("注册附件处理器失败")
 
     def _spawn(self, coro) -> None:  # noqa: ANN001
         task = asyncio.ensure_future(coro)
@@ -436,6 +481,9 @@ class LiveKitChannel(Channel):
     def _on_voice_stream(self, reader, participant_identity: str) -> None:  # noqa: ANN001
         """`register_byte_stream_handler` 的回调：同步的，读流另起 task。"""
         self._spawn(self._deliver_voice(reader, participant_identity))
+
+    def _on_file_stream(self, reader, participant_identity: str) -> None:  # noqa: ANN001
+        self._spawn(self._deliver_file_up(reader, participant_identity))
 
     def _core_loop(self):
         loop = getattr(self._core, "loop", None)
@@ -682,3 +730,219 @@ class LiveKitChannel(Channel):
             return False
         log.info("App 语音 → bot (from=…%s): %d 字节 %s", sender[-8:], len(buf), suffix)
         return True
+
+    # ── 图片和文件：App → bot（`cc.file.up` ＋ `cc.post`） ─────────────────────
+
+    def _ack_file(self, sender: str, att_id: str, status: str, size: Optional[int] = None) -> None:
+        """【任意线程】`cc.file.ack` 只发给发送方（reliable）。没连上就算了 —— App 等不到回执照样发 cc.post。"""
+        payload = app_files.ack_payload(att_id, status, size)
+
+        async def _do(room) -> None:  # noqa: ANN001
+            try:
+                await room.local_participant.publish_data(
+                    payload, reliable=True, topic=app_files.ACK_TOPIC, destination_identities=[sender])
+            except Exception as e:  # noqa: BLE001
+                log.warning("cc.file.ack 发送失败 %s: %s", att_id, e)
+
+        livekit_out.run_in_room(_do)
+
+    async def _deliver_file_up(self, reader, sender: str) -> str:  # noqa: ANN001
+        """读完一个 `cc.file.up` 字节流，落进附件仓库并回执。返回 ack 状态（测试用）。
+
+        跟 `cc.voice` 同一套习惯：**先读完再判**（超上限、发送方不对也读完，只是不写盘），
+        发送方精确匹配 App identity，流 id ＝ att id；同一个 id 已经在仓库里 ⇒ 直接回 ok（重传幂等）。"""
+        info = getattr(reader, "info", None)
+        att_id = str(getattr(info, "stream_id", "") or "")
+        attrs = dict(getattr(info, "attributes", None) or {})
+        ok_sender = _app_sender_ok(sender)
+        existing = app_files.find_meta(att_id) if (ok_sender and app_files.valid_id(att_id)) else None
+        up = None
+        if ok_sender and existing is None and app_files.valid_id(att_id):
+            up = app_files.Upload(att_id, str(getattr(info, "name", "") or ""),
+                                  str(getattr(info, "mime_type", "") or ""), attrs.get("kind", "file"))
+        try:
+            async for chunk in reader:
+                if up is not None:
+                    up.write(chunk)
+        except Exception as e:      # noqa: BLE001
+            log.warning("读 App 附件流失败 (from=%s id=%s): %s", sender, att_id[:16], e)
+            if up is not None:
+                up.abort()
+            status = "failed"
+            self._note_upload(att_id, status)
+            if ok_sender and att_id:
+                self._ack_file(sender, att_id, status)
+            return status
+
+        if not ok_sender:
+            log.debug("cc.file.up 丢弃：发送方 %r 不是 app 用户", sender)
+            status, meta = "bad_sender", None
+        elif not app_files.valid_id(att_id):
+            log.warning("cc.file.up 丢弃：流 id 不合法 %r", att_id[:70])
+            status, meta = "failed", None
+        elif existing is not None:
+            status, meta = "ok", existing
+            log.info("App 附件重传，已有同 id 的，直接回 ok: %s", att_id)
+        elif app_files.room_name() is None:
+            up.abort()
+            log.warning("收到 App 附件但附件仓库没配置（没连上房间？），丢弃 %s", att_id)
+            status, meta = "failed", None
+        else:
+            status, meta = await asyncio.get_running_loop().run_in_executor(None, up.finish)
+            if status == "too_big":
+                log.warning("App 附件 %s 超过上限（%d 字节，kind=%s），丢弃", att_id, up.size, up.kind)
+            elif status == "ok" and meta:
+                log.info("App 附件已收 %s: %s %s %d KB", att_id, meta["kind"], meta["name"], meta["size"] // 1024)
+        self._note_upload(att_id, status)
+        if att_id:
+            self._ack_file(sender, att_id, status, (meta or {}).get("size"))
+        return status
+
+    def _note_upload(self, att_id: str, status: str) -> None:
+        now = time.monotonic()
+        for k in [k for k, (_s, t) in self._upload_status.items() if now - t > _CHAT_DEDUP_TTL]:
+            del self._upload_status[k]
+        if att_id:
+            self._upload_status[att_id] = (status, now)
+
+    @staticmethod
+    def parse_post(payload) -> tuple[Optional[dict], str]:  # noqa: ANN001
+        """`cc.post` 入参校验：返回 `(请求, 错误)`，错误空串 ＝ 合法。"""
+        try:
+            req = _json.loads(payload or "{}")
+        except Exception:  # noqa: BLE001
+            return None, "bad_request"
+        if not isinstance(req, dict):
+            return None, "bad_request"
+        cid = req.get("cid")
+        atts = req.get("atts") or []
+        text = req.get("text") or ""
+        if not app_files.valid_id(cid) or not isinstance(atts, list) or not isinstance(text, str):
+            return None, "bad_request"
+        if any(not app_files.valid_id(a) for a in atts):
+            return None, "bad_request"
+        ids = list(dict.fromkeys(atts))          # 去重、保序
+        if len(ids) > app_files.MAX_ATTS:
+            return None, "too_many"
+        text = text.strip()
+        if len(text) > app_files.TEXT_MAX_CHARS:
+            return None, "bad_request"
+        if not text and not ids:
+            return None, "bad_request"
+        return {"cid": cid, "atts": ids, "text": text}, ""
+
+    async def _rpc_post(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.post`：「这几个附件 ＋ 这段字是一条消息」。等附件到齐（最多 30 秒）后合成一条交给 BotCore。
+
+        回包：`{"ok":true,"id":"cca-<cid>"}` / `{"ok":false,"error":"missing","ids":[…]}` /
+        `"too_many"` / `"not_ready"` / `"bad_request"`。同一个 cid 再来（App 重试）⇒ 成功过的原样回 ok、
+        不再交第二遍；`missing` 不记账（App 补传后用同一个 cid 再发）。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        req, err = self.parse_post(getattr(data, "payload", ""))
+        if err or not _app_sender_ok(caller):
+            return app_files.dumps({"ok": False, "error": err or "bad_request"})
+        cid = req["cid"]
+        now = time.monotonic()
+        for k in [k for k, (_f, t) in self._posts.items() if now - t > _CHAT_DEDUP_TTL]:
+            del self._posts[k]
+        prev = self._posts.get(cid)
+        if prev is not None:
+            return await asyncio.shield(prev[0])
+        fut = asyncio.get_running_loop().create_future()
+        self._posts[cid] = (fut, now)
+        try:
+            resp = await self._do_post(req, caller)
+        except Exception:  # noqa: BLE001
+            log.exception("cc.post 处理异常 cid=%s", cid)
+            resp = app_files.dumps({"ok": False, "error": "not_ready"})
+        if '"ok":true' not in resp:
+            self._posts.pop(cid, None)           # 失败不记账，App 重试会重新处理
+        fut.set_result(resp)
+        return resp
+
+    async def _do_post(self, req: dict, caller: str) -> str:
+        cid, ids, text = req["cid"], req["atts"], req["text"]
+        if self._core_loop() is None:
+            return app_files.dumps({"ok": False, "error": "not_ready"})
+        metas: dict[str, dict] = {}
+        deadline = time.monotonic() + app_files.POST_WAIT
+        while True:
+            for i in ids:
+                if i not in metas:
+                    m = app_files.find_meta(i)
+                    if m is not None:
+                        metas[i] = m
+            missing = [i for i in ids if i not in metas]
+            # 已经明确失败的（too_big / failed）不用等满 30 秒
+            failed = [i for i in missing if self._upload_status.get(i, ("", 0))[0] in ("too_big", "failed", "bad_sender")]
+            if not missing or failed or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.2)
+        if missing:
+            log.warning("cc.post cid=%s 缺附件 %s", cid, missing)
+            return app_files.dumps({"ok": False, "error": "missing", "ids": missing})
+        ordered = [metas[i] for i in ids]
+        atts = [app_files.public_att(m) for m in ordered]
+        native_av = True
+        sna = getattr(self._core, "supports_native_audio", None)
+        if callable(sna):
+            try:
+                native_av = bool(sna())
+            except Exception:  # noqa: BLE001
+                native_av = True
+        lines = [app_files.attached_line(m, native_av=native_av) for m in ordered]
+        content = _post_content(text, lines, app_files.header_suffix(atts), _hkt_now())
+        display = app_files.human_text(atts, text)
+        if self._post(self._submit_post(content, display, atts), "App 附件消息") is None:
+            return app_files.dumps({"ok": False, "error": "not_ready"})
+        seg = f"cca-{cid}"
+        app_chat_shadow.record(seg, "user", "app", display, atts=atts)
+        self._publish_atts_to_others(display, seg, atts, caller)
+        log.info("App 附件消息 → bot (from=…%s): %d 个附件，%d 字", caller[-8:], len(atts), len(text))
+        return app_files.dumps({"ok": True, "id": seg})
+
+    async def _submit_post(self, content: str, display: str, atts: list) -> None:
+        """【BotCore 的 loop】合成好的那一条 → BotCore（文字和附件是**一条**消息）。"""
+        msg = self._make_msg(content, display, voice=False, source="closecrab-app")
+        msg.metadata["attachments"] = list(atts)
+        await self._core.submit_from_channel(msg, self)
+
+    def _publish_atts_to_others(self, line: str, seg: str, atts: list, sender: str) -> None:
+        """主人在一台设备上发的附件消息，同步给房间里其他 App（`cc.line.atts` ＋ `lk.transcription` ＋ 缩略图）。"""
+        async def _do(room) -> None:  # noqa: ANN001
+            dest = [i for i in _app_identities(room) if i != sender]
+            await app_files.publish_atts_line(room, seg, line, atts, dest)
+
+        livekit_out.run_in_room(_do)
+
+    # ── 图片和文件：bot → App（`<send-file>`） ─────────────────────────────────
+
+    def can_send_files(self) -> bool:
+        """这个 bot 接了 App（LiveKit 开着、附件仓库有房间）才发得出去。没连上也算：存进仓库和影子，App 回来补拉。"""
+        return app_files.room_name() is not None
+
+    async def send_files(self, user_key: str, files: list) -> list:
+        """【BotCore 的 loop】BotCore 剥出来的 `<send-file>`（已过黑名单）：拷进附件仓库、记一行 `ccf-`、推给在线 App。
+        `files` 是 `[(绝对路径, 说明), …]`。返回登记成功的 atts（测试用）。"""
+        loop = asyncio.get_running_loop()
+        atts = []
+        for path, cap in files:
+            meta = await loop.run_in_executor(
+                None, lambda p=path, c=cap: app_files.import_file(p, src="bot", cap=c or ""))
+            if meta is None:
+                log.warning("<send-file> 登记失败: %s", os.path.basename(path))
+                continue
+            atts.append(app_files.public_att(meta))
+        if not atts:
+            return []
+        seg = _seg_id("ccf")
+        _publish_line(app_files.bot_line_text(atts), seg, source="app", atts=atts)
+        log.info("<send-file> → App: %s", [a["name"] for a in atts])
+        return atts
+
+
+def _post_content(text: str, attached_lines: list, suffix: str, now_hkt: str) -> str:
+    """`cc.post` 交给 bot 的那条：头三行同 `_chat_content`，`[from: …]` 后面带「· 图片 N 张」；
+    正文先文字、再每个附件一行 `[Attached …: 名 (saved at 绝对路径)]`（跟飞书富文本消息同一个顺序和写法）。"""
+    body = "\n".join([t for t in [text.strip()] if t] + list(attached_lines))
+    return f"[channel: text]\n[当前时间: {now_hkt}]\n[from: CloseCrab App{suffix}]\n{body}"
