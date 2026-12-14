@@ -15,6 +15,7 @@ import re
 __all__ = [
     "STEP_EMOJI", "format_step", "short_tu", "spawns_in", "cap_steps",
     "omit_marker", "parse_omit", "STEPS_HEAD", "STEPS_TAIL", "is_tool_line",
+    "pure_user_text",
 ]
 
 STEP_EMOJI = {
@@ -33,6 +34,20 @@ STEPS_HEAD = 50
 STEPS_TAIL = 150
 
 _OMIT_RE = re.compile(r"^⋯ 省略 (\d+) 行 ⋯$")
+
+
+#: 用户那句话前面通道加的标记：`[channel: voice]`、`[当前时间: …]`、`[from: 飞书私聊]`、`[来自 …]`。
+_USER_TAG_RE = re.compile(r"\[(?:channel|当前时间|from|来自)[^\]]*\]\s*")
+
+
+def pure_user_text(text: str) -> str:
+    """用户原话去掉通道标记 —— 「这一轮的任务」就是它（App 步骤详情页顶上那行「任务：」）。
+
+    BotCore 一轮开始时用它（也拿长度判要不要做 S1 回忆）；`cc.turn.steps` 从 Firestore
+    读历史轮次时也用它 —— 日志 `user` 存的是带标记的原文，不去掉的话「任务：」后面
+    先是一串 `[channel: voice] [当前时间: …]`，正文被挤到看不见。
+    """
+    return _USER_TAG_RE.sub("", text or "").strip()
 
 
 def omit_marker(n: int) -> str:

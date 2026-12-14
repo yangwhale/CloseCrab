@@ -231,6 +231,56 @@ def test_rpc_handler_mem_db_and_errors(monkeypatch):
     assert call("not json")["error"] == "bad_request"
 
 
+def test_pure_user_text_strips_channel_tags():
+    # 2026-12-14 飞书语音那一轮的原文（jarvis logs/BRAFeLZOAZ8kI5YLgohc）
+    raw = "[channel: voice]\n[当前时间: 2026-12-14 11:34 HKT]\n[from: 飞书私聊]\n启动两个sub agent 试试"
+    assert SF.pure_user_text(raw) == "启动两个sub agent 试试"
+    # App 转进来的：两层标记
+    raw2 = ("[from: 飞书私聊]\n[channel: voice]\n[当前时间: 2026-12-14 11:27 HKT]\n"
+            "[from: CloseCrab App · 按住说话]\nHello hello hello.")
+    assert SF.pure_user_text(raw2) == "Hello hello hello."
+    assert SF.pure_user_text("") == "" and SF.pure_user_text(None) == ""
+    assert SF.pure_user_text("[Attached image: a.jpg]") == "[Attached image: a.jpg]"   # 别的方括号不动
+
+
+def test_store_db_fallback_task_without_tags():
+    st = TS.TurnStepStore()
+    st.loader = lambda lid: {"steps": ["⚡ Bash: `ls`"], "status": "done",
+                             "user": "[channel: voice]\n[当前时间: 2026-12-14 11:34 HKT]\n[from: 飞书私聊]\n启动两个sub agent 试试"}
+    assert st.load_from_db("DB2") is True
+    assert st.page("DB2")["task"] == "启动两个sub agent 试试"
+
+
+class _Loop:
+    def __init__(self):
+        self.sent = []
+
+    def is_closed(self):
+        return False
+
+    def call_soon_threadsafe(self, fn, text):
+        self.sent.append(json.loads(text))
+
+
+def test_publish_state_new_turn_not_throttled(monkeypatch):
+    """上一轮刚收尾、下一轮紧接着开始：新一轮第一份快照（换了 log）不许被 0.5 秒限频吞掉。"""
+    from closecrab.voice import livekit_out as LO
+    loop = _Loop()
+    monkeypatch.setattr(LO, "_connected", True)
+    monkeypatch.setattr(LO, "_loop", loop)
+    monkeypatch.setattr(LO, "_last_state_json", None)
+    monkeypatch.setattr(LO, "_last_state_at", 0.0)
+    monkeypatch.setattr(LO, "_last_state_log", None)
+    LO.publish_state({"on": True, "log": "A", "task": "上一句", "act": "x"})
+    LO.publish_state({"on": True, "log": "A", "task": "上一句", "act": "y"})    # 同一轮中间态：限频拦掉
+    LO.publish_state({"on": False, "log": "A", "task": "上一句"})              # 收尾：照发
+    LO.publish_state({"on": True, "log": "B", "task": "这一句"})               # 换轮：照发
+    LO.publish_state({"on": True, "log": "B", "task": "这一句", "act": "z"})   # 同一轮中间态：拦
+    assert [(p["log"], p["on"], p.get("act")) for p in loop.sent] == [
+        ("A", True, "x"), ("A", False, None), ("B", True, None)]
+    assert loop.sent[-1]["task"] == "这一句"
+
+
 # ── 5. 状态机 ──────────────────────────────────────────────────────
 
 def test_agent_state_pairs_by_tool_use_id_and_new_fields():
