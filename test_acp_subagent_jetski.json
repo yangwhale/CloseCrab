@@ -1,0 +1,367 @@
+{
+ "source": "Antigravity 系 CLI 的 ACP server（`acp` 子命令，agentInfo.version 2026.12.14）实测原始流，2026-12-15 07:25 HKT 在 hulk 那台机器上单独起一个进程抓的（没碰在跑的 bot）。提示词：让它用 invoke_subagent 并行派两个子 agent。initialize / session/new 的回包和 available_commands_update 略去；最后一段汇报里含主机名和本机文件名，已换成等义的脱敏句子，其余逐字未改。hulk 12-15 07:20 那一轮 bot.log 里同一形状：`ACP tool_call: Run invoke_subagent (in_progress) kind=other title=Run invoke_subagent` ×3，各约 1.3 秒后 completed，之后到 07:21:49 prompt done 之间 ACP 上再没有任何子 agent 的事件。",
+ "events": [
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 0,
+     "size": 1048576
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "session_info_update",
+     "title": "Parallel Subagent Execution and Summary"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_thought_chunk",
+     "content": {
+      "type": "text",
+      "text": "Request contains conflicting mandates regarding parallel subagent execution and language preferences. Evaluating whether to delegate tasks or address the structural constraints directly before proceeding.\n\n"
+     },
+     "messageId": "step-1"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_thought_chunk",
+     "content": {
+      "type": "text",
+      "text": "Subagent configuration requires matching the parent capabilities by specifying the inheritance type. Resolving the language constraint discrepancy by ensuring the final output adopts the preferred localization while executing the requested parallel tasks.\n\n"
+     },
+     "messageId": "step-1"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 18718,
+     "size": 1048576,
+     "_meta": {
+      "antigravity": {
+       "turnUsage": {
+        "inputTokens": 17872,
+        "outputTokens": 846,
+        "cachedReadTokens": 0,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 685,
+        "totalTokens": 18718
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "tool_call",
+     "toolCallId": "call_12890115143034230061",
+     "name": "invoke_subagent",
+     "args": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `ls /tmp | head -3` and then run `echo hello-from-A`. Report the exact output of both commands clearly and concisely.",
+      "Role": "Subagent A Command Runner",
+      "TypeName": "self"
+     },
+     "status": "in_progress",
+     "kind": "other",
+     "title": "Run invoke_subagent",
+     "rawInput": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `ls /tmp | head -3` and then run `echo hello-from-A`. Report the exact output of both commands clearly and concisely.",
+      "Role": "Subagent A Command Runner",
+      "TypeName": "self"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "tool_call_update",
+     "toolCallId": "call_12890115143034230061",
+     "name": "invoke_subagent",
+     "args": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `ls /tmp | head -3` and then run `echo hello-from-A`. Report the exact output of both commands clearly and concisely.",
+      "Role": "Subagent A Command Runner",
+      "TypeName": "self"
+     },
+     "status": "completed",
+     "kind": "other",
+     "title": "Run invoke_subagent",
+     "rawInput": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `ls /tmp | head -3` and then run `echo hello-from-A`. Report the exact output of both commands clearly and concisely.",
+      "Role": "Subagent A Command Runner",
+      "TypeName": "self"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "tool_call",
+     "toolCallId": "call_12890115143034232182",
+     "name": "invoke_subagent",
+     "args": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `date` and read the file `/etc/hostname` (using read_file). Report the exact output of `date` and the contents of `/etc/hostname` clearly and concisely.",
+      "Role": "Subagent B Host Inspector",
+      "TypeName": "self"
+     },
+     "status": "in_progress",
+     "kind": "other",
+     "title": "Run invoke_subagent",
+     "rawInput": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `date` and read the file `/etc/hostname` (using read_file). Report the exact output of `date` and the contents of `/etc/hostname` clearly and concisely.",
+      "Role": "Subagent B Host Inspector",
+      "TypeName": "self"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "tool_call_update",
+     "toolCallId": "call_12890115143034232182",
+     "name": "invoke_subagent",
+     "args": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `date` and read the file `/etc/hostname` (using read_file). Report the exact output of `date` and the contents of `/etc/hostname` clearly and concisely.",
+      "Role": "Subagent B Host Inspector",
+      "TypeName": "self"
+     },
+     "status": "completed",
+     "kind": "other",
+     "title": "Run invoke_subagent",
+     "rawInput": {
+      "Model": "inherit",
+      "Prompt": "Run the shell command `date` and read the file `/etc/hostname` (using read_file). Report the exact output of `date` and the contents of `/etc/hostname` clearly and concisely.",
+      "Role": "Subagent B Host Inspector",
+      "TypeName": "self"
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_thought_chunk",
+     "content": {
+      "type": "text",
+      "text": "Concurrent subagents dispatched for parallel task execution. Awaiting automated notification upon message receipt rather than polling unnecessarily.\n\n"
+     },
+     "messageId": "step-4"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "已并行启动 Subagent A 和 Subagent B，等待两者"
+     },
+     "messageId": "step-4"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "执行完毕后汇总结果。"
+     },
+     "messageId": "step-4"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 19345,
+     "size": 1048576,
+     "_meta": {
+      "antigravity": {
+       "turnUsage": {
+        "inputTokens": 21333,
+        "outputTokens": 1054,
+        "cachedReadTokens": 15676,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 873,
+        "totalTokens": 38063
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "\n\nSubagent B 已完成，正在等待 Subagent A 返回结果。"
+     },
+     "messageId": "step-6"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 19684,
+     "size": 1048576,
+     "_meta": {
+      "antigravity": {
+       "turnUsage": {
+        "inputTokens": 23760,
+        "outputTokens": 1223,
+        "cachedReadTokens": 32764,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 1027,
+        "totalTokens": 57747
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_thought_chunk",
+     "content": {
+      "type": "text",
+      "text": "Subagent outputs indicate successful execution across both parallel environments. Verification of file system contents and system parameters confirms normal node operational status without anomalies.\n\n"
+     },
+     "messageId": "step-8"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "usage_update",
+     "used": 20800,
+     "size": 1048576,
+     "_meta": {
+      "antigravity": {
+       "turnUsage": {
+        "inputTokens": 26183,
+        "outputTokens": 2134,
+        "cachedReadTokens": 50230,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 1765,
+        "totalTokens": 78547
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "SESSION",
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "content": {
+      "type": "text",
+      "text": "\n\nSubagent A 返回 `/tmp` 前三项及 `hello-from-A`；Subagent B 返回时间及 /etc/hostname 内容。"
+     },
+     "messageId": "step-8"
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "result": {
+    "stopReason": "end_turn",
+    "usage": {
+     "inputTokens": 26183,
+     "outputTokens": 2134,
+     "cachedReadTokens": 50230,
+     "cachedWriteTokens": 0,
+     "thoughtTokens": 1765,
+     "totalTokens": 78547
+    }
+   },
+   "id": 3
+  }
+ ]
+}
