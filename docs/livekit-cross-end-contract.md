@@ -103,6 +103,7 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 | topic | 谁发 | 谁收 | 含义 |
 |---|---|---|---|
 | `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。**子 agent 的包 `log` 是派它的那一轮**，不一定是正在跑的这一轮：后台子 agent 在那一轮结束后、或下一轮里接着发的步骤，`log` 仍指派它的那一轮、`n` 接着那一轮往下数（2026-12-14 晚起；以前这些步骤一律丢掉）。字段表见 `bot-state-protocol.md` |
+| `cc.reply.meta` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，紧挨在那条 `lk.transcription` **之前**发，reliable，发给所有人） | 客户端（`CCBotStatus` → `CCReplyMeta`） | 一条 bot 回复（`ccr-<fid>`）的附加信息：`{"v":1, "fid", "queued", "log"?}`。`log` ＝ 这条回复属于哪一轮（日志 id，同 `cc.bot.state.log`）；**`""` ＝ 明说不属于任何一轮**（后台子 agent 跑完的回报、提示），**缺键 ＝ 服务端不知道**（老调用方）。`queued: true` ＝ 声音还在播放器里排队。App 拿 `log` 把回复挂到那一轮的「步骤」图标上（不再按到达先后猜），拿 `queued` 先画「待播」。另发一包是因为 App 的 SDK 读不到 `lk.transcription` 的 attributes（2026-12-14 加，见下面 ⚠️ 文字不等语音） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
@@ -110,13 +111,13 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 | topic | 谁发 | 谁收 | 含义 |
 |---|---|---|---|
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
-| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复开播时调；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
+| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 `lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
 
 | 前缀 | 谁发 | App 画法 | 影子 side |
 |---|---|---|---|
-| `ccr-<fid>` | 播放器开播（`publish_reply_text`）；BotCore 自己跑 App 打字那轮的回复 | 左边气泡，挂播放控制（fid 认段） | bot |
+| `ccr-<fid>` | 播放器收下（`publish_reply_text`）；BotCore 自己跑 App 打字那轮的回复 | 左边气泡，挂播放控制（fid 认段） | bot |
 | `ccm-` | 别的通道那轮没念出来的回复（`show_bot_reply`：飞书私聊、**inbox 回合**） | 左边气泡 | bot |
 | `ccu-` | 主人在别的通道说的（`show_user_message`：飞书私聊「💬 飞书：」、真人经 inbox「📨 chris：」、语音助手转交「🎙️」） | 右边气泡 | user |
 | `ccn-` | 提示行（`show_notice`，2026-12-10）：**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停、**`scripts/feishu-notify.py` 的通知**（12-10 起 bot 在跑时交给 bot 零 turn 显示，见 `utils/feishu_notify.py`） | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
@@ -150,6 +151,20 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
   需要回执的话得改成 RPC。
 - 两边都开着（语音助手没重启、还在接 `lk.chat`）时，**同一句话会被两边各处理一次**。
   部署顺序：先重启语音助手关掉它那边，再重启 bot。
+
+⚠️ **2026-12-14 起：文字不等语音。** 回复文字在播放器**收下**那一段的那一刻就发
+（`discord_voice_sidecar.stream_speak_text` → `_publish_reply_text_now`），声音照旧单 consumer 串行排队念。
+原来是 `_do_speak` 轮到它开播时才发 —— 12-14 15:30:31（HKT）那段第 2 批 Gemini TTS 连回 0 字节、Qwen3 兜底
+120 秒连不上，一段卡了 258 秒，后面五轮回复的文字在队里压了 4 分多钟，App 里一条都没有
+（Chris：「声音归声音，文字归文字，不能因为还没轮到它发声，就连文字也不推」）。
+
+- App 侧：气泡先到，播放控制位先画「⏳ 待播」（`CCReplyMeta.isPending`：服务端说排着、本地没完整音频、
+  此刻在放的不是它、比它后排的也还没轮到、排了不到 10 分钟）；轮到它（`cc.playback.progress.fid` 对上）
+  或整段音频到了（`cc.reply-audio`）换回四颗按钮。
+- 回复属于哪一轮：服务端 `BotCore._handle_message_locked` 把日志 id 记进 `msg.metadata["turn_log"]`，
+  `speak_text` → `say_route(turn_log=)` → `stream_speak_text(turn_log=)` → `publish_reply_text(log=)`；
+  BotCore 自己跑 App 那轮的回复经 `LiveKitChannel._make_msg` 的闭包带上。
+  App 有明说的就按它挂（`CCTurnSteps.assign(explicit:)`），没有的（老服务端、老行）才按先后猜。
 
 ## 3c. 字节流（LiveKit byte stream，带 topic）
 
@@ -214,6 +229,7 @@ App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判
 | `source` | `app`（App 打字）/ `voice`（App 按住说话的转写、播放器念的回复）/ `feishu`（飞书私聊同步）/ `inbox`（bot 间收件箱） |
 | `text` | 截 10K 字符 |
 | `voice_ref` | 语音只记 clip id，**音频不进 Firestore** |
+| `log` | （可缺）bot 回复行 `ccr-<fid>` 属于哪一轮，语义同 `cc.reply.meta.log`（`""` ＝ 不属于任何一轮）。App 补拉时记进同一本账（`CCChatSyncRules.replyLogs`），2026-12-14 加 |
 | `seq` | 单调递增：毫秒时间戳起步，同一毫秒 / 时钟回拨就 +1；启动时从 Firestore 读回的最大值之上续，**跨重启也单调** |
 | `cut` | 只出现在 RPC 回包里：这一行为塞进 15 KiB 被截短了 |
 

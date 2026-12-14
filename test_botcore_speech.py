@@ -377,7 +377,7 @@ def test_feishu_does_not_call_voice_client_speak():
 
 def test_botcore_is_the_one_calling_say():
     src = open("closecrab/core/bot.py", encoding="utf-8").read()
-    assert "vc.say_route(text, fid=fid)" in src and "get_client().say(text, zello_fallback=False)" in src
+    assert "vc.say_route(text, fid=fid, turn_log=turn_log)" in src and "get_client().say(text, zello_fallback=False)" in src
 
 
 # ── 6. 文本过滤逐字搬家 ────────────────────────────────────────────────

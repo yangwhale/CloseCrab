@@ -28,6 +28,8 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
                feishu（飞书私聊同步过来的）/ inbox（bot 间收件箱）
     text       截 10K 字符
     voice_ref  语音只记编号（App 的 clip id），音频不进 Firestore
+    log        （可缺）bot 回复行 `ccr-<fid>` 属于哪一轮（日志 id）；空串＝明确不属于任何一轮
+               （后台子 agent 的回报等）。App 按它给回复挂「步骤」图标，不再按先后猜（2026-12-14）
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
                App 记住见过的最大 seq，下次只要比它大的
 
@@ -60,6 +62,7 @@ import time
 from typing import Callable, Optional
 
 log = logging.getLogger("closecrab.voice.app_chat_shadow")
+_log = log   # `record(..., log=)` 的参数（日志 id）遮住了模块名 `log`
 
 TEXT_MAX = 10_000
 KEEP_MAX = 2000
@@ -142,14 +145,14 @@ class AppChatShadow:
         return seq
 
     def record(self, line_id: str, side: str, source: str, text: str, *,
-               voice_ref: str = "") -> Optional[dict]:
+               voice_ref: str = "", log: Optional[str] = None) -> Optional[dict]:
         """记一行。空文字 / 没 id 不记。返回记下的行（测试用）。永远不抛。"""
         try:
             text = (text or "").strip()
             if not line_id or not text:
                 return None
             if side not in SIDES:
-                log.debug("影子：未知 side %r，按 bot 记", side)
+                _log.debug("影子：未知 side %r，按 bot 记", side)
                 side = "bot"
             source = source_of(source)
             now = self._clock()
@@ -157,6 +160,8 @@ class AppChatShadow:
                 row = {"id": str(line_id), "ts": round(now, 3), "side": side, "source": source,
                        "text": text[:TEXT_MAX], "voice_ref": str(voice_ref or ""),
                        "seq": self._next_seq(now)}
+                if log is not None:
+                    row["log"] = str(log)
                 # 同一个 id 再记一次（文字变了）：挪到最后、拿新 seq，App 下次补拉能拿到新版
                 self._lines = [r for r in self._lines if r["id"] != row["id"]]
                 self._lines.append(row)
@@ -168,7 +173,7 @@ class AppChatShadow:
             self._wake.set()
             return row
         except Exception:   # noqa: BLE001 —— 影子是旁路，任何异常都不许冒到显示那边
-            log.warning("影子记一行失败", exc_info=True)
+            _log.warning("影子记一行失败", exc_info=True)
             return None
 
     def _trim_locked(self, now: float) -> None:
@@ -255,6 +260,8 @@ class AppChatShadow:
                                 "side": r.get("side") or "bot", "source": r.get("source") or "feishu",
                                 "text": str(r.get("text") or "")[:TEXT_MAX],
                                 "voice_ref": str(r.get("voice_ref") or ""), "seq": r["seq"]})
+                    if isinstance(r.get("log"), str):
+                        got[-1]["log"] = r["log"]
             with self._lock:
                 mine = {r["id"] for r in self._lines}
                 merged = [r for r in got if r["id"] not in mine] + self._lines
@@ -413,12 +420,13 @@ def reset() -> None:
         _shadow = None
 
 
-def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "") -> Optional[dict]:
+def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "",
+           log: Optional[str] = None) -> Optional[dict]:
     """【任意线程】记一行。没配置（这个 bot 没开 LiveKit）就什么都不做。"""
     s = _shadow
     if s is None:
         return None
-    return s.record(line_id, side, source, text, voice_ref=voice_ref)
+    return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log)
 
 
 def register_history_rpc(room) -> None:  # noqa: ANN001

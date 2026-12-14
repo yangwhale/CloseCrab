@@ -49,6 +49,8 @@ import time
 from . import app_audio, app_chat_shadow, avatar_link, livekit_registry
 
 log = logging.getLogger("closecrab.voice.livekit_out")
+#: 同一个 logger 的别名 —— `publish_reply_text` 的参数 `log`（日志 id）把模块名 `log` 遮住了。
+_log = log
 
 # 进来的是 Discord 那条链路的通用格式：48kHz 立体声 s16。
 # LiveKit 这边发单声道 —— 房间里放的是 bot 的人声，立体声没有信息量，
@@ -821,29 +823,60 @@ def _reply_line(text: str) -> str:
     return re.sub(r"\n\s*\n\s*", "\n\n", s).strip()
 
 
-def publish_reply_text(text: str, fid: str, source: str = "voice") -> None:
-    """【任意线程】bot 一条完整回复开播时，把文字也发进 App 聊天框（左边、bot 一侧）。
+#: 回复的附加信息（数据包，reliable）：`{"v":1, "fid", "log"?, "queued"}`。App 拿它
+#: ① 把气泡挂到对应那一轮的「步骤」图标上（`log`，不再按到达先后猜）；
+#: ② 知道这段声音还在排队（`queued`），播放控制先画成「待播」。
+#: App 读不到 `lk.transcription` 的 attributes（SDK 的 `session.messages` 只给 id / 时间 / 文字），所以另发一包。
+REPLY_META_TOPIC = "cc.reply.meta"
+
+
+def reply_meta_payload(fid: str, log: str | None, queued: bool) -> dict:
+    """`cc.reply.meta` 的内容。`log is None`（调用方不知道这段属于哪一轮）就不带 `log` 键 ——
+    跟「明确不属于任何一轮」（空串）分开：App 对前者照老规矩按先后猜，对后者不猜。"""
+    d: dict = {"v": 1, "fid": fid, "queued": bool(queued)}
+    if log is not None:
+        d["log"] = str(log)
+    return d
+
+
+def publish_reply_text(text: str, fid: str, source: str = "voice", *,
+                       log: str | None = None, queued: bool = False) -> None:
+    """【任意线程】bot 一条完整回复，文字进 App 聊天框（左边、bot 一侧）。
 
     负责人 12-07 23:0x：聊天框里只有自己的语音条、看不到 bot 回了什么，像在自言自语。
     走 `lk.transcription` 文本流（App 的 session.messages 本来就收），发给房间里所有人。
     没连上就算了，这一路是旁路 —— 但**先记影子**（`app_chat_shadow`，段 id 同一个 `ccr-<fid>`）：
     App 不在场时 bot 说的话，回来后靠 `cc.history` 补出来（2026-12-10）。
     `source`：播放器念的回复是 ``voice``；BotCore 自己跑 App 打字那一轮时回 ``app``。
+
+    **什么时候调**（2026-12-14 改）：播放器**收下**这一段的那一刻（`discord_voice_sidecar.stream_speak_text`），
+    不是轮到它开播时 —— 声音排队不再压着文字。`queued=True` 表示声音还在排队，App 先画「待播」。
+    `log`：这段属于哪一轮（日志 id；空串＝不属于任何一轮；None＝不知道），进影子、进 `cc.reply.meta`、
+    也挂在 `lk.transcription` 的 attributes `cc.log` 上（App 目前读不到，留给以后）。
     """
     line = _reply_line(text)
     if not line:
         return
-    app_chat_shadow.record(f"ccr-{fid}", "bot", source, line)
+    app_chat_shadow.record(f"ccr-{fid}", "bot", source, line, log=log)
     if not _connected or _loop is None or _loop.is_closed():
         return
+    attrs = {"lk.transcription_final": "true", "lk.segment_id": f"ccr-{fid}"}
+    if log is not None:
+        attrs["cc.log"] = str(log)
+    meta = _json.dumps(reply_meta_payload(fid, log, queued), ensure_ascii=False,
+                      separators=(",", ":")).encode("utf-8")
 
     async def _do() -> None:
+        # 附加信息先发：App 拿到文字那一刻就知道它属于哪一轮（两路先后到都行，App 按 fid 存）。
+        try:
+            await _room.local_participant.publish_data(meta, reliable=True, topic=REPLY_META_TOPIC)
+        except Exception as e:  # noqa: BLE001
+            _log.warning("回复附加信息发 App 失败: %s", e)
         try:
             await _room.local_participant.send_text(
-                line, topic="lk.transcription",
-                attributes={"lk.transcription_final": "true", "lk.segment_id": f"ccr-{fid}"})
+                line, topic="lk.transcription", attributes=attrs)
         except Exception as e:  # noqa: BLE001
-            log.warning("回复文字发到 App 聊天框失败: %s", e)
+            _log.warning("回复文字发到 App 聊天框失败: %s", e)
 
     try:
         _loop.call_soon_threadsafe(lambda: _loop.create_task(_do()) if _room is not None else None)
