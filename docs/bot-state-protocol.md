@@ -72,6 +72,7 @@ turn 结束那一下必须立刻出去。被限掉的话屏幕会停在「还在
 | `bg` | `{run,done}` | 后台命令：同上，**跟子 agent 分开数** |
 | `tasks` | array | 每条任务的明细，见下表 |
 | `unlinked` | int | 挂不到任何任务上的动作数。**不藏** |
+| `log` | string | 这一轮的日志 id（Firestore `bots/{bot}/logs/{id}`；没开库时是只在内存里的 `mem-…`）。App 拿它调 `cc.turn.steps` 拉完整步骤；空串＝不知道（后台回复那份快照）。2026-12-14 加 |
 
 `tasks[]` 每一条：
 
@@ -85,14 +86,57 @@ turn 结束那一下必须立刻出去。被限掉的话屏幕会停在「还在
 | `st` | string | `running` / `completed` / `failed` / `unknown` |
 | `sec` | float | 跑了多久 |
 | `sum` | string | 干完那句摘要，截 120 字符 |
+| `tu` | string | 派它的 Agent 调用 id 的短钥匙（**后** 12 位，见下）。跟 `cc.bot.step.sub` 同一把，App 靠它把步骤挂到卡片上。后台命令是那条 Bash 的 id 或空 |
+| `bg` | bool | 后台跑的（`task_started.is_backgrounded`，没有就看 `run_in_background`） |
+| `n` | int | 已调几次工具（自己数 ＋ `task_progress.usage.tool_uses` 校准，取大的） |
+| `last` | string | 最新一步，原样那行（`🔍 Grep: /Nav…/`），截 80 |
+| `par` | string | 父 agent 的 `tu`（孙 agent 才有，主 agent 派的为空） |
+
+`tu` / `bg` / `n` / `last` / `par` 2026-12-14 加（步骤详情页分层导航，设计稿 ⑧）。
 
 `cc.bot.step` 数据包：
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `v` | int | `1` |
-| `sub` | string | 哪个子 agent 发的（`parent_tool_use_id` 前 12 位），空＝主 agent |
+| `sub` | string | 哪个子 agent 发的（`parent_tool_use_id` **后** 12 位，见下），空＝主 agent |
 | `lines` | string[] | 几行文字，每行截 180 字符 |
+| `log` | string | 这一轮的日志 id（同 `cc.bot.state.log`）。2026-12-14 加 |
+| `n` | int | 本包第一行是这一轮的第几行（从 0 起，主 agent 和子 agent 的行混在一个序列里）。App 发现序号跳了就知道丢了行，一轮结束用 `cc.turn.steps` 补齐。2026-12-14 加 |
+| `spawn` | array? | 这一包里派出的子 agent，每条 `{sub, desc, bg, kind, par, n}`：`sub` 是子 agent 的短钥匙、`desc` 派活描述（80 字）、`kind` subagent_type、`par` 派它的那个 agent 的短钥匙（主 agent 派的为空）、`n` 派活那一行的序号。没派就没有这个键。App 收到就先立卡片，不等它的第一条步骤；可靠性仍以 `cc.bot.state.tasks[]` 为准（这一包丢了下一份快照会补）。2026-12-14 加 |
+
+### ⚠️ `sub` 从前 12 位改成后 12 位（2026-12-14）
+
+Vertex 上的 tool_use id 长这样：`toolu_vrtx_013qSNEGm3siYVuQ4p1mKPYT`。**前 12 位全是
+`toolu_vrtx_0`** —— 所有子 agent 撞成同一个 `sub`（查 bot.log 里 8 个不同的
+`parent_tool_use_id` 确认过）。原来没出事是因为 App 解了 `sub` 但没用。现在三处
+（`cc.bot.step.sub`、`spawn[].sub`、`tasks[].tu`）统一用 `step_format.short_tu()` 取后 12 位。
+
+### 步骤详情页（2026-12-14）
+
+App 点「处理中」卡片或回复下面的「N 步 · 耗时 ›」进步骤详情页。数据三路：
+
+1. 实时：`cc.bot.step`（带 `log` / `n` / `spawn`），按 `sub` 分到主 agent 页和各子 agent 页；
+2. 状态：`cc.bot.state`（`log` 认这一轮，`tasks[]` 的 `tu` 对上子 agent 卡片的状态 / 步数 / 耗时 / 摘要）；
+3. 完整版：RPC `cc.turn.steps {log, since?}`（见 `livekit-cross-end-contract.md` §1），
+   先读内存里最近 30 轮、没有再读 Firestore `logs/{log}`，14 KB 分页。内存那份带 `subs`
+   （每行是谁的）和 `spawns`（派了哪些子 agent、派活那一行在哪），一轮结束替换之后仍能分层；
+   Firestore 那份是纯字符串数组，不带这两样。
+
+服务端：`closecrab/core/step_format.py`（一条事件 → 几行、短钥匙、头尾截断）、
+`closecrab/core/turn_steps.py`（内存 ＋ RPC）、`bot.py` 的 `_on_step` ＋ 收尾。
+
+**日志收尾多写的字段**（`bots/{bot}/logs/{id}`，老读者不受影响，缺的不写）：
+`ctx_pct`（int）、`turn_no`（会话轮次，同底部状态行的 `turns`）、`model`（简称，同 `cc.status`）、
+`worker`（简称）；`status` 多一种 `interrupted`（被「停」打断，原来跟出错混在 `error` 里）。
+
+**`steps` 上限改头尾**：原来 `steps[:200]` 留头丢尾，长任务的结论段进不了日志、过了 200 行
+实时更新也不再变。现在保留开头 50 行 ＋ 最后 150 行，中间一行 `⋯ 省略 N 行 ⋯`
+（`step_format.cap_steps`）。Firestore 日志、飞书进度卡片（只画最后 20 行，不受影响）、
+Control Board（省略行画成灰色分隔条）吃的是同一份。
+
+**语音提示只播主 agent 的**：子 agent 的工具调用 / 文字带 `parent_tool_use_id`，
+`_on_step` 不再交给语音钩子（6 路并行时会连着播一串「在执行命令」）。
 
 ### 主 turn 也有任务和摘要（2026-09-20 补）
 
@@ -140,10 +184,12 @@ turn 都结束了还挂着 `running` 的任务，说明我们**漏收了收尾�
 
 ### 3. `unlinked` 不能藏
 
-Claude 给的事件里，`task_started` **没有** tool_use_id，`user` 事件
-**没有** task_id —— 这两个标识符官方没连起来。要把「某个子 agent 此刻在
-干啥」挂到具体哪条任务上，只能靠「`Agent` 工具调用之后紧跟的那条
-`task_started` 就是它」这个顺序假设。
+2026-09-20 实测时 `task_started` **没有** tool_use_id，`user` 事件
+**没有** task_id —— 只能靠「`Agent` 工具调用之后紧跟的那条
+`task_started` 就是它」这个顺序假设。**CLI 2.1.280（2026-12-14）起 `task_started`
+带 `tool_use_id` / `is_backgrounded` / `spawn_depth`**，状态机有 id 就对 id
+（后台 Bash 的 `task_started` 带的是它自己那条 Bash 的 id，不再抢 Agent 的配对），
+没有才退回顺序假设。
 
 **这个假设我们自己盯着**：连不上就 `unlinked += 1`，不假装连上了。
 
@@ -171,6 +217,9 @@ result      subtype=success              num_turns=2
 |---|---|---|
 | 攒状态（纯逻辑，无 IO） | CloseCrab | `closecrab/core/agent_state.py` |
 | 测试（19 例，杀 5 个变异体） | CloseCrab | `test_agent_state.py` |
+| 步骤详情页服务端测试（17 例，7 条变异全杀） | CloseCrab | `test_turn_steps.py` |
+| 一条事件 → 几行 / 短钥匙 / 头尾截断 | CloseCrab | `closecrab/core/step_format.py` |
+| 最近几轮的步骤 ＋ `cc.turn.steps` | CloseCrab | `closecrab/core/turn_steps.py` |
 | 发出去 | CloseCrab | `closecrab/voice/livekit_out.py` |
 | 接进事件流 | CloseCrab | `closecrab/core/bot.py` 的 `_on_step` ＋ `finally` |
 | 收 | agent-starter-swift | `VoiceAgent/CloseCrab/CCBotStatus.swift` |

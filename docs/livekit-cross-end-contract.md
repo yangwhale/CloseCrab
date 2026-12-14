@@ -30,11 +30,22 @@
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?}` | ✅ |
 | `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
 | `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10）|
+| `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
 回包按 **14 KB** 截（LiveKit RPC 回包上限 15 KiB）：`more = true` 就拿 `last_seq` 当 `since_seq` 再调；
 单独一行就超的，文字截短到放得下并带 `cut: true`。服务端没开影子时 `ok: false`、`lines: []`。
+
+`cc.turn.steps`（步骤详情页按日志 id 拉一轮的全部步骤，服务端 `closecrab/core/turn_steps.py`，2026-12-14）：
+`log` 是 `cc.bot.state.log` / `cc.bot.step.log` 给的那个 id。**先读内存**（最近 30 轮，`src: "mem"`），
+没有再读 Firestore `bots/{bot}/logs/{log}`（`src: "db"`，读回来缓存 10 轮）。
+回包按 **14 KB** 截：`more = true` 就拿 `next` 当 `since` 再调；`total` 是总行数。
+`status`：`running` / `done` / `error` / `interrupted`（老日志只有前三种）。字段缺省就不发，App 那一格不画。
+`subs[]` 跟 `steps[]` 一一对应（每行是哪个子 agent 的，短钥匙，空串＝主 agent），只在内存那份、而且这一轮
+有子 agent 的行时才带；`spawns[]` 只在第一页带，每条 `{sub, desc, bg, kind, par, at}`，`at` 是派活那一行在
+`steps[]` 里的下标（落在被省掉的那段为 null）。中间被省掉的行是一行 `⋯ 省略 N 行 ⋯`（头 50 ＋ 尾 150，
+Firestore 那份同一个规则）。不鉴权（同 `cc.history`）。
 
 `cc.audio`（历史行的音频按需取回，详见下面 **§5b**）：RPC **只回执**，音频本身随后用字节流（topic `cc.audio`）发给调用方 ——
 RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子行的 `voice_ref`），`kind=reply` 的 `ref` 是 fid（`ccr-<fid>`）。
@@ -80,7 +91,7 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 
 | 键 | 谁写 | 谁读 | 含义 |
 |---|---|---|---|
-| `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空） |
+| `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`） |
 | `cc.status` | `<房间名>-speaker` | 客户端（聊天页底部那行小灰字） | 跟飞书进度卡片底部那行同一份信息，JSON `{"busy": bool, "started_at": epoch秒\|null, "ctx_pct": int, "turns": int, "worker": "CC", "model": "Opus 5.5"}`。**谁写什么时候写**：LiveKit 通道挂上时一份空闲的（没连上先记下，连上补发）；BotCore 每一轮开始写 `busy=true` ＋ `started_at`，过程中 ctx / 轮次变了再写（3 秒限频），结束（含异常 / 打断）写 `busy=false`、`started_at=null`。**耗时不发**，客户端拿 `started_at` 本地每秒算。`worker` / `model` 是服务端缩好的简称（`shorten_worker_name` / `shorten_model_name`）。老服务端没有这个键，客户端整行不显示（2026-12-13 加） |
 | `lk.agent.state` | 语音助手 agent | 客户端 | `listening` / `thinking` / `speaking` |
 | `cc.avatar.want` | 客户端 | agent | 用户想不想要数字人 |
@@ -91,7 +102,7 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 
 | topic | 谁发 | 谁收 | 含义 |
 |---|---|---|---|
-| `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹 |
+| `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。字段表见 `bot-state-protocol.md` |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
