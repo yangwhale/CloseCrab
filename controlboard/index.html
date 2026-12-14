@@ -612,8 +612,11 @@
     line-height: 1.6; color: #cdd6f4;
   }
   .log-step.tool { color: #f9e2af; }
-  .log-step.result { color: #6c7086; }
-  .log-step.text { color: #a6e3a1; }
+  .log-step.result { color: #9399b2; }
+  .log-step.text { color: #cdd6f4; }
+  /* 头 50 ＋ 尾 150 中间那行「⋯ 省略 N 行 ⋯」（2026-12-14 起服务端这样截） */
+  .log-step.omit { color: #6c7086; text-align: center; font-style: italic;
+    border-top: 1px dashed #45475a; border-bottom: 1px dashed #45475a; margin: 4px 0; }
 
   /* Global Config */
   .global-config { padding: 24px; overflow-y: auto; flex: 1; }
@@ -2066,9 +2069,12 @@
         ${steps.length > 0 ? `<div class="log-steps"><details${isRunning ? ' open' : ''}>
           <summary>${steps.length} steps${isRunning ? ' (live)' : ''}</summary>
           <div class="log-steps-scroll">${steps.map(s => {
-            let cls = 'text';
-            if (s.startsWith('[tool]')) cls = 'tool';
-            else if (s.startsWith('[result]')) cls = 'result';
+            // steps 早就改成 emoji 前缀了（↳ 结果、💬 说的话、其余是工具），原来按 [tool] / [result]
+            // 判的配色从没生效过（2026-12-14 修）。
+            let cls = 'tool';
+            if (/^⋯ 省略 \d+ 行 ⋯$/.test(s)) cls = 'omit';
+            else if (s.startsWith('   ↳') || s.startsWith('[result]')) cls = 'result';
+            else if (s.startsWith('💬')) cls = 'text';
             return `<div class="log-step ${cls}">${escHtml(s)}</div>`;
           }).join('')}</div>
         </details></div>` : (isRunning ? '<div class="log-steps"><div style="color:var(--text3);font-size:12px;font-style:italic;padding:4px 0">waiting for steps...</div></div>' : '')}

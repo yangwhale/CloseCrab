@@ -123,6 +123,9 @@ class BotCore:
         # 主通道的事件循环（on_channel_ready 里记下）。副通道在别的线程收消息
         # （LiveKit 在自己的 loop 里），要把处理投递到这里来跑 —— worker 只在这个 loop 上用。
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        #: 这一轮被打断了的 user_key（`interrupt_worker` / 锁超时驱逐时记，收尾时取走）。
+        #: worker 自己的 `_interrupted` 标志在 send() 返回前就清了，BotCore 只能自己记。
+        self._interrupted_turns: set[str] = set()
 
     async def on_channel_ready(self, channel: "Channel"):
         """Channel 就绪时的回调。"""
@@ -455,6 +458,7 @@ class BotCore:
             )
             worker = self._workers.get(user_key)
             if worker and worker.is_alive():
+                self._interrupted_turns.add(user_key)
                 try:
                     await worker.interrupt()
                 except Exception as e:
@@ -510,6 +514,8 @@ class BotCore:
         worker = await self._get_or_create_worker(user_key)
         # Track turn duration for finalize-time persistence to firestore.
         _turn_start = asyncio.get_event_loop().time()
+        # 上一轮（或不经 BotCore 的后台轮）留下的「被打断」标记不算这一轮的。
+        self._interrupted_turns.discard(user_key)
 
         # 异常重启后第一条消息：加前缀让 CC 跳过旧 teammate 上下文
         # `original_user_text` 是用户的原话（永不变），用于 firestore log doc
@@ -607,32 +613,6 @@ class BotCore:
         # 收集中间步骤用于 Firestore 日志
         steps: list[str] = []
 
-        # 这一轮 bot 在忙什么 —— 发给 iOS 那块大屏。
-        # **纯逻辑对象，不碰 IO**，发送在下面 `_publish_bot_state` 里，
-        # 而且发不出去不影响这一轮（那一路是旁路）。
-        from closecrab.core.agent_state import AgentState
-        agent_state = AgentState()
-        # 这一轮的「任务」就是用户那句话（去掉 channel / 时间那些前缀）。
-        agent_state.begin_turn(task=_pure_text)
-
-        def _publish_bot_state() -> None:
-            try:
-                from closecrab.voice.bot_voice_client import get_client
-                get_client().publish_state(agent_state.snapshot())
-            except Exception:
-                # ⚠️ 状态显示坏了**绝不能**影响回答。这里吞掉是故意的，
-                #    但要留一行 debug —— 悄悄不发和「发了没人收」得分得开。
-                log.debug("发 bot 状态失败", exc_info=True)
-
-        _publish_bot_state()
-
-        # App 底部那行小灰字（cc.status）：开始时刻给出去，耗时由 App 自己算。
-        # 过程中只在 ctx / 轮次变了时再发（`_on_step` 里，这里先限一道 1 秒、livekit_out 再限 3 秒）。
-        import time as _time
-        _status_started = _time.time()
-        _status_last = [0.0]
-        self.publish_app_status(user_key, busy=True, started_at=_status_started)
-
         # 实时日志：对话开始时创建 log doc，每个 step 实时追加
         # fire-and-forget: 不阻塞 worker.send()，后台写 Firestore
         log_ref = None
@@ -657,84 +637,49 @@ class BotCore:
                 log.warning(f"Failed to create live log doc: {e}")
                 log_ref = None
 
-        _STEP_EMOJI = {
-            "Read": "📖", "Write": "✏️", "Edit": "✏️",
-            "Bash": "⚡", "Grep": "🔍", "Glob": "🔍",
-            "Agent": "🤖", "WebSearch": "🌐", "WebFetch": "🌐",
-            "TodoWrite": "📝", "Skill": "🎯",
-            "GitHub": "🐙", "Wiki": "📚", "Jina": "🔍",
-            "Context7": "📖", "Playwright": "🎭",
-        }
+        # 这一轮的日志 id：App 步骤详情页靠它认「这一轮」、调 `cc.turn.steps` 拉完整步骤。
+        # 没开 Firestore 时也给一个（只在内存里，`mem-` 开头），App 照样能看正在跑的这一轮。
+        import uuid as _uuid
+        turn_log_id = log_ref.id if log_ref is not None else f"mem-{_uuid.uuid4().hex[:20]}"
+        from closecrab.core import step_format as _sf
+        from closecrab.core.turn_steps import get_store as _get_turn_store
+        _turn_store = _get_turn_store()
+        self._ensure_turn_store_loader(_turn_store)
 
-        def _format_step(d: dict) -> list[str]:
-            """从原始 stream-json 事件提取 step 文本，返回新增的 step 列表。
+        # App 底部那行小灰字（cc.status）：开始时刻给出去，耗时由 App 自己算。
+        # 过程中只在 ctx / 轮次变了时再发（`_on_step` 里，这里先限一道 1 秒、livekit_out 再限 3 秒）。
+        import time as _time
+        _status_started = _time.time()
+        _status_last = [0.0]
+        try:
+            from closecrab.core.app_status import build_app_status as _bas
+            _st0 = _bas(self.get_context_usage(user_key), busy=True, started_at=_status_started)
+        except Exception:
+            _st0 = {}
+        _turn_store.begin(turn_log_id, task=_pure_text, started=_status_started,
+                          worker=_st0.get("worker", ""), model=_st0.get("model", ""))
 
-            保留完整路径和关键信息，但不展示 raw 文件内容（行号、diff 原文）。
-            详细日志通过 on_log 回调写入日志频道和 Firestore。
-            """
-            new_steps = []
-            t = d.get("type", "")
-            if t == "assistant":
-                for block in d.get("message", {}).get("content", []):
-                    bt = block.get("type", "")
-                    if bt == "text" and block.get("text", "").strip():
-                        # 保留完整段落（含 \n\n 段落分隔），截断到 500 字符。
-                        # 旧实现 split('\n')[:2] 会把第二行之后的内容（包括
-                        # 跨段落的 markdown 段）整段丢弃，所有 worker 都受影响。
-                        preview = block['text'].strip()[:500]
-                        new_steps.append(f"💬 {preview}")
-                    elif bt == "tool_use":
-                        name = block.get("name", "")
-                        inp = block.get("input", {})
-                        emoji = _STEP_EMOJI.get(name, "🔧")
-                        if name in ("Read", "Write", "Edit") and "file_path" in inp:
-                            fpath = inp['file_path']
-                            if name == "Edit" and "old_string" in inp:
-                                # 显示路径 + 变更行数概要，不展示 raw 内容
-                                old_lines = inp['old_string'].count('\n') + 1
-                                new_lines = inp.get('new_string', '').count('\n') + 1
-                                new_steps.append(f"{emoji} Edit: `{fpath}` ({old_lines}→{new_lines} 行)")
-                            else:
-                                new_steps.append(f"{emoji} {name}: `{fpath}`")
-                        elif name == "Bash" and "command" in inp:
-                            cmd = inp['command'].split('\n')[0][:150]
-                            new_steps.append(f"{emoji} Bash: `{cmd}`")
-                        elif name == "Grep" and "pattern" in inp:
-                            detail = f"/{inp['pattern'][:60]}/"
-                            if inp.get("path"):
-                                detail += f" in {inp['path']}"
-                            new_steps.append(f"{emoji} Grep: {detail}")
-                        elif name == "Glob" and "pattern" in inp:
-                            detail = inp['pattern']
-                            if inp.get("path"):
-                                detail += f" in {inp['path']}"
-                            new_steps.append(f"{emoji} Glob: {detail}")
-                        elif name == "Agent":
-                            detail = (inp.get('description', '') or inp.get('prompt', '')[:80])[:80]
-                            new_steps.append(f"{emoji} Agent: {detail}")
-                        elif name == "WebSearch":
-                            new_steps.append(f"{emoji} WebSearch: {inp.get('query', '')[:100]}")
-                        elif name == "WebFetch":
-                            new_steps.append(f"{emoji} WebFetch: {inp.get('url', '')[:100]}")
-                        else:
-                            params = ", ".join(f"{k}={str(v)[:60]}" for k, v in list(inp.items())[:3])
-                            new_steps.append(f"{emoji} {name}: {params}" if params else f"{emoji} {name}")
-            elif t == "user":
-                # tool_result: 只显示简短状态，不展示 raw 内容（行号、文件全文等）
-                msg_content = d.get("message", {}).get("content", "")
-                raw = None
-                if isinstance(msg_content, str) and msg_content.strip():
-                    raw = msg_content
-                elif isinstance(msg_content, list):
-                    for block in msg_content:
-                        if isinstance(block, dict) and block.get("type") == "tool_result":
-                            raw = block.get("content", "")
-                            break
-                if raw and isinstance(raw, str) and raw.strip():
-                    # 只取第一行，最多 100 字符，跳过行号前缀
-                    first = raw.strip().split('\n')[0][:100]
-                    new_steps.append(f"   ↳ {first}")
-            return new_steps
+        # 这一轮 bot 在忙什么 —— 发给 iOS 那块大屏。
+        # **纯逻辑对象，不碰 IO**，发送在下面 `_publish_bot_state` 里，
+        # 而且发不出去不影响这一轮（那一路是旁路）。
+        # （2026-12-14 挪到建日志之后：第一份快照就要带上 `log`。）
+        from closecrab.core.agent_state import AgentState
+        agent_state = AgentState()
+        # 这一轮的「任务」就是用户那句话（去掉 channel / 时间那些前缀）。
+        agent_state.begin_turn(task=_pure_text)
+        agent_state.log = turn_log_id
+
+        def _publish_bot_state() -> None:
+            try:
+                from closecrab.voice.bot_voice_client import get_client
+                get_client().publish_state(agent_state.snapshot())
+            except Exception:
+                # ⚠️ 状态显示坏了**绝不能**影响回答。这里吞掉是故意的，
+                #    但要留一行 debug —— 悄悄不发和「发了没人收」得分得开。
+                log.debug("发 bot 状态失败", exc_info=True)
+
+        _publish_bot_state()
+        self.publish_app_status(user_key, busy=True, started_at=_status_started)
 
         async def _on_step(d: dict):
             # ⭐ 先喂状态机再做别的。它是纯逻辑、不会抛，放最前面是为了
@@ -752,11 +697,15 @@ class BotCore:
             # voice hook: 在 d 还是 raw 的时候, 同时处理两个 voice 信号:
             #   (1) 第一个 tool_use 之前的第一段 text → opening 立即推 TTS
             #   (2) 每个 tool_use → tool hint 立即推 TTS
-            # 都在 _format_step 之前 fire, 这样即使 step 因为某些原因没生成
+            # 都在 format_step 之前 fire, 这样即使 step 因为某些原因没生成
             # (如格式化时被过滤), voice 提示也不会丢。
             # 同一 d 可能同时含 text + tool_use (Claude 一次输出多个 block),
             # 必须按 block 顺序处理才能正确判定 "tool_use 之前"。
-            if d.get("type") == "assistant":
+            # ⚠️ 只播主 agent 的（Chris 2026-12-14 拍板第 11 条）：子 agent 的工具调用 / 文字
+            #    也走这条路（带 parent_tool_use_id），6 路并行时会连着播一串「在执行命令」。
+            #    子 agent 的过程只在 App / 飞书卡片里看。
+            _is_sub = bool(d.get("parent_tool_use_id"))
+            if d.get("type") == "assistant" and not _is_sub:
                 for block in d.get("message", {}).get("content", []):
                     bt = block.get("type", "")
                     if bt == "text":
@@ -793,35 +742,59 @@ class BotCore:
                                 except Exception as e:
                                     log.debug(f"on_tool_use callback failed for {tname}: {e}")
 
-            new_steps = _format_step(d)
+            new_steps = _sf.format_step(d)
             if not new_steps:
                 return
+            _n0 = len(steps)
             for s in new_steps:
                 steps.append(s[:500])
+            _parent = d.get("parent_tool_use_id") or ""
+            _sub = _sf.short_tu(_parent) if _parent else ""
+            # 内存里也记一份（带每行是谁的），`cc.turn.steps` 先读这里。
+            try:
+                _turn_store.append(turn_log_id, new_steps, _sub)
+            except Exception:
+                log.debug("记内存步骤失败", exc_info=True)
+            _spawn = []
+            for sp in _sf.spawns_in(d):
+                _spawn.append({"sub": sp["sub"], "desc": sp["desc"], "bg": sp["bg"],
+                               "kind": sp["kind"], "par": _sub, "n": _n0 + sp["i"]})
+            if _spawn:
+                try:
+                    _turn_store.spawn(turn_log_id, _spawn)
+                except Exception:
+                    log.debug("记子 agent 失败", exc_info=True)
 
             # 流水也发一份给大屏。**走不可靠档** —— 这类东西过期就没用，
             # 丢了也无所谓，而且频率高，走属性等于拿信令刷屏。
-            # 带上是不是子 agent 干的，客户端才分得开泳道。
+            # `sub`：是哪个子 agent 干的（派它的 Agent 调用 id 后 12 位，空＝主 agent）；
+            # `log` ＋ `n`（本包第一行是这一轮第几行）：App 靠序号发现丢行、一轮结束拉完整版补齐；
+            # `spawn`：这一包里派出的子 agent，App 先把卡片立起来（2026-12-14）。
             try:
                 from closecrab.voice.bot_voice_client import get_client
-                get_client().publish_step({
+                _pkt = {
                     "v": 1,
-                    "sub": (d.get("parent_tool_use_id") or "")[:12],
+                    "log": turn_log_id,
+                    "n": _n0,
+                    "sub": _sub,
                     "lines": [x[:180] for x in new_steps],
-                })
+                }
+                if _spawn:
+                    _pkt["spawn"] = _spawn
+                get_client().publish_step(_pkt)
             except Exception:
                 log.debug("发流水失败", exc_info=True)
 
-            # TUI 进度推送到 channel（直接复用 steps，和 Firestore 日志一致）
+            # TUI 进度推送到 channel（跟 Firestore 日志同一份：头 50 ＋ 尾 150，飞书卡片只画最后 20 行）
             if on_tui_step:
                 try:
-                    await on_tui_step(list(steps))
+                    await on_tui_step(_sf.cap_steps(steps))
                 except Exception as e:
                     log.debug(f"on_tui_step callback failed: {e}")
 
             # 实时 flush 到 Firestore（参数绑定避免闭包竞态）
             if log_ref:
-                snapshot = [s[:500] for s in steps[:200]]
+                snapshot = _sf.cap_steps(steps)
                 try:
                     loop = asyncio.get_event_loop()
                     await loop.run_in_executor(None, lambda ss=snapshot: log_ref.update({
@@ -943,11 +916,40 @@ class BotCore:
             # 跟上面一样：无论怎么结束都发，停在「⏱ 还在计时」比不显示更糟。
             self.publish_app_status(user_key, busy=False)
 
+            # 这一轮怎么结束的：被「停」打断的单独记 interrupted（原来跟出错混在 error 里）。
+            _was_interrupted = user_key in self._interrupted_turns
+            self._interrupted_turns.discard(user_key)
+            _final_status = ("interrupted" if _was_interrupted
+                             else ("done" if result else "error"))
+            _final_extra: dict = {}
+            try:
+                from closecrab.core.app_status import build_app_status as _bas2
+                _u = self.get_context_usage(user_key) or {}
+                _st = _bas2(_u, busy=False)
+                if "usage_pct" in _u:
+                    _final_extra["ctx_pct"] = _st["ctx_pct"]
+                if _st.get("turns"):
+                    _final_extra["turn_no"] = _st["turns"]
+                if _st.get("model"):
+                    _final_extra["model"] = _st["model"]
+                if _st.get("worker") and _st["worker"] != "?":
+                    _final_extra["worker"] = _st["worker"]
+            except Exception:
+                log.debug("收尾取 ctx / 轮次失败", exc_info=True)
+            try:
+                _turn_store.finish(
+                    turn_log_id, status=_final_status,
+                    duration=round(asyncio.get_event_loop().time() - _turn_start, 2),
+                    ctx_pct=_final_extra.get("ctx_pct"), turn_no=_final_extra.get("turn_no"),
+                    worker=_final_extra.get("worker", ""), model=_final_extra.get("model", ""))
+            except Exception:
+                log.debug("内存步骤收尾失败", exc_info=True)
+
             # 无论成功/异常/中断，都 finalize log doc
             if log_ref:
                 try:
-                    final_steps = [s[:500] for s in steps[:200]]
-                    final_status = "done" if result else "error"
+                    final_steps = _sf.cap_steps(steps)
+                    final_status = _final_status
                     duration_s = round(
                         asyncio.get_event_loop().time() - _turn_start, 2
                     )
@@ -969,6 +971,9 @@ class BotCore:
                         "usage": worker_usage,
                         "worker_type": type(worker).__name__,
                     }
+                    # 步骤详情页信息条那几格（2026-12-14，设计稿 ④）：跟 App 底部状态行同一份口径
+                    # （`build_app_status`），缺的不写 —— 老读者不受影响，App 那一格不画。
+                    update_payload.update(_final_extra)
                     await loop.run_in_executor(
                         None, lambda: log_ref.update(update_payload)
                     )
@@ -1063,6 +1068,9 @@ class BotCore:
         interrupted = False
         for wk, worker in list(self._workers.items()):
             if worker.is_busy or wk == user_key:
+                if worker.is_busy:
+                    # 这一轮的日志收尾时记 `interrupted`，跟出错分开（步骤详情页信息条）。
+                    self._interrupted_turns.add(wk)
                 sid_before = worker.session_id
                 log.info(f"interrupt_worker: stopping worker {wk}, "
                          f"session_id={sid_before}, alive={worker.is_alive()}")
@@ -1366,6 +1374,17 @@ class BotCore:
         except Exception:
             log.debug("发底部状态行失败", exc_info=True)
 
+    def _ensure_turn_store_loader(self, store) -> None:  # noqa: ANN001
+        """给 `cc.turn.steps` 装「内存里没有就读 Firestore」的读库函数（有库才装，装一次）。"""
+        if self._db is None or store.loader is not None:
+            return
+        db, name = self._db, self.bot_name
+
+        def _load(log_id: str):
+            snap = db.collection("bots").document(name).collection("logs").document(log_id).get()
+            return snap.to_dict() if getattr(snap, "exists", False) else None
+        store.loader = _load
+
     def _spawn_density_scoring_task(
         self, log_id: str, user_text: str, assistant_text: str
     ) -> None:
@@ -1442,8 +1461,9 @@ class BotCore:
                 "source": source,
             }
             if steps:
-                # 每条 step 截断防超大，总共限制 200 条
-                doc["steps"] = [s[:500] for s in steps[:200]]
+                # 每条 step 截断防超大，头 50 ＋ 尾 150（中间一行「省略 N 行」）
+                from closecrab.core.step_format import cap_steps
+                doc["steps"] = cap_steps(steps)
             loop = asyncio.get_event_loop()
             await loop.run_in_executor(None, lambda: (
                 self._db.collection("bots").document(self.bot_name)

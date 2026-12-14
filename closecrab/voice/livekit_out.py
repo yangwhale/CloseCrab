@@ -1029,6 +1029,9 @@ async def _session(cfg: dict, identity: str) -> None:
     _register_playback_rpc(room)
     # App 断线回来补拉聊天记录（服务端影子，见 `app_chat_shadow`）。
     app_chat_shadow.register_history_rpc(room)
+    # App 步骤详情页按日志 id 拉一轮的全部步骤（先内存后 Firestore，见 `core/turn_steps`）。
+    from closecrab.core.turn_steps import register_turn_steps_rpc
+    register_turn_steps_rpc(room)
     # 历史行的音频按需取回（补拉出来的语音 / 回复行点播放时，见 `app_audio`）。
     app_audio.register_audio_rpc(room)
     # App → bot 那一半（`lk.chat` / `cc.voice`）由 LiveKit 通道挂进来，见 `add_room_handler`。

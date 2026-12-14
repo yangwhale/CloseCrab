@@ -22,17 +22,25 @@
 
 **有专门的任务生命周期事件**，不用从 `parent_tool_use_id` 硬推。
 
-⚠️ 但 `task_started` 里**没有** tool_use_id，`user` 事件里**没有** task_id ——
-这两个标识符官方没给我们连起来。要把「某个子 agent 此刻在干啥」挂到
-具体那一条任务上，只能靠「Agent 工具调用之后紧跟着的那条 task_started
-就是它」这个顺序假设。**这个假设我们自己盯着**：连不上就记一笔
+⚠️ 2026-09-20 实测时 `task_started` 里**没有** tool_use_id，只能靠「Agent 工具调用
+之后紧跟着的那条 task_started 就是它」这个顺序假设配对。**CLI 2.1.280（2026-12-14 实测）
+已经带了** `tool_use_id` / `is_backgrounded` / `spawn_depth`，`task_progress` 带
+`usage.tool_uses` —— 有 id 就直接对 id，没有才退回顺序假设。连不上照旧记一笔
 `unlinked`，不假装连上了。
+
+## 2026-12-14：给 App 步骤详情页的分层导航补字段
+
+`tasks[]` 每条加 `tu`（派它的 Agent 调用 id 的短钥匙，跟 `cc.bot.step.sub` 同一把，
+见 `step_format.short_tu`）、`bg`（后台）、`n`（已调几次工具）、`last`（最新一步原样那行，80 字）、
+`par`（父 agent 的 tu，孙 agent 才有）。快照顶层加 `log`（这一轮的日志 id）。
 """
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
+
+from .step_format import format_step, short_tu
 
 __all__ = ["AgentState", "TaskView", "describe_tool"]
 
@@ -95,6 +103,10 @@ class TaskView:
     summary: str = ""           # 干完之后那一句
     activity: str = ""          # 此刻在干啥（连得上才有，见模块文档）
     tool_use_id: str = ""       # 跟 parent_tool_use_id 对上用的
+    background: bool = False    # 后台跑的（run_in_background / is_backgrounded）
+    tool_uses: int = 0          # 已调几次工具（自己数 ＋ task_progress 校准，取大的）
+    last_step: str = ""         # 最新一步，原样那行（`format_step` 的格式），截 80
+    parent_tu: str = ""         # 父 agent 的 Agent 调用 id（孙 agent 才有）
 
     @property
     def is_subagent(self) -> bool:
@@ -153,6 +165,9 @@ class AgentState:
     task: str = ""
     #: 这一轮**做成了什么** —— 回复的第一句。turn 结束时才有。
     summary: str = ""
+    #: 这一轮的日志 id（Firestore `logs/{id}`；没开库时是内存里的 `mem-…`）。App 拿它调
+    #: `cc.turn.steps` 拉完整步骤。BotCore 在 `begin_turn` 之后设。
+    log: str = ""
 
     _pending_agent_tool: list = field(default_factory=list, repr=False)
     _by_tool_use: dict = field(default_factory=dict, repr=False)
@@ -163,6 +178,7 @@ class AgentState:
         now = time.time() if now is None else now
         self.task = task[:80]
         self.summary = ""
+        self.log = ""
         self.turn_active = True
         self.turn_started_at = now
         self.turn_ended_at = None
@@ -227,14 +243,46 @@ class AgentState:
         if sub == "task_started" and tid:
             task = TaskView(task_id=tid, kind=d.get("subagent_type") or "",
                             started_at=now)
-            # 跟刚才那个 Agent 工具调用配对。**顺序假设，见模块文档。**
-            if self._pending_agent_tool:
-                tuid, what = self._pending_agent_tool.pop(0)
-                task.tool_use_id = tuid
+            tuid = d.get("tool_use_id") or ""
+            pending = None
+            if tuid:
+                # CLI 2.1.280 起直接带 id：对 id，不靠顺序。对不上（后台 Bash 的 task_started
+                # 带的是那条 Bash 的 id）就不碰待配对队列 —— 原来的顺序假设会把它错配到
+                # 下一个 Agent 调用上。
+                for i, p in enumerate(self._pending_agent_tool):
+                    if p[0] == tuid:
+                        pending = self._pending_agent_tool.pop(i)
+                        break
+            elif self._pending_agent_tool:
+                # 老 CLI 不带 id：跟刚才那个 Agent 工具调用配对。**顺序假设，见模块文档。**
+                pending = self._pending_agent_tool.pop(0)
+            if pending is not None:
+                tuid, what, par, bg = pending
                 task.what = what
-                self._by_tool_use[tuid] = task
+                task.parent_tu = par
+                task.background = bg
+            if tuid:
+                task.tool_use_id = tuid
+                if pending is not None or task.is_subagent:
+                    self._by_tool_use[tuid] = task
+            if d.get("is_backgrounded") is not None:
+                task.background = bool(d.get("is_backgrounded"))
+            if not task.what and d.get("description"):
+                task.what = str(d.get("description"))[:60]
             self.tasks[tid] = task
             return True
+        if sub == "task_progress":
+            task = self.tasks.get(tid) if tid else None
+            if task is None and d.get("tool_use_id"):
+                task = self._by_tool_use.get(d.get("tool_use_id"))
+            if task is None:
+                return False
+            usage = d.get("usage") or {}
+            n = usage.get("tool_uses") if isinstance(usage, dict) else None
+            if isinstance(n, int) and n > task.tool_uses:
+                task.tool_uses = n
+                return True
+            return False
         if sub in ("task_notification", "task_completed") and tid:
             task = self.tasks.get(tid)
             if task is None:
@@ -275,13 +323,23 @@ class AgentState:
                     self.unlinked += 1
                 else:
                     task.activity = what
+                    task.tool_uses += 1
+                    line = format_step({"type": "assistant", "message": {"content": [block]}})
+                    if line:
+                        task.last_step = line[0][:80]
                     changed = True
+                if name in ("Agent", "Task"):
+                    # 子 agent 又派了孙 agent：同样排进待配对，记下父亲是谁（§8 递归规则）。
+                    self._pending_agent_tool.append(
+                        (block.get("id", ""), str(inp.get("description", ""))[:60],
+                         parent, bool(inp.get("run_in_background"))))
                 continue
 
             # 主 agent 自己的工具
             if name in ("Agent", "Task"):
                 self._pending_agent_tool.append(
-                    (block.get("id", ""), str(inp.get("description", ""))[:60]))
+                    (block.get("id", ""), str(inp.get("description", ""))[:60],
+                     "", bool(inp.get("run_in_background"))))
             if name in ("ExitPlanMode", "AskUserQuestion"):
                 self.waiting_for = ("等你批准方案" if name == "ExitPlanMode"
                                     else "等你回答")
@@ -340,10 +398,18 @@ class AgentState:
                     "st": t.status,
                     "sec": round(t.elapsed(now), 1),
                     "sum": t.summary,
+                    # ⑧ 跟步骤对上的钥匙和卡片上那几格（2026-12-14）。
+                    "tu": short_tu(t.tool_use_id),
+                    "bg": t.background,
+                    "n": t.tool_uses,
+                    "last": t.last_step,
+                    "par": short_tu(t.parent_tu),
                 }
                 for t in self.tasks.values()
             ],
             # ⚠️ 这个数不为 0 就说明「某个子 agent 在干啥」那一栏不完整。
             #    **要显示出来**，不然屏幕会安静地少掉一部分。
             "unlinked": self.unlinked,
+            # 这一轮的日志 id，App 拿它调 `cc.turn.steps`。空串＝不知道（老路径 / 后台回复那份）。
+            "log": self.log,
         }
