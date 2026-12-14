@@ -182,6 +182,14 @@ turn 都结束了还挂着 `running` 的任务，说明我们**漏收了收尾�
 界面照着显示 —— 问号，不是绿勾。实测两条后台任务里就有一条是
 `unknown`，**这不是罕见情况**。
 
+**例外：后台子 agent（和它派的孙 agent）结束时不标 `unknown`，保持 `running`**（2026-12-14 晚）。
+它们本来就会在那一轮结束后接着跑。两轮之间 CLI 发来的 `system/task_notification` /
+`task_progress` 和它们自己的工具调用由**那一轮的状态机**接着收（`AgentState.on_idle_event`），
+变了就重发那一轮的快照（`on` 仍是 `false`、`log` 仍指那一轮）：`st` 变成 `completed` / `failed`、
+`n` / `last` / `sec` 跟着走。下一轮开始时还在跑的会被接进新一轮的 `tasks`（`adopt_background`），
+`tu` 不变 —— 客户端按 `tu` 认它是哪一轮的哪个子 agent，不要按快照的 `log` 认。
+原来这里一律标 `unknown`、之后再没人更新：App 上三个后台子助手早跑完了，卡片还写着「后台继续中 · 1 步」。
+
 ### 3. `unlinked` 不能藏
 
 2026-09-20 实测时 `task_started` **没有** tool_use_id，`user` 事件

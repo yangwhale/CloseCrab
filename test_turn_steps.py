@@ -717,9 +717,11 @@ def test_worker_idle_sub_events_go_to_step_callback():
     w.set_bg_step_callback(got.append)
     for d in AFTER:
         w._handle_background_event(d)
-    w._handle_background_event({"type": "system", "subtype": "task_progress", "parent_tool_use_id": BG})
+    prog = {"type": "system", "subtype": "task_progress", "task_id": "tBG", "usage": {"tool_uses": 3}}
+    w._handle_background_event(prog)                                          # 任务生命周期：也交给回调（12-14 晚）
+    w._handle_background_event({"type": "system", "subtype": "init"})          # 别的系统事件：不归它
     w._handle_background_event(_a(_tool("Bash", {"command": "ls"}, "m")))     # 主 agent：不归它
-    assert got == AFTER
+    assert got == AFTER + [prog]
     # 没装回调（别的调用方）照旧丢掉、不抛
     w2 = ClaudeCodeWorker.__new__(ClaudeCodeWorker)
     w2._bg_result_callback = None
@@ -731,3 +733,49 @@ def test_worker_idle_sub_events_go_to_step_callback():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ── 8. 后台子 agent 跑完，App 卡片要从「后台继续中」变「完成」（2026-12-14 晚 Chris 截图）──
+#
+# 06:35 那一轮（YwlqEB1b…）派了甲乙丙三个后台子助手，06:35:57 这一轮就结束了；06:36:16–47 三个都跑完、
+# 汇报也发了，App 卡片却一直是「后台继续中 · 1 步 · 10秒」：结束时那份快照把它们标成 unknown、
+# 步数冻在 1，两轮之间 CLI 发的 `task_notification` 被 worker 丢掉，快照再没变过。
+
+def test_bg_sub_completion_after_turn_end_republishes_state():
+    import asyncio as _aio
+
+    async def after(core, msg):
+        n_before = len(vc_ref[0].states)
+        last = vc_ref[0].states[-1]
+        assert last["on"] is False and last["tasks"][0]["st"] == "running", "后台的结束时不标 unknown"
+        assert last["tasks"][0]["n"] == 1
+        for d in AFTER:
+            core._on_idle_sub_event(d)
+        core._on_idle_sub_event({"type": "system", "subtype": "task_notification", "task_id": "tBG",
+                                 "tool_use_id": BG, "status": "completed", "summary": "改好了"})
+        core._on_idle_sub_event({"type": "result", "result": "后台助手改好了"})   # 两轮之间那段主 agent：不碰
+        await _aio.sleep(0)
+        new_states = vc_ref[0].states[n_before:]
+        assert new_states, "两轮之间状态变了要重发"
+        fin = new_states[-1]
+        t = fin["tasks"][0]
+        assert fin["on"] is False and fin["log"] == last["log"], "还是那一轮的快照"
+        assert t["st"] == "completed" and t["sum"] == "改好了"
+        assert t["n"] == 3, "步数跟着两轮之间的工具调用涨"
+        second["ok"] = True
+
+    second = {}
+    vc_ref = [None]
+    import test_turn_steps as me
+    orig = me._VC
+
+    class VC2(orig):
+        def __init__(self):
+            super().__init__()
+            vc_ref[0] = self
+    me._VC = VC2
+    try:
+        _turn(AYAV, after=after)
+    finally:
+        me._VC = orig
+    assert second.get("ok")

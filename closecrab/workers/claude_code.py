@@ -334,6 +334,15 @@ class ClaudeCodeWorker(Worker):
             except Exception as e:
                 log.debug(f"bg_step_callback failed: {e}")
             return
+        # 后台子 agent 跑完 / 进度（`system` 的 task_notification、task_progress…）：交给同一个回调，
+        # BotCore 拿它更新上一轮的状态（App 卡片「后台继续中」→「完成」）。原来这里直接丢掉（2026-12-14 晚）。
+        if (d.get("type") == "system" and str(d.get("subtype", "")).startswith("task_")
+                and self._bg_step_callback):
+            try:
+                self._bg_step_callback(d)
+            except Exception as e:
+                log.debug(f"bg_step_callback failed: {e}")
+            return
         if d.get("type") == "result":
             text = d.get("result", "")
             # 只吞「旧通知，忽略」这类空话。通知触发的正经汇报（后台 agent 做完
