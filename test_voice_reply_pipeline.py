@@ -454,6 +454,43 @@ def test_wait_local_done(lk):
     assert run(go()) == ("timeout", "done", "no_app", "cancelled")
 
 
+def test_wait_local_done_does_not_time_out_while_app_paused(lk):
+    """Chris 12-14 21:51 之后：App 把轮到本地播的段停着，停着的时间不算超时 —— 原来停过「时长＋15 秒」
+    服务端就当它播完了、往下轮，下一段直播直接响起来。"""
+    M = lk.M
+    _join(lk, APP1)
+
+    async def go():
+        M.note_local_pause("f", APP1, True)
+        t = asyncio.create_task(M.wait_local_done("f", 0.2, poll=0.02))
+        await asyncio.sleep(0.5)
+        still = not t.done()                       # 停了 0.5 秒 > timeout 0.2 秒，还在等
+        M.note_local_pause("f", APP1, False)       # 继续
+        r = await asyncio.wait_for(t, 2)           # 接着放 0.2 秒没播完 → 才算超时
+        M.note_local_pause("g", APP1, True)
+        t2 = asyncio.create_task(M.wait_local_done("g", 5, poll=0.02))
+        await asyncio.sleep(0.1)
+        M.note_reply_done("g", APP1)               # 停着时直接回了 done（用户点了停止 / 换段）
+        r2 = await asyncio.wait_for(t2, 1)
+        return still, r, r2
+    still, r, r2 = run(go())
+    assert still, "停着的时间被算进了超时"
+    assert r == "timeout" and r2 == "done"
+    assert not M.local_paused("g"), "done 以后不该还记着停着"
+
+
+def test_local_paused_only_counts_apps_in_room(lk):
+    M = lk.M
+    M.note_local_pause("f", APP1, True)
+    assert not M.local_paused("f"), "停着的那台已经不在房间里：不算（不然它走了这段就永远等不完）"
+    _join(lk, APP1)
+    assert M.local_paused("f")
+    M.note_local_pause("f", APP1, False)
+    assert not M.local_paused("f")
+    M.note_local_pause("../x", APP1, True)
+    assert not M.local_paused("../x")
+
+
 def test_reply_rpcs_only_accept_app_callers(lk):
     M = lk.M
     reg = {}

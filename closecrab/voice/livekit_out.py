@@ -693,11 +693,36 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
     def _reply(ok: bool, **extra) -> str:
         return _json.dumps({"ok": bool(ok), **extra})
 
+    def _fid_who(data) -> tuple[str, str]:  # noqa: ANN001
+        try:
+            fid = str((_json.loads(data.payload or "{}") or {}).get("fid", "") or "")
+        except Exception:
+            fid = ""
+        return fid, str(getattr(data, "caller_identity", "") or "")
+
+    async def _pause_resume(data, action: str) -> str:  # noqa: ANN001
+        """暂停 / 继续。不带 fid ＝ 原来的行为（停 / 放当前段）。
+
+        带 fid（新 App，2026-12-14 晚）：**只在播放器正放着这一段时才动播放器** —— App 本地在放一段旧的、
+        服务端在推别的段时，点名停的是那段旧的，不能把服务端这边停了；另外记下「这台 App 把这段停了 / 放开了」，
+        这段要是轮到 App 本地播（`cc.reply.turn local`），`wait_local_done` 停着的时间不算超时、不往下轮
+        （Chris 12-14 21:51：切到本地以后暂停不住）。回 ok=true：App 那边的状态已经是用户要的了。
+        """
+        fid, who = _fid_who(data)
+        client = get_client()
+        if not fid:
+            return _reply(client.control(action))
+        note_local_pause(fid, who, action == "pause")
+        pr = client.progress()
+        if pr and pr[3] == fid:
+            client.control(action)
+        return _reply(True)
+
     async def _pause(data) -> str:      # noqa: ANN001
-        return _reply(get_client().control("pause"))
+        return await _pause_resume(data, "pause")
 
     async def _resume(data) -> str:     # noqa: ANN001
-        return _reply(get_client().control("resume"))
+        return await _pause_resume(data, "resume")
 
     async def _stop(data) -> str:       # noqa: ANN001
         return _reply(get_client().control("stop"))
@@ -1076,6 +1101,7 @@ _REPLY_ACK_KEEP = 200
 _ack_lock = threading.Lock()
 _got: dict[str, set[str]] = {}      # fid → 回过 got 的 App identity
 _done: dict[str, set[str]] = {}     # fid → 回过 done 的 App identity
+_paused: dict[str, set[str]] = {}   # fid → 此刻把这段停着的 App identity（`cc.playback.pause {fid}`）
 
 
 def _ack(book: dict, fid: str, who: str) -> None:
@@ -1095,12 +1121,37 @@ def note_reply_done(fid: str, who: str) -> None:
     """App `who` 本地播完 / 放弃了 `fid`（RPC `cc.reply.done`）。"""
     if fid and who:
         _ack(_done, fid, who)
+        note_local_pause(fid, who, False)
+
+
+def note_local_pause(fid: str, who: str, paused: bool) -> None:
+    """App `who` 把 `fid` 停了 / 放开了（`cc.playback.pause|resume {fid}`，2026-12-14 晚）。"""
+    if not fid or not who or not _REPLY_AUDIO_FID_RE.match(fid):
+        return
+    if paused:
+        _ack(_paused, fid, who)
+        return
+    with _ack_lock:
+        s = _paused.get(fid)
+        if s is not None:
+            s.discard(who)
+            if not s:
+                _paused.pop(fid, None)
+
+
+def local_paused(fid: str) -> bool:
+    """房间里此刻有 App 把 `fid` 停着。"""
+    apps = set(_current_apps())
+    with _ack_lock:
+        who = set(_paused.get(fid, ()))
+    return bool(apps & who)
 
 
 def forget_reply_acks() -> None:
     with _ack_lock:
         _got.clear()
         _done.clear()
+        _paused.clear()
 
 
 def _current_apps() -> list[str]:
@@ -1130,8 +1181,13 @@ async def wait_local_done(fid: str, timeout: float, *, poll: float = 0.1,
     """【任意 loop】等 App 把 `fid` 本地播完。返回结束原因：done / no_app / timeout / cancelled。
 
     房间里的 App 全回了 done、或者一个 App 都不在了（断线 / 走了，没人可等）就返回。
+
+    ⭐ 有 App 把这段停着（`note_local_pause`）的时间**不算进 `timeout`**（2026-12-14 晚）：原来用户在 App 上
+    暂停超过「时长 ＋ 15 秒」，这里就当它播完了、往下轮，下一段要是直播就直接响起来 —— 暂停不住。
+    停着不放也不会把队列焊死：新一轮输入 barge-in 走 `cancelled`。
     """
-    t0 = time.monotonic()
+    t0 = last = time.monotonic()
+    paused_s = 0.0
     while True:
         if cancelled():
             return "cancelled"
@@ -1142,7 +1198,11 @@ async def wait_local_done(fid: str, timeout: float, *, poll: float = 0.1,
             done = set(_done.get(fid, ()))
         if all(a in done for a in apps):
             return "done"
-        if time.monotonic() - t0 >= timeout:
+        now = time.monotonic()
+        if local_paused(fid):
+            paused_s += now - last
+        last = now
+        if now - t0 - paused_s >= timeout:
             return "timeout"
         await asyncio.sleep(poll)
 

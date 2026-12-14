@@ -22,8 +22,8 @@
 
 | 方法 | 入参 | 返回 | 客户端 |
 |---|---|---|---|
-| `cc.playback.pause` | — | `{ok}` | ✅ |
-| `cc.playback.resume` | — | `{ok}` | ✅ |
+| `cc.playback.pause` | `{fid?}` 不传＝当前段；**带 fid（2026-12-14 晚）只在播放器正放着这段时才动播放器**，另记「这台 App 把这段停着」（轮到 App 本地播的段，`wait_local_done` 停着的时间不算超时） | `{ok}`（带 fid 恒 true） | ✅ |
+| `cc.playback.resume` | `{fid?}` 同上，记「放开了」 | `{ok}`（带 fid 恒 true） | ✅ |
 | `cc.playback.stop` | — | `{ok}` | ✅ |
 | `cc.playback.replay` | `{fid?}` 不传＝当前段 | `{ok}` | ✅ |
 | `cc.playback.seek` | `{delta}` **比例** −1…1 | `{ok}` | ✅ |
@@ -202,7 +202,13 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 从那里本地接着播，**远程音轨在 App 本端 `volume = 0`**（不发 pause/stop，不干预服务器推流）。
 文件到了**不自动切**，只在人点了才切。
 
-12-09 10:00 / 10:19 之后的现行规则（全在 App 侧，服务端不用配合）：本地**暂停或播完立刻把远程那路还回去**；
+⚠️ **2026-12-14 晚改（Chris 21:51：直播途中完整音频到了、切到本地以后暂停不住）**：暂停 / 继续 / ±10 秒**要同步给服务端** ——
+远程还推着同一段时，App 只停本地、把远程那路还回去，等于没停。现在 App 按 `CCPlaybackRules` 决定：本地在放且服务端也在管这段
+（推着它，或者 `cc.reply.turn local` 轮到 App 本地播它）→ 停本地 ＋ `cc.playback.pause {fid}`（远程那路保持静音到服务端停了再还）；
+远程在出声 → 先停服务端再装到本地停在同一位置。服务端 `wait_playout` 暂停时**不再放行下一条**（原来放行后下一段立刻开播、
+把停着的段顶掉），新一轮输入 barge-in 照样打断。
+
+12-09 10:00 / 10:19 之后的规则（App 侧）：本地**暂停或播完把远程那路还回去**（远程推的是同一段时先等服务端停 / 丢掉时移里重复的那份）；
 本地出声期间远程**换段不再打断本地**，新说的话进 App 的直播时移缓冲（`CCLiveTimeshift`），
 本地停了先放积压、追上再还远程。细节见 App 仓库
 [`docs/chat-redesign-and-local-replay-2026-12.md`](https://github.com/yangwhale/agent-starter-swift/blob/main/docs/chat-redesign-and-local-replay-2026-12.md) 第三、四节。

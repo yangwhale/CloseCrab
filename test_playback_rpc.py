@@ -104,14 +104,17 @@ def build():
     assert body != _m.group(0), "RPC handler 不再从 bot_voice_client 取 client 了"
     ns["_GET_CLIENT"] = lambda: client
     ns["_RPC_PREFIX"] = RPC_PREFIX
+    pb.notes = []
+    ns["note_local_pause"] = lambda fid, who, paused: pb.notes.append((fid, who, paused))
     exec(body, ns)
     room = FakeRoom()
     ns["_register_playback_rpc"](room)
     return room.local_participant.methods, pb
 
 
-def call(methods, name, payload=None):
-    data = types.SimpleNamespace(payload=(json.dumps(payload) if payload is not None else None))
+def call(methods, name, payload=None, who="voice_assistant_user_x"):
+    data = types.SimpleNamespace(payload=(json.dumps(payload) if payload is not None else None),
+                                 caller_identity=who)
     return json.loads(asyncio.run(methods[RPC_PREFIX + name](data)))
 
 
@@ -135,6 +138,39 @@ for name in ("pause", "resume", "stop"):
     # ⭐ 播放器说没做成就要如实回 false。静默回 true 的话，app 上按钮会
     #    变成「按了像是生效了」，而声音照旧 —— 那是最难查的一类 UI 撒谎。
     check(f"⭐ {name} 播放器返回 false 时不粉饰", r == {"ok": False}, str(r))
+
+print("\n── pause / resume 点名 fid（2026-12-14 晚，Chris 21:51：切到本地以后暂停不住）──")
+methods, pb = build()
+pb.prog = (10.0, 70.0, True, "F")
+r = call(methods, "pause", {"fid": "F"})
+check("⭐ 点名的就是播放器正放着的那段：停播放器、记下这台 App 停着",
+      r == {"ok": True} and pb.calls.count("pause") == 1 and pb.notes == [("F", "voice_assistant_user_x", True)],
+      f"{r} {pb.calls} {pb.notes}")
+methods, pb = build()
+pb.prog = (10.0, 70.0, True, "G")
+r = call(methods, "pause", {"fid": "OLD"})
+check("⭐ 点名的是别的段（App 本地放旧段）：**不动**服务端正推着的那段，只记下",
+      r == {"ok": True} and "pause" not in pb.calls and pb.notes == [("OLD", "voice_assistant_user_x", True)],
+      f"{r} {pb.calls} {pb.notes}")
+methods, pb = build()
+pb.prog = None
+r = call(methods, "pause", {"fid": "Y"})
+check("服务端播放器空着（轮到 App 本地播、只有 LiveKit 一路）：只记下、回 ok",
+      r == {"ok": True} and "pause" not in pb.calls and pb.notes == [("Y", "voice_assistant_user_x", True)],
+      f"{r} {pb.calls}")
+methods, pb = build()
+pb.prog = (10.0, 70.0, True, "F")
+r = call(methods, "resume", {"fid": "F"})
+check("继续点名：放开播放器、记下放开了",
+      r == {"ok": True} and pb.calls.count("resume") == 1 and pb.notes == [("F", "voice_assistant_user_x", False)],
+      f"{r} {pb.calls} {pb.notes}")
+methods, pb = build()
+pb.prog = (10.0, 70.0, True, "G")
+r = call(methods, "resume", {"fid": "OLD"})
+check("继续点名别的段：不动服务端", "resume" not in pb.calls and pb.notes[-1][2] is False, f"{pb.calls}")
+methods, pb = build()
+r = call(methods, "pause", "坏掉的 payload")
+check("payload 坏了退回老行为（停当前段）", pb.calls.count("pause") == 1 and not pb.notes, f"{pb.calls}")
 
 print("\n── replay：不带 fid 要能自己找到当前段 ──")
 methods, pb = build()
