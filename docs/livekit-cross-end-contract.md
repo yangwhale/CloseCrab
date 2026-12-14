@@ -32,7 +32,7 @@
 | `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10）|
 | `cc.reply.got` | `{fid}` | `{ok}`；fid 不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.reply.done` | `{fid}` | 同上 | ✅（`CCReplyQueue`，2026-12-14）|
-| `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
+| `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `title` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
 | `cc.post` | `{cid, text?, atts:[att id…]}`（atts ≤ 9，text ≤ 2000 字；两样至少有一样） | `{ok:true, id:"cca-<cid>"}`；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14）|
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
 
@@ -49,7 +49,8 @@
 `subs[]` 跟 `steps[]` 一一对应（每行是哪个子 agent 的，短钥匙，空串＝主 agent），只在内存那份、而且这一轮
 有子 agent 的行时才带；`spawns[]` 只在第一页带，每条 `{sub, desc, bg, kind, par, at}`，`at` 是派活那一行在
 `steps[]` 里的下标（落在被省掉的那段为 null）。中间被省掉的行是一行 `⋯ 省略 N 行 ⋯`（头 50 ＋ 尾 150，
-Firestore 那份同一个规则）。不鉴权（同 `cc.history`）。
+Firestore 那份同一个规则）。`title` 是这一轮的概括式短标题（同 `cc.bot.state.title`，Firestore 那份读 `logs/{id}.title`；
+还没生成好 / 老日志就不带，App 用截断兜底）。不鉴权（同 `cc.history`）。
 
 `cc.audio`（历史行的音频按需取回，详见下面 **§5b**）：RPC **只回执**，音频本身随后用字节流（topic `cc.audio`）发给调用方 ——
 RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子行的 `voice_ref`），`kind=reply` 的 `ref` 是 fid（`ccr-<fid>`）。
@@ -103,7 +104,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 
 | 键 | 谁写 | 谁读 | 含义 |
 |---|---|---|---|
-| `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`） |
+| `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`）；`title` ＝这一轮的概括式短标题（Haiku 后台生成，晚到 1 秒左右、可能没有；空串 / 缺键 App 用截断兜底，2026-12-14 晚加） |
 | `cc.status` | `<房间名>-speaker` | 客户端（聊天页底部那行小灰字） | 跟飞书进度卡片底部那行同一份信息，JSON `{"busy": bool, "started_at": epoch秒\|null, "ctx_pct": int, "turns": int, "worker": "CC", "model": "Opus 5.5"}`。**谁写什么时候写**：LiveKit 通道挂上时一份空闲的（没连上先记下，连上补发）；BotCore 每一轮开始写 `busy=true` ＋ `started_at`，过程中 ctx / 轮次变了再写（3 秒限频），结束（含异常 / 打断）写 `busy=false`、`started_at=null`。**耗时不发**，客户端拿 `started_at` 本地每秒算。`worker` / `model` 是服务端缩好的简称（`shorten_worker_name` / `shorten_model_name`）。老服务端没有这个键，客户端整行不显示（2026-12-13 加） |
 | `lk.agent.state` | 语音助手 agent | 客户端 | `listening` / `thinking` / `speaking` |
 | `cc.avatar.want` | 客户端 | agent | 用户想不想要数字人 |

@@ -73,6 +73,7 @@ turn 结束那一下必须立刻出去。被限掉的话屏幕会停在「还在
 | `tasks` | array | 每条任务的明细，见下表 |
 | `unlinked` | int | 挂不到任何任务上的动作数。**不藏** |
 | `log` | string | 这一轮的日志 id（Firestore `bots/{bot}/logs/{id}`；没开库时是只在内存里的 `mem-…`）。App 拿它调 `cc.turn.steps` 拉完整步骤；空串＝不知道（后台回复那份快照）。2026-12-14 加 |
+| `title` | string | 这一轮的**概括式短标题**（中文 4–10 个字，动宾，如「装 App 73992c3」「修语音暂停 bug」），App 步骤页 / sidebar tab 顶上那行。一轮开始时服务端后台调 Haiku 4.5 生成（`core/turn_title.py`，超时 5 秒），**不等它**：回来后补推一份快照；空串＝还没生成好 / 生成失败 / 老服务端（键不在），App 用自己的截断规则兜底（`CCTurnTitle.short`）。后台汇报轮（`<task-notification>`）不调模型，直接「后台汇报」。同时写进 Firestore `logs/{id}.title` 和 `cc.turn.steps` 回包。2026-12-14 晚加 |
 
 `tasks[]` 每一条：
 

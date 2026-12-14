@@ -52,7 +52,7 @@ class _Turn:
     """一轮。只在 `TurnStepStore` 的锁里改。"""
 
     __slots__ = ("log", "status", "started", "duration", "ctx_pct", "turn_no", "worker",
-                 "model", "task", "head", "tail", "total", "spawns", "src")
+                 "model", "task", "title", "head", "tail", "total", "spawns", "src")
 
     def __init__(self, log_id: str, *, src: str = "mem"):
         self.log = log_id
@@ -64,6 +64,7 @@ class _Turn:
         self.worker = ""
         self.model = ""
         self.task = ""
+        self.title = ""                                         # 概括式短标题（`turn_title`，可能晚到 / 没有）
         self.head: list[tuple[str, str]] = []                  # (行, sub)
         self.tail: deque = deque(maxlen=MEM_TAIL)
         self.total = 0                                          # 这一轮一共收过几行（含被省掉的）
@@ -190,6 +191,17 @@ class TurnStepStore:
                     return log_id
         return None
 
+    def set_title(self, log_id: str, title: str) -> bool:
+        """记下这一轮的短标题（`turn_title.generate` 回来以后）。这一轮不在内存里就 False。"""
+        if not title:
+            return False
+        with self._lock:
+            t = self._turns.get(log_id)
+            if t is None:
+                return False
+            t.title = title[:40]
+            return True
+
     def finish(self, log_id: str, *, status: str, duration: Optional[float] = None,
                ctx_pct: Optional[int] = None, turn_no: Optional[int] = None,
                worker: str = "", model: str = "") -> None:
@@ -246,6 +258,7 @@ class TurnStepStore:
         # 日志 `user` 是带 `[channel: …][当前时间: …][from: …]` 的原文；跟内存那份（BotCore 传进来的
         # 已经去过标记）口径对齐，不然历史轮次的「任务：」后面全是标记。
         t.task = pure_user_text(str(doc.get("user") or ""))[:200]
+        t.title = str(doc.get("title") or "")[:40]
         with self._lock:
             self._db[log_id] = t
             self._db.move_to_end(log_id)
@@ -281,7 +294,8 @@ class TurnStepStore:
                     "total": len(steps)}
             for k, v in (("started", t.started), ("duration", t.duration),
                          ("ctx_pct", t.ctx_pct), ("turn_no", t.turn_no),
-                         ("worker", t.worker), ("model", t.model), ("task", t.task)):
+                         ("worker", t.worker), ("model", t.model), ("task", t.task),
+                         ("title", t.title)):
                 if v not in (None, ""):
                     head[k] = v
             if omitted:

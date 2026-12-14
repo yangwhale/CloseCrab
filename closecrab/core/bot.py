@@ -620,6 +620,7 @@ class BotCore:
         # 实时日志：对话开始时创建 log doc，每个 step 实时追加
         # fire-and-forget: 不阻塞 worker.send()，后台写 Firestore
         log_ref = None
+        _log_create_fut = None
         if self._db:
             try:
                 from google.cloud.firestore import SERVER_TIMESTAMP
@@ -635,7 +636,8 @@ class BotCore:
                     "steps": [],
                 }
                 _log_ref = log_ref
-                asyncio.ensure_future(loop.run_in_executor(None, lambda: _log_ref.set(_log_data)))
+                _log_create_fut = asyncio.ensure_future(
+                    loop.run_in_executor(None, lambda: _log_ref.set(_log_data)))
                 log.info(f"Live log doc created: {log_ref.id}")
             except Exception as e:
                 log.warning(f"Failed to create live log doc: {e}")
@@ -692,6 +694,8 @@ class BotCore:
 
         _publish_bot_state()
         self.publish_app_status(user_key, busy=True, started_at=_status_started)
+        # 这一轮的短标题：后台调小模型，**不等它**，回来再补推一份状态（见 `_spawn_turn_title_task`）。
+        self._spawn_turn_title_task(original_user_text, turn_log_id, agent_state, log_ref, _log_create_fut)
 
         async def _on_step(d: dict):
             # ⭐ 先喂状态机再做别的。它是纯逻辑、不会抛，放最前面是为了
@@ -1618,6 +1622,56 @@ class BotCore:
             get_client().publish_state(st.snapshot())
         except Exception:
             log.debug("两轮之间发 bot 状态失败", exc_info=True)
+
+    def _spawn_turn_title_task(self, user_text: str, log_id: str, state, log_ref=None,  # noqa: ANN001
+                               log_create_fut=None) -> Optional[asyncio.Task]:
+        """一轮开始时起一个后台任务生成这一轮的短标题（`core/turn_title.py`），**不阻塞这一轮**。
+
+        回来以后：写进这一轮的状态（`cc.bot.state.title`）并立刻推一次（这一轮已经被下一轮顶掉了就不推 ——
+        推旧快照会把 App 上「在跑」盖掉）、写进内存步骤（`cc.turn.steps` 回包的 `title`）、写进 Firestore
+        `logs/{id}.title`（等建日志那次 `set` 落地之后再 `update`，免得被它整份覆盖）。
+        生成失败 / 超时什么都不写，App 用截断规则兜底。所有 worker、所有 channel 都走这里。
+        """
+        if not log_id:
+            return None
+
+        async def _run() -> None:
+            from closecrab.core import turn_title
+            title = await turn_title.generate(user_text)
+            if not title:
+                return
+            log.info("这一轮的标题: %s → %s", log_id, title)
+            try:
+                from closecrab.core.turn_steps import get_store as _gs
+                _gs().set_title(log_id, title)
+            except Exception:  # noqa: BLE001
+                log.debug("标题写内存步骤失败", exc_info=True)
+            try:
+                if state is not None and getattr(state, "log", "") == log_id:
+                    state.title = title
+                    if getattr(self, "_last_agent_state", None) is state:
+                        from closecrab.voice.bot_voice_client import get_client
+                        get_client().publish_state(state.snapshot())
+            except Exception:  # noqa: BLE001
+                log.debug("标题推状态失败", exc_info=True)
+            if log_ref is not None:
+                try:
+                    if log_create_fut is not None:
+                        await asyncio.wait_for(asyncio.shield(log_create_fut), timeout=30)
+                    await asyncio.get_event_loop().run_in_executor(
+                        None, lambda: log_ref.update({"title": title}))
+                except Exception as e:  # noqa: BLE001
+                    log.warning("标题写 Firestore 失败 %s: %s", log_id, e)
+
+        try:
+            task = asyncio.ensure_future(_run())
+        except Exception:  # noqa: BLE001
+            log.debug("起标题任务失败", exc_info=True)
+            return None
+        self._title_tasks = getattr(self, "_title_tasks", set())
+        self._title_tasks.add(task)
+        task.add_done_callback(self._title_tasks.discard)
+        return task
 
     def _spawn_density_scoring_task(
         self, log_id: str, user_text: str, assistant_text: str
