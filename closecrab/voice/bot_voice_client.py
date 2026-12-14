@@ -99,6 +99,21 @@ def _playback():
     return m
 
 
+def counts_as_user_return(text: str) -> bool:
+    """这条用户消息算不算「人回来了」（解除暂停用）。播放口令、单独的急停词不算；空的不算。"""
+    if not text or not str(text).strip():
+        return False
+    try:
+        from closecrab.core import playback_commands, stop_commands
+        if playback_commands.match(text) is not None:
+            return False
+        if stop_commands.match(text) is not None:
+            return False
+    except Exception:
+        log.debug("判播放口令失败", exc_info=True)
+    return True
+
+
 class BotVoiceClient:
     """每个 bot 进程一个。拿实例用模块级的 `get_client()` / `init_client()`。"""
 
@@ -270,6 +285,24 @@ class BotVoiceClient:
         m.interrupt_playback()
         if queue == "hints" and m._speak_queue is not None:   # noqa: SLF001
             m._flush_hints_from_queue()                        # noqa: SLF001
+
+    def user_message(self, text: str, source: str = "") -> bool:
+        """用户发来一条新消息（打字 / 按住说话 / 点选项）。此刻暂停着 ⇒ 解除暂停、丢掉旧的排队段，
+        新回复照常立刻播（Chris 2026-12-14 22:49，见 `discord_voice_sidecar.user_returned`）。返回动没动。
+
+        播放口令（「继续」「暂停」…）和单独一个「停」不算「人回来了」—— 前者本身就是在控制播放，
+        后者是急停任务。sidecar 没加载过（从没出过声）就什么都不做。
+        """
+        if not counts_as_user_return(text):
+            return False
+        m = sys.modules.get(_SIDECAR_MOD)
+        if m is None:
+            return False
+        try:
+            return bool(m.user_returned(source))
+        except Exception:
+            log.debug("user_returned 失败", exc_info=True)
+            return False
 
     async def wait_idle(self, timeout: float = 180.0) -> float:
         """等当前这段念完（队列空、没在合成、播放器不在放）。返回实际等了几秒，超时也返回。"""

@@ -106,6 +106,18 @@ def build():
     ns["_RPC_PREFIX"] = RPC_PREFIX
     pb.notes = []
     ns["note_local_pause"] = lambda fid, who, paused: pb.notes.append((fid, who, paused))
+    # 语音线程那个模块（`discord_voice_sidecar`）：当前轮到哪段、跳过、排着几段。
+    sc = types.SimpleNamespace(_current_reply_fid="", skips=[], queued=0, skip_ret=True)
+    sc.request_skip = lambda fid: sc.skips.append(fid) or sc.skip_ret
+    sc.pending_reply_count = lambda: sc.queued
+    pb.sc = sc
+    pb.holds_cleared = 0
+    ns["_sidecar"] = lambda: sc
+    ns["_sidecar_attr"] = lambda name, default=None: getattr(sc, name, default)
+
+    def _clear_hold():
+        pb.holds_cleared += 1
+    ns["_playback_mod"] = lambda: types.SimpleNamespace(clear_hold_next=_clear_hold)
     exec(body, ns)
     room = FakeRoom()
     ns["_register_playback_rpc"](room)
@@ -118,11 +130,11 @@ def call(methods, name, payload=None, who="voice_assistant_user_x"):
     return json.loads(asyncio.run(methods[RPC_PREFIX + name](data)))
 
 
-print("\n── 六个方法都注册上了 ──")
+print("\n── 七个方法都注册上了 ──")
 methods, pb = build()
-want = {"pause", "resume", "stop", "replay", "seek", "progress"}
+want = {"pause", "resume", "stop", "replay", "seek", "progress", "skip"}
 got = {n[len(RPC_PREFIX):] for n in methods}
-check("六个方法齐全", got == want, f"缺 {want - got}，多 {got - want}")
+check("七个方法齐全（12-14 22:49 加了 skip）", got == want, f"缺 {want - got}，多 {got - want}")
 check("⭐ 方法名带 cc. 前缀（别跟 LiveKit 自己的 lk.* 撞）",
       all(n.startswith("cc.") for n in methods), sorted(methods))
 
@@ -148,16 +160,24 @@ check("⭐ 点名的就是播放器正放着的那段：停播放器、记下这
       f"{r} {pb.calls} {pb.notes}")
 methods, pb = build()
 pb.prog = (10.0, 70.0, True, "G")
+pb.sc._current_reply_fid = "OLD"
 r = call(methods, "pause", {"fid": "OLD"})
-check("⭐ 点名的是别的段（App 本地放旧段）：**不动**服务端正推着的那段，只记下",
+check("⭐ 点名的是轮到 App 本地播的那段（服务端在推别的）：**不动**服务端那段，只记下",
       r == {"ok": True} and "pause" not in pb.calls and pb.notes == [("OLD", "voice_assistant_user_x", True)],
       f"{r} {pb.calls} {pb.notes}")
 methods, pb = build()
 pb.prog = None
+pb.sc._current_reply_fid = "Y"
 r = call(methods, "pause", {"fid": "Y"})
 check("服务端播放器空着（轮到 App 本地播、只有 LiveKit 一路）：只记下、回 ok",
       r == {"ok": True} and "pause" not in pb.calls and pb.notes == [("Y", "voice_assistant_user_x", True)],
       f"{r} {pb.calls}")
+methods, pb = build()
+pb.prog = (10.0, 70.0, True, "NEW")
+pb.sc._current_reply_fid = "NEW"
+r = call(methods, "pause", {"fid": "STALE"})
+check("⭐ 12-14 22:49：点名的段服务端已不在管（App 晚了一拍、刚换段）：照不点名处理，停正在放的",
+      r == {"ok": True} and pb.calls.count("pause") == 1, f"{r} {pb.calls}")
 methods, pb = build()
 pb.prog = (10.0, 70.0, True, "F")
 r = call(methods, "resume", {"fid": "F"})
@@ -166,8 +186,22 @@ check("继续点名：放开播放器、记下放开了",
       f"{r} {pb.calls} {pb.notes}")
 methods, pb = build()
 pb.prog = (10.0, 70.0, True, "G")
+pb.sc._current_reply_fid = "OLD"
 r = call(methods, "resume", {"fid": "OLD"})
-check("继续点名别的段：不动服务端", "resume" not in pb.calls and pb.notes[-1][2] is False, f"{pb.calls}")
+check("继续点名 App 本地播的那段：不动服务端", "resume" not in pb.calls and pb.notes[-1][2] is False, f"{pb.calls}")
+check("⭐ 继续一律取消「下一段先停住」（两段之间按的暂停）", pb.holds_cleared == 1, str(pb.holds_cleared))
+
+print("\n── skip：跳过本段（2026-12-14 22:49）──")
+methods, pb = build()
+r = call(methods, "skip", {"fid": "F"})
+check("⭐ 带 fid 交给语音线程跳那段", r == {"ok": True} and pb.sc.skips == ["F"], f"{r} {pb.sc.skips}")
+methods, pb = build()
+r = call(methods, "skip")
+check("不带 fid ＝ 当前段（空串交下去）", pb.sc.skips == [""], str(pb.sc.skips))
+methods, pb = build()
+pb.sc.skip_ret = False
+r = call(methods, "skip", {"fid": "nope"})
+check("没有可跳的如实回 false", r == {"ok": False}, str(r))
 methods, pb = build()
 r = call(methods, "pause", "坏掉的 payload")
 check("payload 坏了退回老行为（停当前段）", pb.calls.count("pause") == 1 and not pb.notes, f"{pb.calls}")
@@ -211,7 +245,13 @@ print("\n── progress：绝不编造总长 ──")
 methods, pb = build()
 pb.prog = None
 r = call(methods, "progress")
-check("没在播时 active=false", r == {"ok": True, "active": False}, str(r))
+check("没在播时 active=false", r == {"ok": True, "active": False, "queued": 0}, str(r))
+
+methods, pb = build()
+pb.prog = (15.0, 141.0, True, "fid1")
+pb.sc.queued = 3
+r = call(methods, "progress")
+check("⭐ 带上后面排着几段（App 的「跳过本段」据此置灰）", r["queued"] == 3, str(r))
 
 methods, pb = build()
 pb.prog = (15.0, 0.0, True, "fid1")      # 还在生成，总长未知

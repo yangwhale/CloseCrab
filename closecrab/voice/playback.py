@@ -281,7 +281,7 @@ def end() -> None:
 _STALL_LIMIT = 15.0
 
 
-async def wait_playout(timeout: float) -> None:
+async def wait_playout(timeout: float, *, skip=None) -> str:  # noqa: ANN001
     """等当前这段真的播完再返回。上层靠它把多条语音串起来，不让后一条盖住前一条。
 
     ⭐⭐ 2026-09-16 重写。老版本只有一个总时限（音频长度 + 10s），而实测
@@ -305,6 +305,13 @@ async def wait_playout(timeout: float) -> None:
     ⚠️ 提示音（transient）没有位置可报，`progress()` 对它返回 None ——
     这种拿不到位置的情况**退回老行为**（只看 is_busy ＋ 兜底上限），
     否则一条提示音会被误判成「15 秒没动」。
+
+    ⭐ 2026-12-14 22:49 Chris 拍板的暂停规则（见 docs/voice-reply-pipeline.md「暂停 / 跳过」）：
+    暂停 ＝ 整个队列一起停（这里接着等）；能让停着的这段让路的只有三件事 ——
+    继续（播完自然返回）、**跳过本段**（`skip()` 为真，`cc.playback.skip`）、
+    **用户发了新消息**（`discord_voice_sidecar.user_returned` 停掉播放器 → `is_busy()` 假）。
+
+    返回结束原因：done / skipped / stalled / hard（调用方只拿来打日志）。
     """
     p = get_player()
     hard = max(timeout * 2, timeout + 60.0)
@@ -316,7 +323,10 @@ async def wait_playout(timeout: float) -> None:
         # 用 is_busy 而不是 progress —— 提示音没有位置可报，progress 对它返回
         # None，拿它判就会立刻放行，下一条把还没播完的提示音顶掉。
         if not p.is_busy():
-            return
+            return "done"
+        if skip is not None and skip():
+            log.info("等播完：用户跳过本段")
+            return "skipped"
         # ⛔⛔ 2026-09-22：这里原来写的是 `p.is_paused()`。
         #   `UnifiedPlayer.is_paused` 是 **@property**，不是方法 ——
         #   于是每一次 wait_playout 都抛 TypeError，`_do_speak` 半路崩掉，
@@ -342,21 +352,59 @@ async def wait_playout(timeout: float) -> None:
             stalled += 0.1
             if stalled >= _STALL_LIMIT:
                 log.info("等播完：位置 %.0fs 没动，判定卡住，继续下一条", stalled)
-                return
+                return "stalled"
         await asyncio.sleep(0.1)
         waited += 0.1
     log.warning("等播完触到兜底上限 (%.1fs) —— 这不该发生，去看播放器", hard)
+    return "hard"
 
 
 # ── 对外：五个按钮 ─────────────────────────────────────────────────────
 
+# ── 暂停按在「两段之间」：下一段开播时先停住（2026-12-14 22:49 Chris 拍板）──────────
+#
+# 暂停 ＝ 整个队列一起停。正在放着一段时，停住播放器就够了（`wait_playout` 接着等，后面的段不动）；
+# 但按下去那一刻播放器里**没有在放的段**（上一段刚播完、下一段还没开始，或者播完了在等下一条回复）
+# 的话，播放器那头没东西可停 —— 这时记一笔 `_hold_next`，下一段正式回复轮到时**装好先停在 0 秒**
+# （直播：开播后立刻暂停；App 本地播：`cc.reply.turn` 带 `paused`），等用户按继续 / 跳过 / 发新消息。
+# 这样「暂停着」永远落在一段具体的回复上，继续 / 跳过 / 锁屏那颗键都有东西可作用。
+_hold_next = False
+
+
 def pause() -> bool:
-    return get_player().pause()
+    """暂停。正在放 → 停播放器；没在放 → 记下「下一段先停住」（见上）。返回播放器停没停。"""
+    global _hold_next
+    ok = get_player().pause()
+    if not ok and not _hold_next:
+        _hold_next = True
+        log.info("暂停按在两段之间：下一段回复开播时先停住")
+    return ok
 
 
 def resume() -> bool:
+    global _hold_next
+    if _hold_next:
+        _hold_next = False
+        log.info("继续：取消「下一段先停住」")
     ensure_discord_playing()
     return get_player().resume()
+
+
+def hold_next_pending() -> bool:
+    """暂停按在两段之间、还没落到哪一段上。"""
+    return _hold_next
+
+
+def take_hold_next() -> bool:
+    """下一段轮到了：取走「先停住」这一笔（取一次就清）。"""
+    global _hold_next
+    h, _hold_next = _hold_next, False
+    return h
+
+
+def clear_hold_next() -> None:
+    global _hold_next
+    _hold_next = False
 
 
 def replay(fid: str) -> bool:
@@ -375,7 +423,8 @@ def seek(delta_frac: float) -> bool:
 
 
 def stop() -> bool:
-    """barge-in：用户开口了，三路一起闭嘴。"""
+    """barge-in：用户开口了，三路一起闭嘴。「下一段先停住」也一并作废（人回来了）。"""
+    clear_hold_next()
     return get_player().stop_playback()
 
 

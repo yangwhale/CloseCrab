@@ -4022,6 +4022,16 @@ class FeishuChannel(Channel):
                 else:
                     content = f"[from: 飞书群 {chat_id}]\n{content}"
 
+            # 用户暂停着又发来新消息（打字 / App 按住说话 / 点选项都走到这里）⇒ 人回来了：解除暂停、
+            # 丢掉停着的和排着的旧段，这一轮的回复照常立刻播（Chris 2026-12-14 22:45 / 22:49）。
+            # 不暂停时什么都不做（打字不打断正在念的）；播放口令、单独的急停词不算。
+            if sender_type == "user" and chat_type == "p2p" and not is_team_msg:
+                try:
+                    from ..voice.bot_voice_client import get_client
+                    get_client().user_message(raw_content, f"feishu:{msg_type}")
+                except Exception:
+                    log.debug("解除暂停失败（语音栈可能没起）", exc_info=True)
+
             # 急刹车
             is_stop, rest_content = _extract_stop_and_rest(raw_content)
             if is_stop:

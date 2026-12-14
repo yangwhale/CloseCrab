@@ -181,6 +181,14 @@ class BotCore:
         """
         others = [ch for ch in self._channels if ch is not source]
 
+        # ⓪ 用户暂停着又发来新消息 ⇒ 解除暂停（同飞书那一处；飞书接这一轮时那边再调一次是空操作）。
+        if msg.channel_type != "web" and not msg.metadata.get("is_team_task"):
+            try:
+                from closecrab.voice.bot_voice_client import get_client as _vc
+                _vc().user_message(msg.content, f"{msg.channel_type}:{msg.metadata.get('source', '')}")
+            except Exception:
+                log.debug("解除暂停失败（语音栈可能没起）", exc_info=True)
+
         # ① 显示。打字的那条先等回显发出去再处理（聊天记录里先看到自己说的话）；
         #    按住说话的回显不挡处理 —— 实测飞书发消息约 0.85 s，串行等它会让 bot 晚 0.85 s 才开始想。
         for ch in others:
