@@ -3,7 +3,7 @@
 Chris 2026-12-14 批的设计稿（「CloseCrab App · 步骤详情页设计」MVP 第 ② 条）：
 
 - App 实时收的 `cc.bot.step` 走不可靠档、丢了不补、每行只有 180 字；
-- Firestore 日志里那份 `steps` 每行 500 字，但 App 不直连 Firestore；
+- Firestore 日志里那份 `steps` 工具行 500 字、💬 行 2000 字，但 App 不直连 Firestore；
 - ⇒ 新加一个 RPC：**先看内存里最近几轮，没有再读 Firestore `logs/{log}`**，照 `cc.history`
   的规矩按 14 KB 分页（LiveKit RPC 回包上限 15 KiB）。
 
@@ -24,7 +24,7 @@ import threading
 from collections import OrderedDict, deque
 from typing import Callable, Optional
 
-from .step_format import omit_marker, pure_user_text, short_tu
+from .step_format import clip_line, omit_marker, pure_user_text, short_tu
 
 log = logging.getLogger("closecrab.core.turn_steps")
 
@@ -141,7 +141,7 @@ class TurnStepStore:
             t = self._turns.get(log_id)
             if t is None:
                 return -1
-            return t.append([x[:500] for x in lines], sub or "")
+            return t.append([clip_line(x) for x in lines], sub or "")
 
     def spawn(self, log_id: str, items: list[dict]) -> None:
         """记这一轮派出的子 agent。`items` 每条 `{sub, desc, bg, kind, par, n}`（n ＝ 派活那一行的序号）。"""
@@ -260,7 +260,7 @@ class TurnStepStore:
         - 字段缺省就不发（老日志没有 ctx_pct / turn_no / model），App 那一格不画。
         - `subs` 只在内存那份、而且有子 agent 的行时才带（跟 `steps` 一一对应，空串＝主 agent）；
           `spawns` 只在第一页带。
-        - 单独一行就超预算的截短到放得下（行本身 ≤500 字，实际碰不到）。
+        - 单独一行就超预算的截短到放得下（工具行 ≤500 字、💬 行 ≤2000 字 ≈ 6 KB，实际碰不到）。
         """
         try:
             since = max(0, int(since or 0))

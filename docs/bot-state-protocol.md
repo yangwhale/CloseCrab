@@ -100,7 +100,7 @@ turn 结束那一下必须立刻出去。被限掉的话屏幕会停在「还在
 |---|---|---|
 | `v` | int | `1` |
 | `sub` | string | 哪个子 agent 发的（`parent_tool_use_id` **后** 12 位，见下），空＝主 agent |
-| `lines` | string[] | 几行文字，每行截 180 字符 |
+| `lines` | string[] | 几行文字，每行截 180 字符。流式 worker（gemini / jetski / agy / kilo / openclaw）的话先在 BotCore 攒成一段（`step_format.TextRun`），遇到下一个工具行或一轮结束才作为**一行** `💬` 发出（2026-12-14 起；协议没有「原地更新」，所以不边攒边发） |
 | `log` | string | 这一轮的日志 id（同 `cc.bot.state.log`）。2026-12-14 加 |
 | `n` | int | 本包第一行是这一轮的第几行（从 0 起，主 agent 和子 agent 的行混在一个序列里）。App 发现序号跳了就知道丢了行，一轮结束用 `cc.turn.steps` 补齐。2026-12-14 加 |
 | `spawn` | array? | 这一包里派出的子 agent，每条 `{sub, desc, bg, kind, par, n}`：`sub` 是子 agent 的短钥匙、`desc` 派活描述（80 字）、`kind` subagent_type、`par` 派它的那个 agent 的短钥匙（主 agent 派的为空）、`n` 派活那一行的序号。没派就没有这个键。App 收到就先立卡片，不等它的第一条步骤；可靠性仍以 `cc.bot.state.tasks[]` 为准（这一包丢了下一份快照会补）。2026-12-14 加 |

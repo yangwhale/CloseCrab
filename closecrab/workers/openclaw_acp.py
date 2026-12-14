@@ -863,9 +863,7 @@ class OpenClawWorker(Worker):
                 if not step_buffer:
                     return
                 flushed = "".join(step_buffer)
-                # Split on paragraph break so each step is one paragraph.
-                # bot.py:_format_step uses split('\n')[:2] which would drop
-                # everything after \n\n (second slice is empty).
+                # Paragraphs are only used for on_log previews now (see on_step below).
                 paragraphs = [
                     p for p in re.split(r"\n\n+", flushed) if p.strip()
                 ]
@@ -873,18 +871,17 @@ class OpenClawWorker(Worker):
                     f"STEP_FLUSH len={len(flushed)} "
                     f"paragraphs={len(paragraphs)}"
                 )
-                if not paragraphs:
-                    step_buffer.clear()
-                    return
-                # Send each paragraph as a separate step; clear only after
-                # all on_step calls succeeded so that transient failures
-                # don't drop content.
+                # Clear only after on_step succeeded so that transient
+                # failures don't drop content. A whitespace-only flush still
+                # goes to on_step: it may be the "\n\n" between two paragraphs.
+                # 交给 on_step 的是**原文整块**、打 `_chunk` 标记：BotCore 把相邻的块拼成一段再记一行
+                # （`step_format.TextRun`，2026-12-14）。原来按段落拆开各发一条、还按 200 字硬切，
+                # 步骤页一段话被切成好几行、段落间的空行也丢了。on_log 照旧按段落发。
                 if on_step:
                     try:
-                        for para in paragraphs:
-                            await on_step(
-                                self._translate_text_event(para)
-                            )
+                        ev = self._translate_text_event(flushed)
+                        ev["_chunk"] = True
+                        await on_step(ev)
                     except Exception as e:
                         log.warning(
                             f"on_step failed, keeping buffer: {e}"
@@ -1461,11 +1458,9 @@ class OpenClawWorker(Worker):
                     # Fallback for callers that don't supply a buffer
                     # (preserves legacy per-chunk behavior).
                     if on_step:
-                        await self._safe_callback(
-                            on_step,
-                            self._translate_text_event(text),
-                            name="on_step",
-                        )
+                        ev = self._translate_text_event(text)
+                        ev["_chunk"] = True
+                        await self._safe_callback(on_step, ev, name="on_step")
                     if on_log:
                         preview = text[:300].replace("\n", " ")
                         if preview.strip():

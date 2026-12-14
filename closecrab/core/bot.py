@@ -611,6 +611,7 @@ class BotCore:
             "text_pushed": False,        # opening 已 fire (避免重复 fire)
             "tool_use_seen": False,      # 标记已经见到 tool_use
             "pending_opening": "",       # 缓存的第一段 text, 等 tool_use 来才 fire
+            "pending_raw": "",           # 流式碎片攒的开场白原文（见到 tool_use 时才成 pending_opening）
         }
 
         # 收集中间步骤用于 Firestore 日志
@@ -733,7 +734,14 @@ class BotCore:
             if d.get("type") == "assistant" and not _is_sub:
                 for block in d.get("message", {}).get("content", []):
                     bt = block.get("type", "")
-                    if bt == "text":
+                    if bt == "text" and _sf.is_text_chunk(d):
+                        # 流式 worker（ACP）的碎片：开场白要攒到第一个 tool_use 为止的整段，
+                        # 原来只缓存第一个碎片，念出来是半句（「两件任务合并结果（2026-」）。
+                        if (on_voice_opening_text
+                                and not _voice_open_state["text_pushed"]
+                                and not _voice_open_state["tool_use_seen"]):
+                            _voice_open_state["pending_raw"] += block.get("text", "") or ""
+                    elif bt == "text":
                         # 缓存第一段 text (不 fire), 等真的见到 tool_use 再 fire。
                         # 没 tool_use 时 pending_opening 永远不会被消费, final
                         # chunk 单独推, 不重复。
@@ -748,6 +756,11 @@ class BotCore:
                             if text:
                                 _voice_open_state["pending_opening"] = text
                     elif bt == "tool_use":
+                        if _voice_open_state["pending_raw"] and not _voice_open_state["pending_opening"]:
+                            from closecrab.utils.ask_user import strip_ask_user
+                            from closecrab.core.send_file import strip as _strip_send_file
+                            _voice_open_state["pending_opening"] = _strip_send_file(
+                                strip_ask_user(_voice_open_state["pending_raw"])).strip()
                         # 见到 tool_use, 把缓存的 opening 推出去 (一次性)。
                         if (on_voice_opening_text
                                 and not _voice_open_state["text_pushed"]
@@ -768,6 +781,17 @@ class BotCore:
                                 except Exception as e:
                                     log.debug(f"on_tool_use callback failed for {tname}: {e}")
 
+            # 流式 worker 的文字碎片：先攒成一段，遇到下一个别的步骤 / 一轮结束再记一行（见 `TextRun`）。
+            # 原来一个碎片记一行，步骤页上一段汇报被切成几十个 ●（2026-12-14 20:38 tommy 那一轮 61 行）。
+            if _sf.is_text_chunk(d):
+                if not self._sub_step_owned(d):
+                    return
+                for _ev, _lines in _text_run.feed(d):
+                    await _emit_steps(_ev, _lines)
+                return
+            for _ev, _lines in _text_run.close():
+                await _emit_steps(_ev, _lines)
+
             new_steps = _sf.format_step(d)
             if not new_steps:
                 return
@@ -775,17 +799,24 @@ class BotCore:
             # 原来退回记到正在跑的这一轮，App 就在这一轮多出一个它（2026-12-14 16:11 截图）。宁可不显示。
             if not self._sub_step_owned(d):
                 return
+            await _emit_steps(d, new_steps)
+
+        _text_run = _sf.TextRun()
+
+        async def _emit_steps(d: dict, new_steps: list[str]):
+            """记几行：这一轮的 steps（Firestore / 卡片）＋ 内存那份 ＋ 发给 App。"""
             _n0 = len(steps)
             for s in new_steps:
-                steps.append(s[:500])
+                steps.append(_sf.clip_line(s))
             # 内存记一份（带每行是谁的，`cc.turn.steps` 先读这里）＋ 发给 App。
             # 子 agent 的行记到**派它的那一轮**（上一轮派出的后台子 agent 在这一轮冒出来时也是）。
             self._record_sub_step(d, new_steps, turn_log_id, fallback_n=_n0)
 
-            # TUI 进度推送到 channel（跟 Firestore 日志同一份：头 50 ＋ 尾 150，飞书卡片只画最后 20 行）
+            # TUI 进度推送到 channel（跟 Firestore 日志同一份：头 50 ＋ 尾 150，飞书卡片只画最后 20 行）。
+            # 💬 行在卡片里仍按 500 截（卡片的版是按 500 一行排的）。
             if on_tui_step:
                 try:
-                    await on_tui_step(_sf.cap_steps(steps))
+                    await on_tui_step(_sf.cap_steps(steps, text_width=_sf.LINE_WIDTH))
                 except Exception as e:
                     log.debug(f"on_tui_step callback failed: {e}")
 
@@ -886,6 +917,12 @@ class BotCore:
         except Exception:
             raise
         finally:
+            # 还没交出去的那段话（流式 worker 的最后一段通常就是结论）先记下来，再收尾。
+            try:
+                for _ev, _lines in _text_run.close():
+                    await _emit_steps(_ev, _lines)
+            except Exception:
+                log.debug("收尾记最后一段话失败", exc_info=True)
             # ⚠️ **无论怎么结束，都要把「跑完了」发出去。**
             #    正常路径上 `result` 事件会让状态机自己收尾，但被打断、
             #    抛异常、或者哪个 worker 压根不发 result 的时候就到不了 ——
