@@ -34,6 +34,7 @@
 | `cc.reply.got` | `{fid}` | `{ok}`；fid 不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.reply.done` | `{fid}` | 同上 | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `title` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
+| `cc.turn.step.detail` | `{log, n, r?, off?}` | `{ok, log, n, line, src, full, has_out, cmd_len, out_len, off, next, more, cmd_part, out_part}` ＋ 可选 `tool` / `pending` / `lines` / `omitted` / `err` / `note`；找不到 `error:"not_found"`；`n` 越界 `"bad_index"`；那一行不是工具调用 / 结果 `"not_tool"`；没给 log 或 n `"bad_request"` | ✅（步骤页点一行展开，2026-12-15）|
 | `cc.post` | `{cid, text?, atts:[att id…]}`（atts ≤ 9，text ≤ 2000 字；两样至少有一样） | `{ok:true, id:"cca-<cid>"}`；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14）|
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
 
@@ -52,6 +53,23 @@
 `steps[]` 里的下标（落在被省掉的那段为 null）。中间被省掉的行是一行 `⋯ 省略 N 行 ⋯`（头 50 ＋ 尾 150，
 Firestore 那份同一个规则）。`title` 是这一轮的概括式短标题（同 `cc.bot.state.title`，Firestore 那份读 `logs/{id}.title`；
 还没生成好 / 老日志就不带，App 用截断兜底）。不鉴权（同 `cc.history`）。
+
+`cc.turn.step.detail`（步骤页点一行工具调用、原地展开完整命令和结果，服务端同上，2026-12-15）：
+`n` 是 `cc.turn.steps` 回包 `steps[]` 的下标（App 的 `Row.idx`），可以是工具调用那一行，也可以是一行配不上工具的结果；
+`r` 是 App 自己配到这个工具底下的那行结果的下标（可缺）—— 服务端**按 tool_use id 配上的优先**，配不上才用 `r`。
+完整版**只在内存**（Firestore 日志不变）：每个调用存完整参数（Bash 完整命令，超过 16000 字头尾切；Read/Edit/Write 路径和
+关键参数，Edit 的 old/new、Write 的内容各 ≤ 3 KB 头尾切；Agent 的描述和 prompt 前 2000 字；别的工具「键: 值」），
+每个结果存**头 40 ＋ 尾 20 行、≤ 8 KB**，中间一行 `… 省略 N 行 …`（单行巨长再按字节切 `… 省略 N 字 …`），ANSI 已剥。
+**记的时候就脱敏**（token / key= / password / Bearer / Basic / 私钥块 / URL 里的密码 / `--token` 这类参数 /
+sk- ghp_ AKIA AIza ya29. xox- JWT 等格式，换成 `[已脱敏]`），内存里不存原文。
+内存上限：单轮 2 MiB（超了丢这一轮最早的详情）、全进程 16 MiB（超了从最旧的一轮起整轮丢，正在记的那一轮不动），
+行被挤出内存时详情一起丢。
+**分页**：`cmd` ＋ `out` 当一串按 Unicode 码点从 `off` 起切，每页 JSON ≤ 14 KB：`cmd_part` / `out_part` 是这一页落在两截里的部分，
+App 分别接起来；`more = true` 就拿 `next` 当 `off` 再调；各页的 `cmd_len` / `out_len` 变了（结果刚到、被淘汰）就从 0 重拉。
+`full: false` ＝ 至少一半只剩截断版（bot 重启过、这一轮从 Firestore 读回来，或被淘汰了），这时 `cmd` / `out` 是那行摘要去掉
+图标的文字，`note` 是给人看的一句「完整内容已不可用…」，App 照抄。`pending: true` ＝ 工具还没回结果。不鉴权（同 `cc.turn.steps`）。
+**为什么另开一个 RPC、不在 `cc.turn.steps` 里加开关**：详情是按行按需取的，一轮几百行 × 每行最多 ~24 KB，
+跟着整轮一起拉会把翻页数放大几十倍，而用户一次只点开一两行；`cc.turn.steps` 的分页按行，详情的分页按字，两套切法混不到一起。
 
 `cc.audio`（历史行的音频按需取回，详见下面 **§5b**）：RPC **只回执**，音频本身随后用字节流（topic `cc.audio`）发给调用方 ——
 RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子行的 `voice_ref`），`kind=reply` 的 `ref` 是 fid（`ccr-<fid>`）。

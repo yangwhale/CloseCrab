@@ -1502,8 +1502,18 @@ class BotCore:
         if not target:
             return None
         n0 = fallback_n
+        # 每行的完整版（完整命令 / 结果头尾，已脱敏）只进内存，App 点开那一行时用 `cc.turn.step.detail` 取。
+        # 条数跟 lines 对不上（`TextRun` 交出来的合成事件）就不记 —— 那几行都是说的话，本来也没有详情。
+        details = None
         try:
-            got = store.append(target, lines, sub)
+            from closecrab.core.step_detail import step_details
+            details = step_details(d)
+            if len(details) != len(lines):
+                details = None
+        except Exception:
+            log.debug("算步骤详情失败", exc_info=True)
+        try:
+            got = store.append(target, lines, sub, details=details)
             if got >= 0:
                 n0 = got
         except Exception:

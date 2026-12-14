@@ -16,7 +16,7 @@ __all__ = [
     "STEP_EMOJI", "format_step", "short_tu", "spawns_in", "cap_steps",
     "omit_marker", "parse_omit", "STEPS_HEAD", "STEPS_TAIL", "is_tool_line",
     "pure_user_text", "TEXT_WIDTH", "LINE_WIDTH", "STEPS_MAX_BYTES", "clip_line",
-    "is_text_chunk", "chunk_text", "TextRun",
+    "is_text_chunk", "chunk_text", "TextRun", "clip_words",
 ]
 
 STEP_EMOJI = {
@@ -96,6 +96,21 @@ def cap_steps(steps: list[str], head: int = STEPS_HEAD, tail: int = STEPS_TAIL,
     return out
 
 
+def clip_words(s: str, width: int) -> str:
+    """截到 `width` 字以内，被截了末尾补「…」（占一个字，总长仍 ≤ width）。
+
+    切口优先落在最后 40% 里的空白上 —— 原来硬切 `[:150]`，切在词中间（`&& py`，Chris 2026-12-15 截图）；
+    中日文没有空格，就按字切（本来就是字边界）。
+    """
+    if len(s) <= width:
+        return s
+    cut = s[: width - 1]
+    sp = max(cut.rfind(" "), cut.rfind("\t"))
+    if sp >= int(width * 0.6):
+        cut = cut[:sp]
+    return cut.rstrip() + "…"
+
+
 def short_tu(tool_use_id: str) -> str:
     """Agent 调用 id 的短钥匙 —— `cc.bot.step.sub`、`tasks[].tu`、`spawn[].sub` 三处同一把。
 
@@ -148,7 +163,13 @@ def format_step(d: dict) -> list[str]:
                     else:
                         new_steps.append(f"{emoji} {name}: `{fpath}`")
                 elif name == "Bash" and "command" in inp:
-                    cmd = inp["command"].split("\n")[0][:150]
+                    # 只留第一行、150 字；被截了就补「…」，切口尽量落在空白上（别切在词中间）。
+                    # 完整命令在 `step_detail`（内存，App 点开那一行时取）。
+                    full = inp["command"].strip("\n")
+                    first = full.split("\n")[0]
+                    cmd = clip_words(first, 150)
+                    if cmd == first and len(full) > len(first):
+                        cmd = first.rstrip() + " …"
                     new_steps.append(f"{emoji} Bash: `{cmd}`")
                 elif name == "Grep" and "pattern" in inp:
                     detail = f"/{inp['pattern'][:60]}/"
@@ -174,7 +195,7 @@ def format_step(d: dict) -> list[str]:
         # tool_result: 只显示简短状态，不展示 raw 内容（行号、文件全文等）
         raw = _first((d.get("message", {}) or {}).get("content", ""))
         if raw and raw.strip():
-            first = raw.strip().split("\n")[0][:100]
+            first = clip_words(raw.strip().split("\n")[0], 100)
             new_steps.append(f"   ↳ {first}")
     return new_steps
 
