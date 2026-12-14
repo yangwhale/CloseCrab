@@ -712,6 +712,8 @@ class DiscordChannel(Channel):
                         notification,
                         on_input_needed=self._make_input_callback(target_channel, user_key, is_inbox=True),
                     )
+                    # inbox 不经 handle_message：`<send-file>` 在这里剥（同一个函数，换成「📎 已发到 App」）
+                    result = self._core.dispatch_send_files(result, user_key) if result else result
                     if result:
                         await self._send_long(target_channel, result)
                         await self._fanout("reply", result, origin="inbox")
@@ -805,6 +807,7 @@ class DiscordChannel(Channel):
                 instruction,
                 on_input_needed=self._make_input_callback(target_channel, user_key, is_inbox=True),
             )
+            result = self._core.dispatch_send_files(result, user_key) if result else result
             if result:
                 await self._send_long(target_channel, result)
                 await self._fanout("reply", result, origin="inbox")

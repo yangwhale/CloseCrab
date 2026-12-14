@@ -139,6 +139,9 @@ def pick_reply_speech(result: str, speech) -> str:  # noqa: ANN001
     if speech not in (SPEECH_VOICE, SPEECH_SUMMARY) or not result:
         return ""
     voice_mode = speech == SPEECH_VOICE
+    # `<send-file>` 已在 BotCore 剥成「📎 已发到 App：名」这种提示行 —— 给眼睛看的，不念。
+    from .send_file import drop_notice_lines
+    result = drop_notice_lines(result)
     text, _voice_file = extract_voice_file(result)
     text, voice_text = extract_voice_summary(text)
     # 文字 voice mode: 整段 reply (带情绪标签的 result) 走 TTS,
