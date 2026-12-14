@@ -666,6 +666,22 @@ async def _pump(dead: asyncio.Event) -> None:
 _RPC_PREFIX = "cc.playback."
 
 
+def _sidecar():
+    """语音线程那个模块（加载过才有；没加载过说明从没出过声，不为查状态去拉起它）。"""
+    import sys as _sys
+    return _sys.modules.get("closecrab.voice.discord_voice_sidecar")
+
+
+def _sidecar_attr(name: str, default=None):  # noqa: ANN001
+    m = _sidecar()
+    return getattr(m, name, default) if m is not None else default
+
+
+def _playback_mod():
+    from . import playback
+    return playback
+
+
 def _register_playback_rpc(room) -> None:  # noqa: ANN001
     """把服务端播放器的那几个控制暴露成 RPC，让 app 能遥控。
 
@@ -720,6 +736,13 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         pr = client.progress()
         if pr and pr[3] == fid:
             client.control(action)
+        elif fid != _sidecar_attr("_current_reply_fid", ""):
+            # 点名的这段服务端已经不在管了（App 那边状态旧了一拍：刚播完、刚换段）：
+            # 用户要的是「停 / 接着放」，照不点名处理 —— 正放着别的段就停它，没在放就让下一段先停住
+            # （2026-12-14 22:49：暂停 ＝ 整个队列一起停）。
+            client.control(action)
+        if action == "resume":
+            _playback_mod().clear_hold_next()
         return _reply(True)
 
     async def _pause(data) -> str:      # noqa: ANN001
@@ -730,6 +753,15 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
 
     async def _stop(data) -> str:       # noqa: ANN001
         return _reply(get_client().control("stop"))
+
+    async def _skip(data) -> str:       # noqa: ANN001
+        """跳过本段（2026-12-14 22:49）：`fid` 那段结束（可重播），下一段立刻开播；暂停着按 ＝ 跳过＋继续。
+        不带 fid ＝ 当前段。没有可跳的回 ok=false。"""
+        fid, _who = _fid_who(data)
+        m = _sidecar()
+        if m is None:
+            return _reply(False, error="语音栈没起")
+        return _reply(bool(m.request_skip(fid)))
 
     async def _replay(data) -> str:     # noqa: ANN001
         # 不带 fid 就重播当前这段 —— app 那边通常不知道 fid，
@@ -762,8 +794,12 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         # (played_s, total_s, active, fid, paused)；拿不到就是现在没在播。
         pr = get_client().progress()
         if not pr:
-            return _reply(True, active=False)
+            m = _sidecar()
+            return _reply(True, active=False,
+                          queued=int(m.pending_reply_count()) if m is not None else 0)
         played, total, active, fid, paused = pr
+        m = _sidecar()
+        queued = int(m.pending_reply_count()) if m is not None else 0
         # total<=0 表示还在生成、总长未知 —— 如实传，**别编一个分母**，
         # 客户端才不会把「15/16s」显示成快播完了。
         # ⚠️ `active` 和 `paused` 是**两位独立的信息**，不要用一位去推另一位：
@@ -774,11 +810,12 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         #    「暂停之后按钮不变成播放」就是这么来的。
         return _reply(True, active=bool(active), paused=paused,
                       played=round(played, 2),
-                      total=(round(total, 2) if total > 0 else None), fid=fid)
+                      total=(round(total, 2) if total > 0 else None), fid=fid,
+                      queued=queued)
 
     handlers = {
         "pause": _pause, "resume": _resume, "stop": _stop,
-        "replay": _replay, "seek": _seek, "progress": _progress,
+        "replay": _replay, "seek": _seek, "progress": _progress, "skip": _skip,
     }
     for name, fn in handlers.items():
         try:
@@ -1143,6 +1180,13 @@ def note_local_pause(fid: str, who: str, paused: bool) -> None:
                 _paused.pop(fid, None)
 
 
+def mark_local_paused(fid: str) -> None:
+    """这段轮到 App 本地播，但用户暂停着（两段之间按的暂停，`playback._hold_next`）：房间里每台 App 都记成停着，
+    `wait_local_done` 停着的时间不算超时（App 收到 `cc.reply.turn paused` 也是装好先停住）。"""
+    for who in _current_apps():
+        note_local_pause(fid, who, True)
+
+
 def local_paused(fid: str) -> bool:
     """房间里此刻有 App 把 `fid` 停着。"""
     apps = set(_current_apps())
@@ -1211,9 +1255,14 @@ async def wait_local_done(fid: str, timeout: float, *, poll: float = 0.1,
         await asyncio.sleep(poll)
 
 
-def reply_turn_payload(fid: str, seq: int, mode: str) -> dict:
-    """`cc.reply.turn` 的内容。mode：local（App 播本地）/ live（听推流）/ none（这段没有语音，跳过）。"""
-    return {"v": 1, "fid": fid, "seq": int(seq), "mode": mode}
+def reply_turn_payload(fid: str, seq: int, mode: str, paused: bool = False) -> dict:
+    """`cc.reply.turn` 的内容。mode：local（App 播本地）/ live（听推流）/ none（这段没有语音，跳过）/
+    skip（这段不播了：用户跳过、或者暂停着发了新消息，整段音频照样在 App 上可重播 —— 2026-12-14 22:49）。
+    `paused`（只在为真时带）：用户暂停着，这段装好先停在 0 秒。老 App 不认 skip / paused，忽略即可。"""
+    d = {"v": 1, "fid": fid, "seq": int(seq), "mode": mode}
+    if paused:
+        d["paused"] = True
+    return d
 
 
 def _publish_reliable(topic: str, payload: dict) -> bool:
@@ -1238,9 +1287,9 @@ def _publish_reliable(topic: str, payload: dict) -> bool:
         return False
 
 
-def publish_reply_turn(fid: str, seq: int, mode: str) -> bool:
+def publish_reply_turn(fid: str, seq: int, mode: str, paused: bool = False) -> bool:
     """轮到这段了，告诉 App 怎么播。"""
-    return _publish_reliable(REPLY_TURN_TOPIC, reply_turn_payload(fid, seq, mode))
+    return _publish_reliable(REPLY_TURN_TOPIC, reply_turn_payload(fid, seq, mode, paused))
 
 
 def publish_reply_stop(seq: int) -> bool:

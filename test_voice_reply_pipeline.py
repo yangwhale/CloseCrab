@@ -197,10 +197,13 @@ def side(monkeypatch, tmp_path):
     monkeypatch.setattr(P, "end", lambda: ev.append(("end",)))
     monkeypatch.setattr(P, "stop", lambda: ev.append(("stop",)))
 
-    async def wait_playout(t):
+    async def wait_playout(t, **kw):
         ev.append(("wait_playout", round(t, 2)))
+        return "done"
     monkeypatch.setattr(P, "wait_playout", wait_playout)
-    monkeypatch.setattr(M, "publish_reply_turn", lambda fid, seq, mode: ev.append(("turn", fid, mode)))
+    monkeypatch.setattr(M, "publish_reply_turn",
+                        lambda fid, seq, mode, paused=False: ev.append(
+                            ("turn", fid, mode) + (("paused",) if paused else ())))
     monkeypatch.setattr(M, "publish_reply_stop", lambda seq: ev.append(("stop_app", seq)))
     monkeypatch.setattr(M, "publish_reply_audio_pcm",
                         lambda fid, pcm, seq: ev.append(("push", fid, len(pcm))) or True)

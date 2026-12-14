@@ -22,12 +22,13 @@
 
 | 方法 | 入参 | 返回 | 客户端 |
 |---|---|---|---|
-| `cc.playback.pause` | `{fid?}` 不传＝当前段；**带 fid（2026-12-14 晚）只在播放器正放着这段时才动播放器**，另记「这台 App 把这段停着」（轮到 App 本地播的段，`wait_local_done` 停着的时间不算超时） | `{ok}`（带 fid 恒 true） | ✅ |
-| `cc.playback.resume` | `{fid?}` 同上，记「放开了」 | `{ok}`（带 fid 恒 true） | ✅ |
+| `cc.playback.pause` | `{fid?}` 不传＝当前段；**带 fid（2026-12-14 晚）只在播放器正放着这段时才动播放器**，另记「这台 App 把这段停着」（轮到 App 本地播的段，`wait_local_done` 停着的时间不算超时）。**12-14 22:49 起暂停 ＝ 整个队列停**：播放器里没在放时（两段之间）记「下一段先停住」；点名的段服务端已不在管（App 晚了一拍）按不点名处理 | `{ok}`（带 fid 恒 true） | ✅ |
+| `cc.playback.resume` | `{fid?}` 同上，记「放开了」；12-14 22:49 起一律取消「下一段先停住」 | `{ok}`（带 fid 恒 true） | ✅ |
 | `cc.playback.stop` | — | `{ok}` | ✅ |
+| `cc.playback.skip` | `{fid?}` 不传＝当前段（**2026-12-14 22:49 加**）。这段结束（可重播），队列里的下一段立刻开播；暂停着按 ＝ 跳过＋继续；两段之间暂停着按 ＝ 取消「下一段先停住」 | `{ok}`（没有可跳的段 false） | ✅ |
 | `cc.playback.replay` | `{fid?}` 不传＝当前段 | `{ok}` | ✅ |
 | `cc.playback.seek` | `{delta}` **比例** −1…1 | `{ok}` | ✅ |
-| `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?}` | ✅ |
+| `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?, queued}`（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；App 的 ⏭ 据此置灰） | ✅ |
 | `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
 | `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10）|
 | `cc.reply.got` | `{fid}` | `{ok}`；fid 不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue`，2026-12-14）|
@@ -117,7 +118,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。**子 agent 的包 `log` 是派它的那一轮**，不一定是正在跑的这一轮：后台子 agent 在那一轮结束后、或下一轮里接着发的步骤，`log` 仍指派它的那一轮、`n` 接着那一轮往下数（2026-12-14 晚起；以前这些步骤一律丢掉）。字段表见 `bot-state-protocol.md` |
 | `cc.reply.meta` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，紧挨在那条 `lk.transcription` **之前**发，reliable，发给所有人） | 客户端（`CCBotStatus` → `CCReplyMeta`） | 一条 bot 回复（`ccr-<fid>`）的附加信息：`{"v":1, "fid", "queued", "log"?}`。`log` ＝ 这条回复属于哪一轮（日志 id，同 `cc.bot.state.log`）；**`""` ＝ 明说不属于任何一轮**（后台子 agent 跑完的回报、提示），**缺键 ＝ 服务端不知道**（老调用方）。`queued: true` ＝ 声音还在播放器里排队。App 拿 `log` 把回复挂到那一轮的「步骤」图标上（不再按到达先后猜），拿 `queued` 先画「待播」。另发一包是因为 App 的 SDK 读不到 `lk.transcription` 的 attributes（2026-12-14 加，见下面 ⚠️ 文字不等语音） |
-| `cc.reply.turn` | `<房间名>-speaker`（`livekit_out.publish_reply_turn`，`discord_voice_sidecar._play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
+| `cc.reply.turn` | `<房间名>-speaker`（`livekit_out.publish_reply_turn`，`discord_voice_sidecar._play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）；`skip` ＝ 这段不播了（用户跳过、或暂停着发了新消息，12-14 22:49 加）：App 撤掉「待播」、本地放着 / 停着的就是它就停掉，整段音频还在可重播。另可带 `"paused": true` ＝ 用户暂停着，这段装好先停在 0 秒。老 App 不认 `skip` / `paused`，忽略。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
 | `cc.reply.stop` | `<房间名>-speaker`（`livekit_out.publish_reply_stop`，打断 / 「停」时，`discord_voice_sidecar._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 | `cc.file.ack` | `<房间名>-speaker`（`LiveKitChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |

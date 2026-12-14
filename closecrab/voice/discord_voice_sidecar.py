@@ -2450,6 +2450,7 @@ async def _play_job(job) -> None:  # noqa: ANN001
     global _tts_active, _tts_interrupted
     from . import livekit_out, playback
 
+    global _current_reply_fid
     fid = job.fid
     t_start = _time.monotonic()
     _tts_interrupted = False
@@ -2460,9 +2461,17 @@ async def _play_job(job) -> None:  # noqa: ANN001
         return
     local = bool(job.finished and job.ok and livekit_out.local_ready(fid))
     mode = "local" if local else "live"
-    livekit_out.publish_reply_turn(fid, job.seq, mode)
-    log.info("TTS 轮到 fid=%s seq=%d → %s（合成%s）", fid, job.seq, mode,
-             "完了" if job.finished else "中")
+    # 暂停按在两段之间（`playback.pause` 时没在放）：这一段装好先停在 0 秒，等继续 / 跳过 / 新消息。
+    held = playback.take_hold_next()
+    _current_reply_fid = fid
+    if held:
+        livekit_out.publish_reply_turn(fid, job.seq, mode, paused=True)
+        if local:
+            livekit_out.mark_local_paused(fid)      # 停着的时间不算 App 本地播的超时
+    else:
+        livekit_out.publish_reply_turn(fid, job.seq, mode)
+    log.info("TTS 轮到 fid=%s seq=%d → %s（合成%s）%s", fid, job.seq, mode,
+             "完了" if job.finished else "中", "，用户暂停着：先停住" if held else "")
 
     _get_persistent_source()          # 先把 py-cord 那边唤醒，出口判在线要用
     playback.suppress_livekit(local)
@@ -2481,11 +2490,13 @@ async def _play_job(job) -> None:  # noqa: ANN001
             if not playback.begin(fid):
                 log.warning("开播失败 fid=%r，跳过这条", fid)
                 return
+            if held:
+                playback.pause()
             _tts_active = True
             t_first = None
             try:
                 async for pcm in job.chunks():
-                    if _tts_interrupted:
+                    if _tts_interrupted or _skipping(fid):
                         break
                     if t_first is None:
                         t_first = _time.monotonic()
@@ -2501,18 +2512,35 @@ async def _play_job(job) -> None:  # noqa: ANN001
                 _tts_active = False
             if job.finished and not job.ok and wrote == 0:
                 livekit_out.publish_reply_turn(fid, job.seq, "none")
-            if wrote > 0 and not _tts_interrupted:
-                await playback.wait_playout(wrote / 4 / 48000 + 10.0)
+            if wrote > 0 and not _tts_interrupted and not _skipping(fid):
+                await playback.wait_playout(wrote / 4 / 48000 + 10.0, skip=lambda: _skipping(fid))
         elif local:
             # 没有实时出口：播放器不经手，重播 / 历史取回要的落盘文件这里补写一份。
             _write_buf_file(fid, job.pcm())
-        if local and not _tts_interrupted:
+        if local and not _tts_interrupted and not _skipping(fid):
             why = await livekit_out.wait_local_done(
-                fid, job.duration + _LOCAL_DONE_GRACE_S, cancelled=lambda: _tts_interrupted)
+                fid, job.duration + _LOCAL_DONE_GRACE_S,
+                cancelled=lambda: _tts_interrupted or _skipping(fid))
+            if why == "cancelled" and _skipping(fid):
+                why = "skipped"
             log.info("TTS App 本地播 fid=%s seq=%d 结束: %s (%.1fs 音频, 等了 %.1fs)",
                      fid, job.seq, why, job.duration, _time.monotonic() - t_start)
+        if _skipping(fid):
+            # 跳过本段 / 用户发了新消息：这段到此为止。停掉播放器里这段（停着的也算），
+            # 落盘文件等合成完补齐，之后照样能重播（App 那边本来就有整段音频）。
+            log.info("TTS 跳过 fid=%s seq=%d（%s）", fid, job.seq, _skip_fids.get(fid, ""))
+            # 告诉 App 这段不播了：它本地放着 / 停着这段（App 本地播、或者暂停时装到本地的那份）就停掉，
+            # 按钮回到「播放」。按跳过的那台自己已经停了，别的设备靠这一包。
+            livekit_out.publish_reply_turn(fid, job.seq, "skip")
+            pr = playback.progress()
+            if pr and pr[3] == fid:
+                playback.stop()
+            _complete_buf_later(job)
     finally:
         playback.suppress_livekit(False)
+        _skip_fids.pop(fid, None)
+        if _current_reply_fid == fid:
+            _current_reply_fid = ""
         _forget_job(job)
 
 
@@ -2520,6 +2548,158 @@ def _forget_job(job) -> None:  # noqa: ANN001
     p = _pipeline
     if p is not None:
         p.forget(job.fid)
+
+
+# ─── 暂停 / 跳过 / 用户回来了（2026-12-14 22:49 Chris 拍板，设计见 docs/voice-reply-pipeline.md）────────
+#
+# - 暂停 ＝ 整个队列一起停：当前段停住（`wait_playout` / `wait_local_done` 接着等），后面排着的、暂停期间
+#   新到的回复都排在后面不出声（合成和推 App 照常）。两段之间按的暂停见 `playback._hold_next`。
+# - 继续 ＝ 从停住的位置接着放，队列按顺序往下。
+# - 跳过本段（`cc.playback.skip` / 耳机「下一曲」）＝ 这段结束（可重播），下一段立刻开播；暂停着按 ＝ 跳过＋继续。
+# - 用户发了新消息（打字 / 按住说话 / 点选项）而此刻暂停着 ＝ 人回来了：停着的那段和**这条消息之前**排着的段
+#   全部作废（不播，App 那边照样能重播），之后到的回复（就是对这条消息的回答）照常立刻播。
+
+#: 要结束的段 → 原因（「跳过本段」/「用户发了新消息」）。在跑的 `_play_job` 每 0.1 秒看一眼；
+#: 排着的段轮到时 consumer 直接跳过。任意线程写（RPC 在 LiveKit 线程），dict 单键读写在 GIL 下是原子的。
+_skip_fids: dict[str, str] = {}
+#: 此刻在 `_play_job` 里的正式回复（含停着的）。
+_current_reply_fid = ""
+#: 用户暂停着时发了新消息：这个时刻（monotonic）之前入队的段一律不播。
+_drop_before: float | None = None
+
+
+def _skipping(fid: str) -> bool:
+    return bool(fid) and fid in _skip_fids
+
+
+def request_skip(fid: str = "") -> bool:
+    """【任意线程】跳过本段：`fid` 为空 ＝ 当前段。暂停着按也一样（跳过＋继续）。
+
+    当前没有段在放（两段之间暂停着）：取消「下一段先停住」，下一段照常开播。
+    `fid` 是排着还没轮到的段：轮到时跳过。都不是返回 False。
+    """
+    from . import playback
+    playback.clear_hold_next()
+    cur = _current_reply_fid
+    fid = fid or cur
+    if not fid:
+        return False
+    queued = False
+    if fid != cur and _speak_queue is not None:
+        try:
+            queued = any(it.fid == fid for it in list(_speak_queue._queue))  # noqa: SLF001
+        except Exception:
+            queued = False
+    if fid != cur and not queued:
+        return False
+    _skip_fids[fid] = "跳过本段"
+    log.info("跳过本段 fid=%s（%s）", fid, "当前段" if fid == cur else "排着的")
+    return True
+
+
+def is_paused_for_user() -> bool:
+    """【任意线程】此刻是不是「用户暂停着」：播放器停着、两段之间按过暂停、或 App 把当前段停着。"""
+    from . import playback
+    try:
+        if playback.hold_next_pending() or (playback._player is not None and playback.is_paused()):  # noqa: SLF001
+            return True
+    except Exception:
+        pass
+    cur = _current_reply_fid
+    if cur:
+        try:
+            from . import livekit_out
+            return livekit_out.local_paused(cur)
+        except Exception:
+            return False
+    return False
+
+
+def user_returned(reason: str = "") -> bool:
+    """【任意线程】用户发了一条新消息。此刻暂停着 ⇒ 解除暂停、丢掉旧的，新回复照常立刻播。返回动没动。
+
+    为什么旧的排队段一起丢（Chris 22:49 拍板时问到，这里定为丢）：用户主动开了新话题，排着的旧内容
+    再插到新回答前面念，就是「答非所问、永远慢一拍」；那些段的整段音频照样推到了 App，气泡上点播放随时能听。
+    不暂停时什么都不做：打字不打断正在念的（09-17 定的规矩，`feishu.should_barge_in`）。
+    """
+    if not is_paused_for_user():
+        return False
+    global _drop_before
+    import time as _time
+    from . import playback
+    _drop_before = _time.monotonic()
+    cur = _current_reply_fid
+    if cur:
+        _skip_fids[cur] = "用户发了新消息"
+    try:
+        pr = playback.progress() if playback._player is not None else None  # noqa: SLF001
+        if pr and (pr[3] == cur or playback.is_paused()):
+            playback.stop()
+    except Exception:
+        log.debug("停播放器失败", exc_info=True)
+    playback.clear_hold_next()
+    try:
+        from . import livekit_out
+        livekit_out.publish_reply_stop(_reply_seq)    # App 停掉本地停着的那段、丢掉排着的
+    except Exception:
+        log.debug("通知 App 失败", exc_info=True)
+    log.info("用户发了新消息（%s）：解除暂停，停着的 %s 和之前排着的段不再播", reason or "?", cur or "-")
+    return True
+
+
+def pending_reply_count() -> int:
+    """【任意线程】排着还没轮到的正式回复有几段（不含当前段、不含要跳过的）。App 的「跳过本段」据此置灰。"""
+    q = _speak_queue
+    if q is None:
+        return 0
+    try:
+        items = list(q._queue)  # noqa: SLF001
+    except Exception:
+        return 0
+    db = _drop_before
+    return sum(1 for it in items if it.is_reply and it.fid not in _skip_fids
+               and not (db is not None and it.enqueue_time <= db))
+
+
+def _complete_buf_later(job) -> None:  # noqa: ANN001
+    """跳过 / 作废的段：等合成完把整段写进落盘文件（服务端重播用），推 App 由合成完成回调照常做。"""
+    async def _go() -> None:
+        try:
+            await job.wait()
+        except Exception:
+            return
+        if job.ok:
+            _write_buf_file(job.fid, job.pcm())
+        _forget_job(job)
+    try:
+        asyncio.get_running_loop().create_task(_go())
+    except RuntimeError:
+        pass
+
+
+def _drop_item(item) -> bool:  # noqa: ANN001
+    """【consumer】这一条要不要不播直接丢：用户暂停时发新消息之前入队的，或者被点名跳过的。"""
+    global _drop_before
+    db = _drop_before
+    old = db is not None and item.enqueue_time <= db
+    if db is not None and not old:
+        _drop_before = None          # 队列是先进先出的：碰到第一条新的，旧的就都过去了
+    if not item.is_reply:
+        return old
+    why = "用户发了新消息之前排着的" if old else _skip_fids.get(item.fid, "")
+    if not why:
+        return False
+    _skip_fids.pop(item.fid, None)
+    log.info("TTS 不播 fid=%s：%s（整段音频照样在 App 上，可重播）", item.fid, why)
+    job = item.job
+    try:
+        from . import livekit_out
+        livekit_out.publish_reply_turn(item.fid, getattr(job, "seq", 0), "skip")
+    except Exception:
+        log.debug("通知 App 失败", exc_info=True)
+    if job is not None:
+        _complete_buf_later(job)
+    return True
 
 
 def _write_buf_file(fid: str, pcm: bytes) -> None:
@@ -2549,6 +2729,8 @@ async def _speak_consumer():
     import time as _time
     while True:
         item = await _speak_queue.get()
+        if _drop_item(item):
+            continue
         if item.is_reply:
             _flush_hints_from_queue()
         queue_wait = (_time.monotonic() - item.enqueue_time) * 1000 if item.enqueue_time else 0
@@ -2617,6 +2799,12 @@ def hint_allowed() -> tuple[bool, str]:
     """
     if _reply_in_flight:
         return False, "正式输出正在播（播放器）"
+    try:
+        from . import playback
+        if playback.hold_next_pending():
+            return False, "用户暂停着"
+    except Exception:
+        pass
     if _broadcast_reply_in_flight:
         return False, "正式输出正在播（LiveKit broadcast）"
     if _has_pending_reply():

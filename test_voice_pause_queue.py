@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""回复语音的暂停 / 继续 / 跳过 / 用户回来了 —— Chris 2026-12-14 22:49 拍板的规则。
+
+起因（22:45）：「如果前面的音频是暂停状态，这时候有新的直播流来了，那不得播吗？你咋不播呢？
+你现在是等着收它推过来的音频文件，存起来……等着我自己去点。」—— 他暂停着又发了新消息，
+新回复一直排在停着的那段后面不出声（5e0534c 让暂停「接着等」，但没给新消息开口子）。
+
+22:49 定的规则（这份测试一条一条钉）：
+  ① 暂停 ＝ 整个队列一起停：当前段、后面排着的、暂停期间新到的回复都不出声（合成和推 App 照常）。
+     两段之间按的暂停：下一段装好先停在 0 秒。
+  ② 继续 ＝ 从停住的位置接着放，队列按顺序往下（新到的排在后面）。
+  ③ 跳过本段 ＝ 这段结束、下一段立刻开播；暂停着按 ＝ 跳过＋继续。
+  ④ 用户发了新消息（打字 / 按住说话 / 点选项）而暂停着 ＝ 人回来了：停着的和之前排着的段不再播
+     （App 上照样能重播），新回复立刻播。不暂停时什么都不做（打字不打断正在念的）。
+
+用的是**真的** `UnifiedPlayer`（帧间隔调小，10 秒音频 2 秒播完）＋ 真的 consumer / `_play_job` /
+`wait_playout`，只把合成、出口、发给 App 的数据包换成假的 —— 暂停 / 让路是这几层之间的配合，
+单测哪一层都抓不到 22:45 那个毛病。
+"""
+import asyncio
+import os
+import sys
+import time
+import types
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.pop("STT_AB_DEBUG", None)
+
+import pytest  # noqa: E402
+
+SEC = 48000 * 2 * 2          # 48 kHz 立体声 s16 每秒字节数
+FRAME_S = 0.004              # 真实 20 ms 一帧 → 4 ms：音频 5 倍速播
+
+
+@pytest.fixture
+def rig(monkeypatch, tmp_path):
+    from closecrab.voice import discord_voice_sidecar as D
+    from closecrab.voice import livekit_out as M
+    from closecrab.voice import playback as P
+    from closecrab.voice.player import Sink, UnifiedPlayer
+
+    ev = []
+    player = UnifiedPlayer([Sink(name="livekit", write=lambda pcm: None, online=lambda: True)],
+                           buf_dir=str(tmp_path), frame_interval_s=FRAME_S)
+    player.start()
+    monkeypatch.setattr(P, "_player", player)
+    monkeypatch.setattr(P, "_hold_next", False)
+    monkeypatch.setattr(P, "outlets", lambda: {"discord": False, "zello": False,
+                                               "livekit": not P._livekit_suppressed})
+    monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path))
+    monkeypatch.setattr(D, "_get_persistent_source", lambda: None)
+    monkeypatch.setattr(D, "_maybe_gc_buf_dir", lambda: None)
+    monkeypatch.setattr(D, "_maybe_gc_tts_cache", lambda: None)
+    monkeypatch.setattr(D, "_pipeline", None)
+    monkeypatch.setattr(D, "_pipeline_loop", None)
+    monkeypatch.setattr(D, "_skip_fids", {})
+    monkeypatch.setattr(D, "_current_reply_fid", "")
+    monkeypatch.setattr(D, "_drop_before", None)
+    monkeypatch.setattr(D, "_reply_in_flight", False)
+    monkeypatch.setattr(D, "_tts_interrupted", False)
+
+    secs = {}            # fid → 音频秒数（默认 3 秒）
+
+    slow = {}            # fid → (块数, 每块间隔秒)：模拟还在合成
+
+    async def fake_tts(text, backend=""):
+        if text in slow:
+            n, gap = slow[text]
+            for _ in range(n):
+                await asyncio.sleep(gap)
+                yield b"\x01" * SEC
+            return
+        await asyncio.sleep(0.01)
+        yield b"\x01" * int(secs.get(text, 3) * SEC)
+    monkeypatch.setattr(D, "_tts_pcm_stream", fake_tts)
+    monkeypatch.setattr(D, "_synth_job_stream", lambda job: fake_tts(job.text))
+
+    monkeypatch.setattr(M, "publish_reply_turn",
+                        lambda fid, seq, mode, paused=False: ev.append(
+                            ("turn", fid, mode) + (("paused",) if paused else ())))
+    monkeypatch.setattr(M, "publish_reply_stop", lambda seq: ev.append(("stop_app",)))
+    monkeypatch.setattr(M, "publish_reply_audio_pcm",
+                        lambda fid, pcm, seq: ev.append(("push", fid)) or True)
+    monkeypatch.setattr(M, "is_connected", lambda: True)
+    ready = set()
+    monkeypatch.setattr(M, "local_ready", lambda fid: fid in ready)
+    monkeypatch.setattr(M, "mark_local_paused", lambda fid: ev.append(("mark_paused", fid)))
+
+    yield types.SimpleNamespace(D=D, M=M, P=P, player=player, ev=ev, secs=secs, ready=ready, slow=slow)
+    player.close()
+
+
+class Run:
+    """在一个 loop 里起 consumer，提供「说一段」「等到某个状态」。"""
+
+    def __init__(self, rig, start=True):
+        self.r = rig
+        self.autostart = start
+        self.task = None
+
+    async def __aenter__(self):
+        self.r.D._speak_queue = asyncio.Queue()
+        if self.autostart:
+            self.start()
+        return self
+
+    def start(self):
+        """App 本地播要「轮到时已合成完」：先 say、等推完再 start。"""
+        self.task = asyncio.create_task(self.r.D._speak_consumer())
+
+    async def __aexit__(self, *exc):
+        # consumer 自己会吞掉 `_do_speak` 里的一次 CancelledError（barge-in 语义）接着转 —— 多取消几次
+        for _ in range(100):
+            if self.task is None or self.task.done():
+                break
+            self.task.cancel()
+            await asyncio.sleep(0.01)
+        self.r.D._speak_queue = None
+
+    async def say(self, fid, secs=3):
+        self.r.secs[fid] = secs
+        await self.r.D._enqueue_speak(fid, fid)      # 文字就用 fid，假合成按它查时长
+
+    def now(self):
+        """(播放器里的 fid, 在不在放, 是不是暂停)。"""
+        p = self.r.player
+        pr = p.progress()
+        return (pr[3] if pr else "", bool(pr and pr[2]), p.is_paused)
+
+    async def until(self, cond, timeout=5.0, what=""):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            if cond():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"等不到：{what}；此刻 {self.now()}，事件 {self.r.ev}")
+
+    def begun(self):
+        return [e[1] for e in self.r.ev if e[0] == "turn" and e[2] in ("live", "local")]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# ── ① 暂停 ＝ 整个队列一起停 ─────────────────────────────────────────────
+
+def test_pause_freezes_whole_queue_including_new_replies(rig):
+    """暂停着：停着的不动，暂停前排着的、暂停期间新到的都不出声；新到的照样合成、推给 App。"""
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=10)
+            await R.say("B")                       # 暂停前就排着
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await asyncio.sleep(0.2)
+            assert rig.P.pause() is True
+            await R.say("C")                       # 暂停期间新到的回复
+            await R.until(lambda: ("push", "C") in rig.ev, what="C 合成完推给 App")
+            pos0 = rig.player.progress()[0]
+            await asyncio.sleep(1.0)
+            return pos0, rig.player.progress()[0], R.now(), R.begun()
+    pos0, pos1, now, begun = run(go())
+    assert now == ("A", True, True), "A 一直停着"
+    assert pos1 == pos0, "位置不动"
+    assert begun == ["A"], "B（暂停前排着）、C（暂停中新到）都没开播 —— 暂停 ＝ 整个队列停"
+
+
+def test_pause_between_segments_holds_next_at_zero(rig):
+    """两段之间按的暂停（播放器里没在放）：下一段装好先停在 0 秒，App 那边收到 paused。"""
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=1)
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await R.until(lambda: not R.now()[1], what="A 播完")
+            assert rig.P.pause() is False          # 播放器里没东西可停 → 记「下一段先停住」
+            assert rig.D.hint_allowed()[0] is False, "暂停着：中间提示也不出声"
+            await R.say("B")
+            await R.until(lambda: R.now()[0] == "B", what="B 轮到")
+            await asyncio.sleep(0.3)
+            return R.now(), rig.player.progress()[0], list(rig.ev)
+    now, pos, ev = run(go())
+    assert now == ("B", True, True), "B 装好停着"
+    assert pos == 0.0, "停在开头"
+    assert ("turn", "B", "live", "paused") in ev
+
+
+def test_pause_between_segments_local_turn_marks_apps_paused(rig):
+    rig.ready.add("B")
+
+    async def go():
+        async with Run(rig, start=False) as R:
+            rig.P.pause()
+            await R.say("B")
+            await R.until(lambda: ("push", "B") in rig.ev, what="B 合成完推给 App")
+            R.start()
+            await R.until(lambda: ("turn", "B", "local", "paused") in rig.ev, what="B 本地轮到、先停住")
+            await asyncio.sleep(0.05)
+            return list(rig.ev)
+    ev = run(go())
+    assert ("mark_paused", "B") in ev, "App 本地播的段停着：服务端那边也记成停着，不算超时"
+
+
+# ── ② 继续 ＝ 从停住的位置接着放，队列按顺序往下 ─────────────────────────────
+
+def test_resume_continues_from_position_then_queue_in_order(rig):
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=4)
+            await R.say("B", secs=1)
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await asyncio.sleep(0.2)
+            rig.P.pause()
+            await R.say("C", secs=1)
+            await asyncio.sleep(0.3)
+            pos_paused = rig.player.progress()[0]
+            rig.P.resume()
+            await R.until(lambda: R.now()[0] == "A" and rig.player.progress()[0] > pos_paused,
+                          what="A 接着放")
+            resumed_from = pos_paused
+            await R.until(lambda: R.begun() == ["A", "B", "C"], timeout=8, what="B、C 依次播")
+            return resumed_from, R.begun()
+    resumed_from, begun = run(go())
+    assert resumed_from > 0.5, "从停住的地方接着放，不是从头"
+    assert begun == ["A", "B", "C"], "暂停前排着的 B 先、暂停中新到的 C 后"
+
+
+# ── ③ 跳过本段 ──────────────────────────────────────────────────────────
+
+def test_skip_playing_segment_starts_next(rig):
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=10)
+            await R.say("B")
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await asyncio.sleep(0.2)
+            assert rig.D.request_skip("") is True
+            t0 = time.monotonic()
+            await R.until(lambda: R.now()[:2] == ("B", True), what="B 开播")
+            return time.monotonic() - t0, R.now()
+    dt, now = run(go())
+    assert dt < 1.0, "跳过以后下一段立刻开播"
+    assert now == ("B", True, False)
+    assert ("turn", "A", "skip") in rig.ev, "告诉 App 这段不播了（别的设备上停着的那份也停掉）"
+
+
+def test_skip_while_paused_means_skip_and_continue(rig):
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=10)
+            await R.say("B")
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await asyncio.sleep(0.2)
+            rig.P.pause()
+            await asyncio.sleep(0.2)
+            rig.D.request_skip("A")
+            await R.until(lambda: R.now()[0] == "B", what="B 轮到")
+            await asyncio.sleep(0.2)
+            return R.now()
+    assert run(go()) == ("B", True, False), "暂停着按跳过 ＝ 跳到下一段并开始播（不是停在下一段）"
+
+
+def test_skip_while_held_between_segments_lets_next_play(rig):
+    async def go():
+        async with Run(rig) as R:
+            rig.P.pause()                              # 两段之间暂停
+            assert rig.D.request_skip("") is False     # 没有当前段可跳……
+            await R.say("B")                           # ……但「先停住」已经取消
+            await R.until(lambda: R.now()[0] == "B", what="B 轮到")
+            await asyncio.sleep(0.2)
+            return R.now()
+    assert run(go()) == ("B", True, False)
+
+
+def test_skip_while_still_synthesizing_does_not_wait_for_synthesis(rig):
+    """跳过一段还在合成的直播段：下一段立刻开播，不等这段合成完。"""
+    rig.slow["A"] = (40, 0.1)                      # 4 秒才合成完
+
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A")
+            await R.say("B")
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await asyncio.sleep(0.3)
+            t0 = time.monotonic()
+            rig.D.request_skip("A")
+            await R.until(lambda: R.now()[:2] == ("B", True), what="B 开播")
+            return time.monotonic() - t0
+    assert run(go()) < 1.0
+
+
+def test_resume_cancels_hold_between_segments(rig):
+    async def go():
+        async with Run(rig) as R:
+            rig.P.pause()
+            rig.P.resume()                             # 改主意了
+            await R.say("B")
+            await R.until(lambda: R.now()[0] == "B", what="B 轮到")
+            await asyncio.sleep(0.2)
+            return R.now(), list(rig.ev)
+    now, ev = run(go())
+    assert now == ("B", True, False)
+    assert ("turn", "B", "live") in ev
+
+
+def test_user_message_stops_paused_replay_of_old_segment(rig):
+    """播放器停着的是重播的旧段（不是队列里的当前段）：用户发新消息也算回来了，停掉它，新回复不被它挡。"""
+    p = rig.player
+    assert p.begin_live("OLD")
+    p.feed(b"\x01" * (5 * SEC))
+    p.end_live()
+    p.pause()
+    assert rig.D.user_returned("test") is True
+    assert not p.is_busy(), "停着的旧段停掉"
+
+
+def test_skipped_segment_is_replayable_from_buffer(rig, tmp_path):
+    """跳过的段：落盘文件等合成完补齐（服务端重播用；App 那边本来就有整段）。"""
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=10)
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            rig.D.request_skip("A")
+            await R.until(lambda: not R.now()[1], what="A 停掉")
+            await asyncio.sleep(0.2)
+    run(go())
+    assert (tmp_path / "A.pcm").stat().st_size == 10 * SEC
+
+
+# ── ④ 用户发了新消息 ─────────────────────────────────────────────────────
+
+def test_new_reply_during_pause_silent_then_user_message_unpauses(rig):
+    """22:45 那条投诉的完整复现：暂停 → 新回复到了（不出声）→ 用户又发了一条 → 解除暂停，
+    停着的和之前排着的不再播（App 收到 skip，可重播），对新消息的回答立刻直播出来。"""
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=10)
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await asyncio.sleep(0.2)
+            rig.P.pause()
+            await R.say("B")                               # 暂停中新到：不出声
+            await R.until(lambda: ("push", "B") in rig.ev, what="B 推给 App")
+            await asyncio.sleep(0.3)
+            silent = R.begun() == ["A"]
+            assert rig.D.user_returned("test") is True     # 用户发了新消息
+            await R.say("D", secs=2)                       # 对新消息的回答
+            await R.until(lambda: R.now()[:2] == ("D", True), what="D 开播")
+            await asyncio.sleep(0.1)
+            return silent, R.now(), list(rig.ev), R.begun()
+    silent, now, ev, begun = run(go())
+    assert silent, "暂停期间新到的回复不出声"
+    assert now == ("D", True, False), "新回复照常播，不停着"
+    assert ("turn", "D", "live") in ev, "当前这段走直播流"
+    assert ("turn", "B", "skip") in ev, "暂停前 / 暂停中排着的旧段告诉 App 不播了（App 上可重播）"
+    assert ("stop_app",) in ev, "App 停掉本地停着的那段"
+    assert begun == ["A", "D"]
+
+
+def test_user_message_while_not_paused_changes_nothing(rig):
+    """反例：没暂停时打字 —— 不打断正在念的，后面的照常排着播（09-17 的规矩）。"""
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=2)
+            await R.say("B", secs=1)
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            changed = rig.D.user_returned("test")
+            await R.until(lambda: R.begun() == ["A", "B"], timeout=6, what="A、B 依次播完")
+            return changed, list(rig.ev)
+    changed, ev = run(go())
+    assert changed is False
+    assert not any(e[0] == "turn" and e[2] == "skip" for e in ev)
+    assert ("stop_app",) not in ev
+
+
+def test_user_message_while_held_between_segments(rig):
+    async def go():
+        async with Run(rig) as R:
+            rig.P.pause()                                   # 两段之间暂停
+            assert rig.D.is_paused_for_user()
+            assert rig.D.user_returned("test") is True
+            await R.say("D")
+            await R.until(lambda: R.now()[0] == "D", what="D 轮到")
+            await asyncio.sleep(0.2)
+            return R.now()
+    assert run(go()) == ("D", True, False), "人回来了：下一段不再先停住"
+
+
+def test_user_message_while_app_paused_local_segment(rig, monkeypatch):
+    """App 本地播的段被 App 停着（服务端播放器不经手）也算暂停：用户发新消息 → 这段作废，新回复播。"""
+    rig.ready.add("A")
+    M = rig.M
+    monkeypatch.setattr(M, "_current_apps", lambda: ["app1"])
+    monkeypatch.setattr(M, "forget_reply_acks", M.forget_reply_acks)
+    M.forget_reply_acks()
+
+    async def go():
+        async with Run(rig, start=False) as R:
+            await R.say("A", secs=3)
+            await R.until(lambda: ("push", "A") in rig.ev, what="A 合成完推给 App")
+            R.start()
+            await R.until(lambda: ("turn", "A", "local") in rig.ev, what="A 交给 App 本地播")
+            M.note_local_pause("A", "app1", True)
+            await asyncio.sleep(0.3)
+            await R.say("B")
+            await asyncio.sleep(0.3)
+            silent = R.begun() == ["A"]
+            assert rig.D.user_returned("test") is True
+            await R.say("D")
+            await R.until(lambda: R.now()[:2] == ("D", True), what="D 开播")
+            return silent, list(rig.ev)
+    try:
+        silent, ev = run(go())
+    finally:
+        M.forget_reply_acks()
+    assert silent, "App 停着本地段：后面的不出声"
+    assert ("turn", "B", "skip") in ev and ("turn", "D", "live") in ev
+
+
+def test_counts_as_user_return():
+    from closecrab.voice.bot_voice_client import counts_as_user_return as f
+    assert f("帮我看看这个文件")
+    assert f("[channel: voice]\n[当前时间: 2026-12-14 22:45]\n[from: CloseCrab App · 按住说话]\n这个播放坏了")
+    # 播放口令本身就是在控制播放；单独的急停词是急停任务 —— 都不算「人回来了」
+    assert not f("继续")
+    assert not f("[channel: voice]\n[当前时间: x]\n[from: CloseCrab App · 按住说话]\n继续播放")
+    assert not f("暂停")
+    assert not f("停")
+    assert not f("   ")
+
+
+def test_user_message_hooks_are_wired():
+    """两个入口都要调：飞书（含 App 注入、inbox 真人、点选项）在交互回复拦截之前；副通道在 BotCore。"""
+    src = open("closecrab/channels/feishu.py", encoding="utf-8").read()
+    i_hook = src.find("get_client().user_message(raw_content")
+    i_pending = src.find("# 交互式工具回复拦截")
+    assert 0 < i_hook < i_pending, "点选项（交互式回复）也算人回来了：钩子要在拦截之前"
+    core = open("closecrab/core/bot.py", encoding="utf-8").read()
+    assert "user_message(msg.content" in core
