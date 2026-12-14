@@ -24,12 +24,13 @@ import threading
 from collections import OrderedDict, deque
 from typing import Callable, Optional
 
-from .step_format import clip_line, omit_marker, pure_user_text, short_tu
+from .step_format import clip_line, is_tool_line, omit_marker, pure_user_text, short_tu
+from .step_detail import detail_bytes, redact
 
 log = logging.getLogger("closecrab.core.turn_steps")
 
 __all__ = ["TurnStepStore", "get_store", "STEPS_RPC", "STEPS_BYTES_BUDGET",
-           "register_turn_steps_rpc"]
+           "register_turn_steps_rpc", "DETAIL_RPC", "TURN_DETAIL_BYTES", "STORE_DETAIL_BYTES"]
 
 STEPS_RPC = "cc.turn.steps"
 #: 回包按这个字节数截（同 `cc.history`，LiveKit RPC 回包上限 15 KiB，留 1 KiB 余量）。
@@ -43,6 +44,24 @@ MEM_TAIL = 2950
 #: Firestore 读回来的缓存几轮（翻页时不用每页都读一次库）。
 DB_CACHE = 10
 
+# ── 一行的完整版（`cc.turn.step.detail`，2026-12-15）──────────────────────
+#
+# 每行步骤（`format_step` 那一行摘要）旁边，内存里另存一份**详情**（`step_detail.step_details`）：
+# 工具调用的完整参数、工具结果的头 40 ＋ 尾 20 行（≤ 8 KB）。**只在内存，Firestore 不变。**
+#
+# 上限和淘汰（防内存无界；正常一轮几十到几百 KB，碰不到）：
+#   - **单轮 2 MiB**（`TURN_DETAIL_BYTES`）：超了按记下的先后丢**最早**的详情，那几行退回只剩摘要；
+#   - **全进程 16 MiB**（`STORE_DETAIL_BYTES`）：超了从**最旧的一轮**起整轮丢详情（正在记的这一轮不动，
+#     它自己有单轮上限）；
+#   - 跟着行一起走：轮次被挤出内存（`MAX_TURNS`）、行落进中间省略段（`MEM_HEAD`/`MEM_TAIL`）时详情一起丢；
+#   - Firestore 读回来的轮次（重启后）本来就没有详情 ⇒ 回包标 `full: false`、给截断版。
+# 计量只数正文字节（`detail_bytes`），Python 对象头另算，所以实际占用比这个数大一些（同量级）。
+DETAIL_RPC = "cc.turn.step.detail"
+TURN_DETAIL_BYTES = 2 * 1024 * 1024
+STORE_DETAIL_BYTES = 16 * 1024 * 1024
+#: 详情拿不到时回包里的那句话（App 照抄显示）。
+DETAIL_GONE = "完整内容已不可用（bot 重启过或已被淘汰），下面是截断版"
+
 
 def _dumps(o) -> str:  # noqa: ANN001
     return _json.dumps(o, ensure_ascii=False, separators=(",", ":"))
@@ -52,7 +71,8 @@ class _Turn:
     """一轮。只在 `TurnStepStore` 的锁里改。"""
 
     __slots__ = ("log", "status", "started", "duration", "ctx_pct", "turn_no", "worker",
-                 "model", "task", "title", "head", "tail", "total", "spawns", "src")
+                 "model", "task", "title", "head", "tail", "total", "spawns", "src",
+                 "details", "ids", "dbytes", "dropped")
 
     def __init__(self, log_id: str, *, src: str = "mem"):
         self.log = log_id
@@ -70,17 +90,70 @@ class _Turn:
         self.total = 0                                          # 这一轮一共收过几行（含被省掉的）
         self.spawns: "OrderedDict[str, dict]" = OrderedDict()   # sub → {sub, desc, bg, kind, par, n}
         self.src = src
+        self.details: "OrderedDict[int, dict]" = OrderedDict()  # 序号 n → 详情（按记下的先后，淘汰从头丢）
+        self.ids: dict[str, int] = {}                           # tool_use id → 调用那一行的序号
+        self.dbytes = 0                                         # details 的正文字节数
+        self.dropped = 0                                        # 因为上限丢掉过几条详情
 
     # 实时行的序号（`cc.bot.step.n`）是「这一轮第几行」，从 0 起、含被省掉的。
-    def append(self, lines: list[str], sub: str) -> int:
+    def append(self, lines: list[str], sub: str, details: Optional[list] = None) -> int:
         n0 = self.total
-        for line in lines:
+        for i, line in enumerate(lines):
             if len(self.head) < MEM_HEAD:
                 self.head.append((line, sub))
             else:
+                if len(self.tail) == self.tail.maxlen:
+                    # 最早那条尾行要被挤进省略段了：它的详情也不留
+                    self._drop_detail(self.total - len(self.tail))
                 self.tail.append((line, sub))
+            n = self.total
             self.total += 1
+            det = details[i] if details and i < len(details) else None
+            if det:
+                self._add_detail(n, det)
         return n0
+
+    def _add_detail(self, n: int, det: dict) -> None:
+        det = dict(det)
+        tid = str(det.get("id") or "")
+        if det.get("k") == "call" and tid:
+            self.ids[tid] = n
+        elif det.get("k") == "res" and tid and tid in self.ids:
+            call_n = self.ids[tid]
+            det["call"] = call_n
+            call = self.details.get(call_n)
+            if call is not None:
+                call["res"] = n
+        det["_b"] = detail_bytes(det)
+        self.details[n] = det
+        self.dbytes += det["_b"]
+        while self.dbytes > TURN_DETAIL_BYTES and self.details:
+            old_n, old = self.details.popitem(last=False)
+            self.dbytes -= old.get("_b", 0)
+            self.dropped += 1
+
+    def _drop_detail(self, n: int) -> None:
+        old = self.details.pop(n, None)
+        if old is not None:
+            self.dbytes -= old.get("_b", 0)
+
+    def drop_all_details(self) -> None:
+        self.dropped += len(self.details)
+        self.details.clear()
+        self.ids.clear()
+        self.dbytes = 0
+
+    def seq_of(self, idx: int) -> Optional[int]:
+        """`display()` 里的下标 → 实时序号；是省略行就 None（`display_index` 的反过来）。"""
+        omitted = self.total - len(self.head) - len(self.tail)
+        if idx < 0:
+            return None
+        if idx < len(self.head) or omitted <= 0:
+            return idx if idx < self.total else None
+        if idx == len(self.head):
+            return None
+        n = self.total - len(self.tail) + (idx - len(self.head) - 1)
+        return n if n < self.total else None
 
     def display(self) -> tuple[list[str], list[str], int]:
         """（行, 每行的 sub, 省掉了几行）。省了的话中间插一行省略行（sub 为空）。"""
@@ -136,13 +209,41 @@ class TurnStepStore:
             while len(self._turns) > self._max:
                 self._turns.popitem(last=False)
 
-    def append(self, log_id: str, lines: list[str], sub: str = "") -> int:
-        """记几行，返回第一行的序号（`cc.bot.step.n`）。这一轮不在内存里就返回 -1。"""
+    def append(self, log_id: str, lines: list[str], sub: str = "",
+               details: Optional[list] = None) -> int:
+        """记几行，返回第一行的序号（`cc.bot.step.n`）。这一轮不在内存里就返回 -1。
+
+        `details`：跟 `lines` 逐条对应的详情（`step_detail.step_details`，说的话那几行是 None）；
+        条数对不上就整包不记详情（宁可看不到完整版，也不挂错行）。
+        """
         with self._lock:
             t = self._turns.get(log_id)
             if t is None:
                 return -1
-            return t.append([clip_line(x) for x in lines], sub or "")
+            if details is not None and len(details) != len(lines):
+                details = None
+            n0 = t.append([clip_line(x) for x in lines], sub or "", details)
+            if details:
+                self._enforce_store_cap(keep=t)
+            return n0
+
+    def _enforce_store_cap(self, keep: "_Turn") -> None:
+        """全进程详情超过 `STORE_DETAIL_BYTES`：从最旧的一轮起整轮丢详情（`keep` 那一轮不动）。锁里调。"""
+        total = sum(x.dbytes for x in self._turns.values())
+        if total <= STORE_DETAIL_BYTES:
+            return
+        for t in self._turns.values():
+            if t is keep or not t.details:
+                continue
+            total -= t.dbytes
+            t.drop_all_details()
+            log.info("步骤详情超过全进程上限，丢掉 %s 那一轮的详情", t.log)
+            if total <= STORE_DETAIL_BYTES:
+                break
+
+    def detail_bytes_total(self) -> int:
+        with self._lock:
+            return sum(x.dbytes for x in self._turns.values())
 
     def spawn(self, log_id: str, items: list[dict]) -> None:
         """记这一轮派出的子 agent。`items` 每条 `{sub, desc, bg, kind, par, n}`（n ＝ 派活那一行的序号）。"""
@@ -333,6 +434,153 @@ class TurnStepStore:
             resp["subs"] = out_subs
         return resp
 
+    # ── 一行的完整版（`cc.turn.step.detail`）────────────────────────────
+
+    def detail(self, log_id: str, idx: int, r: Optional[int] = None) -> Optional[dict]:
+        """某一行的完整版（不分页）；这一轮内存和缓存里都没有就 None（调用方再去读库）。
+
+        - `idx`：`cc.turn.steps` 回包 `steps[]` 的下标（App 的 `Row.idx`）。可以是工具调用那一行，
+          也可以是一行结果（配不上工具的那种）。
+        - `r`：App 自己配到这个工具底下的那行结果的下标（可缺）。服务端按 tool_use id 配上的优先，
+          配不上（老事件没有 id / 详情被淘汰）才用它。
+        - 回包：`{ok, log, n, line, tool, cmd, out, has_out, pending?, lines?, omitted?, err?, full, note?, src}`。
+          `full: false` ＝ 至少一半只剩截断版（重启后从 Firestore 读的 / 被淘汰了），`note` 是给人看的那句话。
+        """
+        try:
+            idx = int(idx)
+        except (TypeError, ValueError):
+            return {"ok": False, "log": log_id, "error": "bad_request"}
+        with self._lock:
+            t = self._turns.get(log_id) or self._db.get(log_id)
+            if t is None:
+                return None
+            steps, _subs, _ = t.display()
+            if not 0 <= idx < len(steps):
+                return {"ok": False, "log": log_id, "n": idx, "error": "bad_index"}
+            line = steps[idx]
+            is_res = line.startswith("   ↳")
+            if not is_res and not is_tool_line(line):
+                return {"ok": False, "log": log_id, "n": idx, "error": "not_tool"}
+            n = t.seq_of(idx)
+            det = t.details.get(n) if n is not None else None
+
+            def _line_at(seq: Optional[int]) -> str:
+                if seq is None:
+                    return ""
+                di = t.display_index(seq)
+                return steps[di] if di is not None and 0 <= di < len(steps) else ""
+
+            r_line, r_det = "", None
+            if r is not None:
+                try:
+                    ri = int(r)
+                except (TypeError, ValueError):
+                    ri = -1
+                if 0 <= ri < len(steps) and steps[ri].startswith("   ↳"):
+                    r_line = steps[ri]
+                    rn = t.seq_of(ri)
+                    cand = t.details.get(rn) if rn is not None else None
+                    # App 配的那行结果：服务端知道它其实是别的调用的结果，就不认
+                    if cand is not None and cand.get("call") in (None, n):
+                        r_det = cand
+
+            if is_res:
+                res, res_line = (det if det and det.get("k") == "res" else None), line
+                call_n = res.get("call") if res else None
+                call = t.details.get(call_n) if call_n is not None else None
+                call_line = _line_at(call_n) if call_n is not None else ""
+            else:
+                call = det if det and det.get("k") == "call" else None
+                call_line = line
+                res_n = call.get("res") if call else None
+                res = t.details.get(res_n) if res_n is not None else None
+                res_line = _line_at(res_n) if res_n is not None else ""
+                if res is None and r_det is not None:
+                    res = r_det
+                if not res_line:
+                    res_line = r_line
+            src = t.src
+
+        out: dict = {"ok": True, "log": log_id, "n": idx, "line": line, "src": src}
+        tool = (call or {}).get("tool") or _tool_name(call_line)
+        if tool:
+            out["tool"] = tool
+        out["cmd"] = call["cmd"] if call else redact(_strip_line(call_line))
+        if res is not None:
+            out["out"] = res.get("out", "")
+            out["lines"] = int(res.get("lines") or 0)
+            if res.get("omitted"):
+                out["omitted"] = int(res["omitted"])
+            out["err"] = bool(res.get("err"))
+        elif res_line:
+            out["out"] = redact(res_line[len("   ↳"):].strip())
+        else:
+            out["out"] = ""
+        out["has_out"] = res is not None or bool(res_line)
+        full = (call is not None or (is_res and not call_line)) and (res is not None or not res_line)
+        if not is_res and call is not None and res is None and not res_line:
+            out["pending"] = True        # 工具还没回结果
+        out["full"] = bool(full)
+        if not full:
+            out["note"] = DETAIL_GONE
+        return out
+
+    def detail_page(self, log_id: str, idx: int, r: Optional[int] = None, off: int = 0,
+                    budget: int = STEPS_BYTES_BUDGET) -> Optional[dict]:
+        """`detail` 的分页版（RPC 回包）。`cmd` ＋ `out` 当成一串，按字符（Unicode 码点）从 `off` 起切，
+        每页 JSON ≤ `budget` 字节：回 `cmd_part` / `out_part`（这一页落在哪一截就给哪一截），
+        `cmd_len` / `out_len`（两截总长）、`off`、`next`、`more`。App 把各页的两截分别接起来；
+        中途两截总长变了（结果刚到 / 被淘汰）就从 0 重拉。"""
+        d = self.detail(log_id, idx, r)
+        if d is None or not d.get("ok"):
+            return d
+        cmd, outp = d.pop("cmd", ""), d.pop("out", "")
+        whole = cmd + outp
+        try:
+            off = max(0, min(int(off or 0), len(whole)))
+        except (TypeError, ValueError):
+            off = 0
+        head = dict(d, cmd_len=len(cmd), out_len=len(outp), off=off)
+        skeleton = dict(head, cmd_part="", out_part="", next=len(whole), more=True)
+        size = len(_dumps(skeleton).encode("utf-8"))
+        i = off
+        while i < len(whole):
+            cost = len(_dumps(whole[i]).encode("utf-8")) - 2
+            if size + cost > budget and i > off:
+                break
+            size += cost
+            i += 1
+        cut = len(cmd)
+        cmd_part = whole[off:min(i, cut)] if off < cut else ""
+        out_part = whole[max(off, cut):i] if i > cut else ""
+        return dict(head, cmd_part=cmd_part, out_part=out_part, next=i, more=i < len(whole))
+
+
+def _strip_line(line: str) -> str:
+    """一行摘要去掉前面的图标和工具名：`⚡ Bash: \`ls\`` → `ls`（截断版兜底时给 App 当命令显示）。"""
+    s = line or ""
+    if s.startswith("   ↳"):
+        return s[len("   ↳"):].strip()
+    sp = s.find(" ")
+    rest = s[sp + 1:] if sp >= 0 else s
+    c = rest.find(": ")
+    if c > 0 and " " not in rest[:c]:
+        rest = rest[c + 2:]
+    if len(rest) >= 2 and rest.startswith("`") and rest.endswith("`"):
+        rest = rest[1:-1]
+    return rest
+
+
+def _tool_name(line: str) -> str:
+    s = line or ""
+    sp = s.find(" ")
+    if sp < 0:
+        return ""
+    rest = s[sp + 1:]
+    c = rest.find(":")
+    name = rest[:c] if c > 0 else rest
+    return name if name and " " not in name else ""
+
 
 # ── 子 agent 归哪一轮（2026-12-14）─────────────────────────────────────────
 
@@ -461,8 +709,33 @@ def register_turn_steps_rpc(room) -> None:  # noqa: ANN001
                  getattr(data, "caller_identity", "?"))
         return _dumps(resp)
 
-    try:
-        room.local_participant.register_rpc_method(STEPS_RPC, _steps)
-        log.info("步骤详情 RPC 已注册: %s", STEPS_RPC)
-    except Exception:
-        log.exception("注册 RPC 失败: %s", STEPS_RPC)
+    async def _detail(data) -> str:  # noqa: ANN001
+        """`cc.turn.step.detail {log, n, r?, off?}` —— 一行的完整命令和结果（`TurnStepStore.detail_page`）。"""
+        try:
+            req = _json.loads(getattr(data, "payload", "") or "{}") or {}
+        except Exception:   # noqa: BLE001
+            req = {}
+        if not isinstance(req, dict):
+            req = {}
+        log_id = str(req.get("log") or "")[:64]
+        if not log_id or "n" not in req:
+            return _dumps({"ok": False, "log": log_id, "error": "bad_request"})
+        store = get_store()
+        args = (log_id, req.get("n"), req.get("r"), req.get("off", 0))
+        resp = store.detail_page(*args)
+        if resp is None and store.loader is not None:
+            ok = await asyncio.get_running_loop().run_in_executor(None, store.load_from_db, log_id)
+            if ok:
+                resp = store.detail_page(*args)
+        if resp is None:
+            return _dumps({"ok": False, "log": log_id, "error": "not_found"})
+        log.info("cc.turn.step.detail: %s n=%s off=%s → full=%s more=%s (from=%s)", log_id, req.get("n"),
+                 req.get("off", 0), resp.get("full"), resp.get("more"), getattr(data, "caller_identity", "?"))
+        return _dumps(resp)
+
+    for name, fn in ((STEPS_RPC, _steps), (DETAIL_RPC, _detail)):
+        try:
+            room.local_participant.register_rpc_method(name, fn)
+            log.info("步骤详情 RPC 已注册: %s", name)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", name)
