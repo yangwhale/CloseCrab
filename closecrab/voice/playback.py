@@ -160,7 +160,19 @@ def _zello_write(pcm: bytes) -> None:
 
 # ── LiveKit ────────────────────────────────────────────────────────────
 
+#: 这一段交给 App 本地播（`cc.reply.turn mode=local`）：LiveKit 这一路不推流，否则 App 会听到两遍。
+#: 由 `discord_voice_sidecar._play_job` 在这一段开始时置上、结束时放下。Discord / Zello 不受影响。
+_livekit_suppressed = False
+
+
+def suppress_livekit(on: bool) -> None:
+    global _livekit_suppressed
+    _livekit_suppressed = bool(on)
+
+
 def _livekit_online() -> bool:
+    if _livekit_suppressed:
+        return False
     k = _lko()
     if k is None:
         return False
