@@ -52,6 +52,25 @@ log = logging.getLogger("closecrab.voice.livekit_out")
 #: 同一个 logger 的别名 —— `publish_reply_text` 的参数 `log`（日志 id）把模块名 `log` 遮住了。
 _log = log
 
+
+class _QuietLibwebrtc(logging.Filter):
+    """rtc SDK 1.3 起把 libwebrtc 内核的 WARNING / ERROR 也转发到 `livekit` logger：每连一次房间
+    几十行（没有 GPU 编码器、单 PC 下 Opus 参数的 BUNDLE 提示、`DataChannelObserver - adapter needed`），
+    实测音轨和数据流都正常（`scripts/app-livekit-e2e.py track`）。1.1.8 时 bot.log 里一行都没有，
+    这里压回 DEBUG，免得真出事的那一行被淹掉。只动 target 是 libwebrtc 的，SDK 自己（livekit::*）的照常。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args if isinstance(record.args, tuple) else ()
+        if args and args[0] == "libwebrtc" and record.levelno < logging.CRITICAL:
+            record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+            return logging.getLogger("livekit").isEnabledFor(logging.DEBUG)
+        return True
+
+
+# 按类名判重（模块被 reload 时类对象是新的，isinstance 认不出旧的那个）
+if not any(type(f).__name__ == "_QuietLibwebrtc" for f in logging.getLogger("livekit").filters):
+    logging.getLogger("livekit").addFilter(_QuietLibwebrtc())
+
 # 进来的是 Discord 那条链路的通用格式：48kHz 立体声 s16。
 # LiveKit 这边发单声道 —— 房间里放的是 bot 的人声，立体声没有信息量，
 # 白占一倍带宽。

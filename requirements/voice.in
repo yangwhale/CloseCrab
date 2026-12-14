@@ -5,3 +5,8 @@
 
 livekit-agents
 livekit-plugins-silero
+# rtc SDK 单独钉高：livekit-agents 1.5.16 硬钉 livekit==1.1.8，而 1.1.8 收字节流有原生
+# 内存泄漏（同一进程每收 50 MB，RSS 涨 50 MB、不回落；1.3.0 稳定）。App 收发附件走字节流，
+# 必须先升。agents 用到的 rtc 接口逐个核过、真房间回归过（scripts/app-livekit-e2e.py）。
+# 冲突是故意的：deploy.sh 装 voice.lock 用 --no-deps。
+livekit            # ≥ 1.3.0（版本由 voice.lock 锁；lock-deps.sh 只认包名）

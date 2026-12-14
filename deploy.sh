@@ -1472,7 +1472,12 @@ install_bot() {
                 echo "         --voice 要装的东西一个都没有。先跑 scripts/lock-deps.sh。"
                 exit 1
             fi
-            if $PIP install --break-system-packages -q -r "$VOICE_LOCK" 2>&1 | tail -3; then
+            # --no-deps：voice.lock 本来就是完整闭包（lock-deps.sh 逐层走出来的），而且里面
+            # **故意**让 livekit（rtc）跟 livekit-agents 的硬钉不一致 —— agents 1.5.16 写死
+            # livekit==1.1.8，1.1.8 收字节流有原生内存泄漏（每收 50 MB 涨 50 MB 不回落），
+            # 我们锁的是 1.3.0（agents 用到的 rtc 接口实测不受影响，见 requirements/voice.in）。
+            # 不加 --no-deps，pip 的解析器会因为这条冲突整份拒装。
+            if $PIP install --break-system-packages -q --no-deps -r "$VOICE_LOCK" 2>&1 | tail -3; then
                 echo "  Voice 依赖安装完成 (${voice_count} 个 pinned 包)"
             else
                 echo "  警告: voice lock 安装失败"
@@ -1511,6 +1516,10 @@ install_bot() {
             echo "  Python 依赖安装完成 (${#DEPS[@]} 个 unpinned 包)"
         else
             echo "  警告: 部分依赖安装失败"
+        fi
+        if [[ "$INSTALL_VOICE" == "true" ]]; then
+            # livekit-agents 硬钉的老 rtc 收字节流漏内存，单独升上去（理由见上面 voice.lock 那段）
+            $PIP install --break-system-packages -q --no-deps 'livekit>=1.3.0' 2>&1 | tail -3 || true
         fi
     fi
 
