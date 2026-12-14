@@ -237,3 +237,98 @@ def test_new_turn_clears_last_summary():
     snap = st.snapshot(1021.0)
     assert snap["task"] == "第二件事"
     assert snap["sum"] == "", "上一轮的摘要漏进了新一轮"
+
+
+# ── 后台子 agent 在派它那一轮结束后跑完（2026-12-14 晚）────────────────
+#
+# Chris 截图：三个后台子助手 06:36 就都跑完了，App 卡片还写着「后台继续中 · 1 步 · 10秒」。
+# 原因：`end_turn` 把它们标成 unknown、done_at 定在那一刻，两轮之间 CLI 发来的
+# `task_notification` 被 worker 丢掉，快照再没变过。事件形状照 CLI 2.1.280 包里的
+# `subtype:"task_notification",task_id,tool_use_id,status,summary` 写。
+
+def _spawn_bg(s, tuid, tid, desc="后台查点东西", now=0, parent=None):
+    s.on_event(tool("Agent", {"description": desc, "run_in_background": True},
+                    tuid=tuid, parent=parent), now=now)
+    s.on_event({"type": "system", "subtype": "task_started", "task_id": tid,
+                "tool_use_id": tuid, "subagent_type": "general-purpose",
+                "is_backgrounded": True}, now=now)
+
+
+def test_turn_end_keeps_background_subagents_running():
+    s = AgentState(); s.begin_turn(now=0)
+    _spawn_bg(s, "toolu_bgA", "task_A", now=1)
+    _spawn(s, "toolu_fgB", "task_B", now=1)
+    s.end_turn(now=5)
+    by = {t["id"]: t for t in s.snapshot(now=8)["tasks"]}
+    assert by["task_A"]["st"] == "running", "后台子 agent 本来就会接着跑，不能标 unknown"
+    assert by["task_A"]["sec"] == 7.0, "还在跑：耗时照走"
+    assert by["task_B"]["st"] == "unknown", "前台的照旧：结束时还挂着＝漏收了收尾"
+
+
+def test_idle_notification_completes_background_subagent_and_counts_steps():
+    s = AgentState(); s.begin_turn(now=0)
+    _spawn_bg(s, "toolu_bgA", "task_A", now=1)
+    s.on_event(tool("Bash", {"command": "sleep 8; date"}, tuid="toolu_x1", parent="toolu_bgA"), now=2)
+    s.end_turn(now=3)
+    assert s.snapshot(now=3)["tasks"][0]["n"] == 1
+    # 两轮之间：它又调了两次工具，然后跑完
+    assert s.on_idle_event(tool("Bash", {"command": "uptime"}, tuid="toolu_x2", parent="toolu_bgA"), now=10)
+    assert s.on_idle_event(tool("Bash", {"command": "false"}, tuid="toolu_x3", parent="toolu_bgA"), now=11)
+    assert s.on_idle_event({"type": "system", "subtype": "task_notification", "task_id": "task_A",
+                            "tool_use_id": "toolu_bgA", "status": "completed",
+                            "summary": "机器状态正常"}, now=12)
+    snap = s.snapshot(now=20)
+    t = snap["tasks"][0]
+    assert t["st"] == "completed" and t["sum"] == "机器状态正常"
+    assert t["n"] == 3, "步数跟着两轮之间的工具调用涨"
+    assert t["sec"] == 11.0, "耗时冻在跑完那一刻"
+    assert snap["on"] is False, "主 turn 还是没在跑"
+    assert snap["subs"] == {"run": 0, "done": 1}
+
+
+def test_idle_events_never_touch_main_turn():
+    """两轮之间 CLI 收到通知会自己跑一段主 agent 并发 result —— 不能让这一轮重新 end / 改 act。"""
+    s = AgentState(); s.begin_turn(now=0, task="派三个子助手")
+    _spawn_bg(s, "toolu_bgA", "task_A", now=1)
+    s.end_turn(now=3, summary="派出去了")
+    before = s.snapshot(now=4)
+    assert not s.on_idle_event({"type": "result", "subtype": "success", "result": "甲跑完了"}, now=5)
+    assert not s.on_idle_event(tool("Bash", {"command": "ls"}, tuid="toolu_main"), now=5)
+    assert not s.on_idle_event({"type": "system", "subtype": "task_started", "task_id": "task_Z",
+                                "tool_use_id": "toolu_main2", "subagent_type": "general-purpose"}, now=5)
+    assert not s.on_idle_event({"type": "system", "subtype": "task_notification", "task_id": "bash_9",
+                                "status": "completed"}, now=5), "别的任务不往这一轮补"
+    after = s.snapshot(now=4)
+    assert after == before
+    assert s.turn_ended_at == 3
+
+
+def test_idle_grandchild_spawn_is_linked():
+    s = AgentState(); s.begin_turn(now=0)
+    _spawn_bg(s, "toolu_bgA", "task_A", now=1)
+    s.end_turn(now=2)
+    s.on_idle_event(tool("Agent", {"description": "孙"}, tuid="toolu_gc", parent="toolu_bgA"), now=3)
+    assert s.on_idle_event({"type": "system", "subtype": "task_started", "task_id": "task_G",
+                            "tool_use_id": "toolu_gc", "subagent_type": "Explore"}, now=3)
+    by = {t["id"]: t for t in s.snapshot(now=4)["tasks"]}
+    assert by["task_G"]["what"] == "孙" and by["task_G"]["par"] != ""
+
+
+def test_next_turn_adopts_running_background_subagents():
+    """下一轮已经开始了它才跑完：通知进的是新一轮的状态机，要对得上，不能变成一条「后台命令」。"""
+    a = AgentState(); a.begin_turn(now=0)
+    _spawn_bg(a, "toolu_bgA", "task_A", now=1)
+    _spawn(a, "toolu_fgB", "task_B", now=1)
+    a.end_turn(now=2)
+    b = AgentState(); b.begin_turn(now=10)
+    b.adopt_background(a)
+    assert [t["id"] for t in b.snapshot(now=11)["tasks"]] == ["task_A"], "只接还在跑的后台子 agent"
+    b.on_event(tool("Bash", {"command": "x"}, tuid="toolu_y", parent="toolu_bgA"), now=12)
+    b.on_event({"type": "system", "subtype": "task_notification", "task_id": "task_A",
+                "status": "completed", "summary": "好了"}, now=13)
+    snap = b.snapshot(now=14)
+    assert snap["subs"] == {"run": 0, "done": 1} and snap["bg"] == {"run": 0, "done": 0}
+    assert snap["tasks"][0]["st"] == "completed" and snap["tasks"][0]["n"] == 1
+    b.adopt_background(None)  # 第一轮没有上一轮
+    c = AgentState(); c.begin_turn(now=20); c.adopt_background(b)
+    assert c.snapshot(now=21)["tasks"] == [], "跑完的不再往下一轮带"

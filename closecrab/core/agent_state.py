@@ -201,11 +201,73 @@ class AgentState:
         #    都干完了」。清掉的话屏幕会在结束那一瞬间变空，
         #    看起来像什么都没发生过。
         for t in self.tasks.values():
-            if t.running:
+            if t.running and not self._lives_on(t):
                 # turn 都结束了还挂着 running 的，是我们漏收了收尾事件。
                 # 标成 unknown 而不是 completed —— 不知道就说不知道。
                 t.status = "unknown"
                 t.done_at = now
+        # ⚠️ **后台子 agent（和它派的孙 agent）不标 unknown。** 它们本来就会在这一轮结束后接着跑，
+        #    跑完 CLI 会在两轮之间发 `task_notification`，由 `on_idle_event` 收（2026-12-14 晚）。
+        #    原来这里一律标 unknown、done_at 定在这一刻，之后再也没人更新：
+        #    App 上三个后台子助手早跑完了，卡片还写着「后台继续中 · 1 步 · 10秒」。
+
+    def _lives_on(self, t: TaskView) -> bool:
+        """这一轮结束后它还会接着跑：后台子 agent，或者祖上有一个后台子 agent 的孙 agent。"""
+        seen: set[str] = set()
+        cur: Optional[TaskView] = t
+        while cur is not None and cur.task_id not in seen:
+            seen.add(cur.task_id)
+            if cur.is_subagent and cur.background:
+                return True
+            cur = self._by_tool_use.get(cur.parent_tu) if cur.parent_tu else None
+        return False
+
+    def adopt_background(self, prev: Optional["AgentState"]) -> None:
+        """新的一轮开始时，把上一轮还在跑的后台子 agent（连同它的孙 agent）接过来。
+
+        两轮之间 worker 收到的事件由上一轮的状态收（`on_idle_event`）；但新一轮一开始，
+        事件全进这一轮的状态机 —— 上一轮的后台子 agent 跑完时发的 `task_notification`
+        在这里对不上任何 task_id，会被当成一条「后台命令」补进来，它真正的状态没人更新。
+        接过来以后它照样在 `tasks` 里（带 `tu`，App 按 `tu` 认它是哪一轮的哪张卡片）。
+        """
+        if prev is None or prev is self:
+            return
+        for tid, t in prev.tasks.items():
+            if t.running and prev._lives_on(t) and tid not in self.tasks:
+                self.tasks[tid] = t
+                if t.tool_use_id:
+                    self._by_tool_use[t.tool_use_id] = t
+
+    #: 两轮之间能收的系统事件（任务生命周期）。`task_started` 另外判，见 `on_idle_event`。
+    _IDLE_SYSTEM = ("task_progress", "task_notification", "task_completed", "task_updated")
+
+    def on_idle_event(self, d: dict, now: Optional[float] = None) -> bool:
+        """两轮之间（这一轮已经结束）收到的事件。返回耐久状态有没有变。
+
+        只收**后台子 agent 那一侧**的：任务生命周期（`system` 的 task_progress / task_notification…）
+        和带 `parent_tool_use_id` 的 assistant / user 事件（数工具次数、最新一步、它又派了谁）。
+        ⛔ **不收主 agent 的、不收 `result`**：两轮之间 CLI 收到通知会自己跑一小段主 agent
+        （汇报结论），那段的 `result` 喂进 `on_event` 会走 `end_turn`，主 agent 的工具会改写 `act`。
+        `task_started` 只认孙 agent（它的 Agent 调用刚从子 agent 的事件里排进待配对）——
+        主 agent 两轮之间派的不归这一轮。
+        """
+        now = time.time() if now is None else now
+        t = d.get("type", "")
+        sub = d.get("subtype", "")
+        if t == "system":
+            if sub in self._IDLE_SYSTEM:
+                # 只认这一轮自己的任务：两轮之间那段主 agent 起的后台命令不往这一轮里补。
+                if (d.get("task_id") or "") not in self.tasks:
+                    return False
+                return self._on_system(d, sub, now)
+            if sub == "task_started":
+                tuid = d.get("tool_use_id") or ""
+                if tuid and any(p[0] == tuid for p in self._pending_agent_tool):
+                    return self._on_system(d, sub, now)
+            return False
+        if t in ("assistant", "user") and d.get("parent_tool_use_id"):
+            return self.on_event(d, now)
+        return False
 
     # ── 喂事件 ────────────────────────────────────────────────
 

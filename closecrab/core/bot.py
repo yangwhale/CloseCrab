@@ -668,6 +668,10 @@ class BotCore:
         # 这一轮的「任务」就是用户那句话（去掉 channel / 时间那些前缀）。
         agent_state.begin_turn(task=_pure_text)
         agent_state.log = turn_log_id
+        # 上一轮还在跑的后台子 agent 接过来（它在这一轮里跑完时，通知要对得上它），
+        # 并且记下这一轮的状态 —— 这一轮结束后，两轮之间的子 agent 事件由它收（`_on_idle_sub_event`）。
+        agent_state.adopt_background(getattr(self, "_last_agent_state", None))
+        self._last_agent_state = agent_state
 
         def _publish_bot_state() -> None:
             try:
@@ -1246,7 +1250,11 @@ class BotCore:
         try:
             from closecrab.core.agent_state import AgentState
             from closecrab.voice.bot_voice_client import get_client
-            st = AgentState()
+            # 在上一轮那份上举手（不新建空的）：新建的那份没有 `log` / `tasks`，
+            # 一发出去 App 上那一轮后台子助手的状态就没了（2026-12-14 晚）。
+            st = getattr(self, "_last_agent_state", None)
+            if st is None or st.turn_active:
+                st = AgentState()
             st.waiting_for = ask
             st.wait_options = list(_parsed.options)
             st.wait_labels = list(_parsed.labels)
@@ -1404,7 +1412,15 @@ class BotCore:
         return target
 
     def _on_idle_sub_event(self, d: dict) -> None:
-        """worker 两轮之间收到的子 agent 事件（后台子 agent 还在跑）：照样记步骤、发给 App。"""
+        """worker 两轮之间收到的子 agent 事件（后台子 agent 还在跑）：照样记步骤、发给 App。
+
+        也喂给上一轮的状态机（`AgentState.on_idle_event`）并重发快照 —— 后台子 agent 跑完时 CLI 发
+        `system/task_notification`，原来两轮之间没人收，App 卡片永远停在「后台继续中 · 1 步」
+        （2026-12-14 晚 Chris 截图）。
+        """
+        self._feed_idle_state(d)
+        if d.get("type") not in ("assistant", "user"):
+            return
         try:
             from closecrab.core import step_format as _sf
             lines = _sf.format_step(d)
@@ -1419,6 +1435,57 @@ class BotCore:
                 log.info(f"后台子 agent {sub} 两轮之间的步骤 → 记到 {target or '（找不到派它的那一轮，不记）'}")
         except Exception:
             log.debug("记后台子 agent 步骤失败", exc_info=True)
+
+    def _feed_idle_state(self, d: dict) -> None:
+        """两轮之间的子 agent 事件喂给上一轮的状态机，变了就重发快照（`_publish_idle_state`）。"""
+        st = getattr(self, "_last_agent_state", None)
+        if st is None or st.turn_active:
+            return
+        try:
+            if not st.on_idle_event(d):
+                return
+        except Exception:
+            log.debug("两轮之间喂状态机出错", exc_info=True)
+            return
+        self._publish_idle_state(urgent=d.get("type") == "system")
+
+    def _publish_idle_state(self, urgent: bool = False, _retry: int = 0) -> None:
+        """发上一轮的快照（两轮之间后台子 agent 有变化时）。
+
+        - 有一轮正在跑（任何用户的锁被占着）⇒ 先不发：那一轮自己的快照才是对的（同 `_deliver_bg_result`）。
+          一轮的 `result` 到了之后锁还要占一会儿（发回复、TTS），子 agent 偏偏在这时跑完的话不能就此丢掉 ——
+          过 1.5 秒再看一次（最多 40 次），锁放了就补发；那时已经开始了新一轮就不用补了（`turn_active` 换人了）。
+        - 子 agent 每调一次工具都会变（步数、最新一步），限 1 秒一次、补发最后一份；
+          任务状态变了（跑完 / 出错，`urgent`）立刻发。
+        """
+        import asyncio as _asyncio
+        import time as _time
+        st = getattr(self, "_last_agent_state", None)
+        if st is None or st.turn_active:
+            return
+        now = _time.monotonic()
+        locked = any(lk.locked() for lk in self._user_task_locks.values())
+        early = not urgent and now - getattr(self, "_idle_state_at", 0.0) < 1.0
+        if locked or early:
+            if getattr(self, "_idle_state_pending", False) or _retry >= 40:
+                return
+            try:
+                loop = _asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            self._idle_state_pending = True
+
+            def _later():
+                self._idle_state_pending = False
+                self._publish_idle_state(urgent=True, _retry=_retry + 1)
+            loop.call_later(1.5, _later)
+            return
+        self._idle_state_at = now
+        try:
+            from closecrab.voice.bot_voice_client import get_client
+            get_client().publish_state(st.snapshot())
+        except Exception:
+            log.debug("两轮之间发 bot 状态失败", exc_info=True)
 
     def _spawn_density_scoring_task(
         self, log_id: str, user_text: str, assistant_text: str
