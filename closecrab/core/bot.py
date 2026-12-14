@@ -743,7 +743,8 @@ class BotCore:
                                 and not _voice_open_state["pending_opening"]):
                             # 举手标记一般在回复末尾，但开场白也剥一遍 —— 这段会直接进 TTS。
                             from closecrab.utils.ask_user import strip_ask_user
-                            text = strip_ask_user((block.get("text", "") or "")).strip()
+                            from closecrab.core.send_file import strip as _strip_send_file
+                            text = _strip_send_file(strip_ask_user((block.get("text", "") or ""))).strip()
                             if text:
                                 _voice_open_state["pending_opening"] = text
                     elif bt == "tool_use":
@@ -879,6 +880,9 @@ class BotCore:
                 _parsed.text, _parsed.summary, _parsed.options, _parsed.labels)
             if _ask:
                 log.info("bot 举手等用户: %s %s", _ask, _ask_opts or "")
+            # `<send-file>` 同一个统一出口剥（App 附件第一期）：标签原地换成「📎 已发到 App：名」/
+            # 「⚠️ 没发 名：原因」，发得出去的交给接了 App 的通道推过去。
+            result = self.dispatch_send_files(result, user_key)
         except Exception:
             raise
         finally:
@@ -1260,6 +1264,7 @@ class BotCore:
         from closecrab.utils.ask_user import parse_ask_user
         _parsed = parse_ask_user(text or "")
         text, ask = _parsed.text, _parsed.summary
+        text = self.dispatch_send_files(text, user_key)
         if ask and _parsed.options:
             # 先记下推荐答案，channel 发完正文立刻 pop 出来补按钮卡（飞书）。
             # 早先后台回复只把按钮推给 app，飞书上看不到按钮（2026-11-09）。
@@ -1287,6 +1292,43 @@ class BotCore:
             log.info("后台回复举手等用户: %s", ask)
         except Exception:
             log.debug("后台回复发「等你」状态失败", exc_info=True)
+
+    def dispatch_send_files(self, text: str, user_key: str = "") -> str:
+        """剥 `<send-file>`，发得出去的交给接了 App 的通道（`send_files`），返回剥干净的文字。永远不抛。
+
+        挑通道：第一个有 `send_files` 且 `can_send_files()` 为真的（现在只有 LiveKit 通道）。
+        一个都没有 ⇒ 提示行改成「没发：这个 bot 没接 App」。拷文件、出缩略图在通道那边异步做，不挡回复。
+        """
+        try:
+            from .send_file import mark_undeliverable, parse
+            parsed = parse(text or "")
+            if not parsed.files:
+                return text
+            ok = parsed.ok_files
+            target = None
+            for ch in list(getattr(self, "_channels", None) or []):
+                can = getattr(ch, "can_send_files", None)
+                if callable(can) and getattr(ch, "send_files", None) is not None:
+                    try:
+                        if can():
+                            target = ch
+                            break
+                    except Exception:  # noqa: BLE001
+                        continue
+            if ok and target is None:
+                parsed = mark_undeliverable(parsed, "这个 bot 没接 App")
+            elif ok:
+                files = [(f.path, f.caption) for f in ok]
+                fut = asyncio.ensure_future(target.send_files(user_key, files))
+                fut.add_done_callback(lambda f: f.cancelled() or (f.exception() and log.warning(
+                    "<send-file> 推给 App 失败: %s", f.exception())))
+            log.info("<send-file>: %d 个，发 %d 个，拒 %s", len(parsed.files), len(parsed.ok_files),
+                     [(f.name, f.reason) for f in parsed.files if not f.ok])
+            return parsed.text
+        except Exception:  # noqa: BLE001
+            log.warning("<send-file> 处理失败，只剥标签", exc_info=True)
+            from .send_file import strip
+            return strip(text or "")
 
     def pop_pending_ask(self, user_key: str) -> tuple[str, list[str], list[str]] | None:
         """取走这一轮的推荐答案（摘要, 完整答案, 按钮字），没有就 None。取一次就没了。

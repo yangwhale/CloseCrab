@@ -277,6 +277,15 @@ def build_system_prompt(
             "Channel 层自动上传并作为语音消息发出, 私聊群聊都支持。voice-file 不会删除源文件。"
         )
 
+    # 发图 / 文件给 App（App 附件第一期）: BotCore 统一剥, 所有 channel 都注入 —— 飞书 / Discord 第一期只显示
+    # 一行「📎 已发到 App：名」。写短: 每个 bot 冷启动都付。
+    prompt += (
+        "\n\n## `<send-file>` 发图 / 文件到 CloseCrab App\n"
+        "要把服务器上的图片或文件交给用户时写 `<send-file>/abs/path</send-file>` (绝对路径, ≤50 MB, 一条最多 9 个), "
+        "可加说明 `<send-file caption=\"本周 MFU\">/abs/path.png</send-file>`。标签会被替换成一行提示; "
+        "凭据 / 密钥类文件会被拒发。"
+    )
+
     # 举手标记: BotCore 统一剥掉并把 bot 状态置成「等你回话」(iOS 锁屏提醒 / 快捷回复靠它)。
     # 所有 channel 都加 —— 剥离在 BotCore, 不分 channel。写短: 每个 bot 冷启动都付这几十 token。
     prompt += (

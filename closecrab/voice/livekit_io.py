@@ -148,7 +148,8 @@ def strip_voice_summary_and_file(text: str) -> str:
     from ..utils.ask_user import strip_ask_user
     text = re.sub(r"<voice-summary>.*?</voice-summary>", "", text, flags=re.DOTALL)
     text = re.sub(r"<voice-file>.*?</voice-file>", "", text)
-    return strip_ask_user(text).strip()
+    from ..core.send_file import strip as _strip_send_file
+    return _strip_send_file(strip_ask_user(text)).strip()
 
 
 # voice 模式情绪标签 — 匹配 Gemini 3.8 Flash TTS 的 inline audio tag 全集
