@@ -306,8 +306,111 @@ async def sc_track(env):
         task.cancel()
 
 
+def _jpeg(w=1600, h=1000) -> bytes:
+    import io
+    from PIL import Image
+    im = Image.frombytes("RGB", (w, h), os.urandom(w * h * 3)).resize((w, h))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+async def sc_upload(env):
+    """cc.file.up（图 ＋ 文件）→ cc.file.ack → cc.post → BotCore 收到**一条**；另一台设备收到 cc.line.atts ＋ 缩略图。"""
+    app, app2, core = env["app"], env["app2"], env["core"]
+    img, doc = str(uuid.uuid4()), str(uuid.uuid4())
+    jpg = _jpeg()
+    await app.send_bytes("cc.file.up", jpg, name="IMG_e2e.jpg", mime="image/jpeg", stream_id=img,
+                         attributes={"kind": "image", "w": "1600", "h": "1000", "orig": "0"})
+    await app.send_bytes("cc.file.up", b"hello e2e\n" * 1000, name="notes.txt", mime="text/plain",
+                         stream_id=doc, attributes={"kind": "file", "orig": "0"})
+    acks = await app.wait(lambda: [p for t, p in app.packets if t == "cc.file.ack" and p.get("id") in (img, doc)
+                                   and p.get("status") == "ok"] if len([p for t, p in app.packets if t == "cc.file.ack"
+                                   and p.get("id") in (img, doc)]) >= 2 else None, what="两条 ack")
+    assert len(acks) == 2, acks
+    n0 = len(core.msgs)
+    cid = f"e2e{uuid.uuid4().hex[:10]}"
+    r = await app.rpc("cc.post", {"cid": cid, "text": "看看这张图", "atts": [img, doc]}, timeout=40)
+    assert r == {"ok": True, "id": f"cca-{cid}"}, r
+    await app.wait(lambda: len(core.msgs) > n0, what="BotCore 收到合成消息")
+    m = core.msgs[-1]
+    assert len(core.msgs) == n0 + 1
+    assert "[from: CloseCrab App · 图片 1 张 · 文件 1 个]" in m.content and "看看这张图" in m.content
+    assert "[Attached image: IMG_e2e.jpg (saved at " in m.content and "[Attached file: notes.txt (saved at " in m.content
+    path = m.content.split("[Attached image: IMG_e2e.jpg (saved at ")[1].split(")]")[0]
+    assert open(path, "rb").read() == jpg
+    la = await app2.wait(lambda: [p for t, p in app2.packets if t == "cc.line.atts" and p.get("id") == f"cca-{cid}"],
+                         what="另一台设备 cc.line.atts")
+    assert [a["id"] for a in la[0]["atts"]] == [img, doc] and "saved at" not in json.dumps(la)
+    th = await app2.wait(lambda: [f for f in app2.files if f[0] == "cc.file" and f[1]["attrs"].get("id") == img],
+                         what="另一台设备缩略图")
+    assert th[0][1]["attrs"]["variant"] == "thumb" and len(th[0][2]) <= 50_000
+    assert not [p for t, p in app.packets if t == "cc.line.atts" and p.get("id") == f"cca-{cid}"], "不回给发送方"
+    # 重试同一个 cid：原样 ok，不交第二遍
+    r2 = await app.rpc("cc.post", {"cid": cid, "text": "看看这张图", "atts": [img, doc]}, timeout=40)
+    assert r2 == r
+    await asyncio.sleep(0.5)
+    assert len(core.msgs) == n0 + 1
+    env["img"] = img
+
+
+async def sc_upload_limits(env):
+    """图片超 20 MB → ack too_big（读完再丢）；cc.post 立刻回 missing；10 个附件 → too_many。"""
+    app = env["app"]
+    big = str(uuid.uuid4())
+    await app.send_bytes("cc.file.up", os.urandom(21 * 1024 * 1024), name="big.jpg", mime="image/jpeg",
+                         stream_id=big, attributes={"kind": "image"})
+    await app.wait(lambda: [p for t, p in app.packets if t == "cc.file.ack" and p.get("id") == big
+                            and p.get("status") == "too_big"], timeout=60, what="too_big ack")
+    r = await app.rpc("cc.post", {"cid": f"big{uuid.uuid4().hex[:8]}", "atts": [big]}, timeout=40)
+    assert r == {"ok": False, "error": "missing", "ids": [big]}, r
+    r = await app.rpc("cc.post", {"cid": "toomany", "atts": [f"x{i}" for i in range(10)]})
+    assert r == {"ok": False, "error": "too_many"}, r
+
+
+async def sc_send_file(env):
+    """bot 的 <send-file>：两台 App 都收到 cc.line.atts ＋ lk.transcription ＋ 缩略图；cc.file.get 取原件。"""
+    app, app2, ch, core = env["app"], env["app2"], env["ch"], env["core"]
+    p = os.path.join(env["tmp"], "chart.png")
+    from PIL import Image
+    Image.new("RGB", (800, 400), (30, 120, 200)).save(p, "PNG")
+    atts = asyncio.run_coroutine_threadsafe(ch.send_files("u", [(p, "e2e 曲线")]), core.loop).result(20)
+    aid = atts[0]["id"]
+    for a in (app, app2):
+        la = await a.wait(lambda a=a: [x for t, x in a.packets if t == "cc.line.atts"
+                                       and x["atts"][0]["id"] == aid], what="cc.line.atts")
+        seg = la[0]["id"]
+        assert seg.startswith("ccf-") and la[0]["atts"][0]["cap"] == "e2e 曲线"
+        await a.wait(lambda a=a: [t for t in a.texts if t[2].get("lk.segment_id") == seg
+                                  and t[1] == "[图片] chart.png\ne2e 曲线"], what="ccf- 文字")
+        await a.wait(lambda a=a: [f for f in a.files if f[0] == "cc.file" and f[1]["attrs"].get("id") == aid
+                                  and f[1]["attrs"].get("variant") == "thumb"], what="缩略图")
+    r = await app.rpc("cc.file.get", {"id": aid, "variant": "full"})
+    assert r["ok"] and r["mime"] == "image/png", r
+    got = await app.wait(lambda: [f for f in app.files if f[0] == "cc.file" and f[1]["attrs"].get("id") == aid
+                                  and f[1]["attrs"].get("variant") == "full"], what="原件")
+    assert got[0][2] == open(p, "rb").read() and got[0][1]["name"] == "chart.png"
+    env["sent_att"] = aid
+
+
+async def sc_file_history(env):
+    """cc.history 回包带 atts、没有路径；按 id 取回；不存在的 expired。"""
+    app = env["app"]
+    r = await app.rpc("cc.history", {"since_seq": 0, "limit": 50})
+    rows = [x for x in r["lines"] if x.get("atts")]
+    assert rows, "补拉里没有带附件的行"
+    assert "saved at" not in json.dumps(r, ensure_ascii=False) and env["tmp"] not in json.dumps(r)
+    aid = rows[-1]["atts"][0]["id"]
+    g = await app.rpc("cc.file.get", {"id": aid, "variant": "full"})
+    assert g["ok"], g
+    g = await app.rpc("cc.file.get", {"id": "nosuchatt", "variant": "full"})
+    assert g == {"ok": False, "id": "nosuchatt", "variant": "full", "error": "expired"}, g
+
+
 SCENARIOS = {"chat": sc_chat, "voice": sc_voice, "reply_audio": sc_reply_audio,
-             "audio": sc_audio, "history": sc_history, "track": sc_track}
+             "audio": sc_audio, "history": sc_history, "track": sc_track,
+             "upload": sc_upload, "upload_limits": sc_upload_limits, "send_file": sc_send_file,
+             "file_history": sc_file_history}
 
 
 async def leak_check(env, n: int):
