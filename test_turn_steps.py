@@ -398,7 +398,7 @@ class _DB:
         return _Coll(self.data, name)
 
 
-def _turn(events, *, speech="voice", interrupt=False, db=None, reply="[casually] 完事", usage=None):
+def _turn(events, *, speech="voice", interrupt=False, db=None, reply="[casually] 完事", usage=None, after=None):
     from closecrab.core.auth import Auth
     from closecrab.core.bot import BotCore
     from closecrab.core.session import SessionManager
@@ -461,7 +461,10 @@ def _turn(events, *, speech="voice", interrupt=False, db=None, reply="[casually]
         msg = UnifiedMessage(channel_type="feishu", user_id="u" * 30,
                              content="[channel: voice]\n帮我查一下这个很长很长很长很长很长很长的东西",
                              reply=_r, metadata=md)
-        return await core.handle_message(msg)
+        out = await core.handle_message(msg)
+        if after:
+            await after(core, msg)
+        return out
     core = None
     restore = install_voice_client(vc)
     try:
@@ -564,6 +567,165 @@ def test_botcore_no_usage_omits_fields():
     d = [v for k, v in db.data.items() if "/logs/" in k][0]
     assert "ctx_pct" not in d and "turn_no" not in d
     assert d["model"] == "Opus 5.5"                               # 退回 backbone_model
+
+
+# ── 7. 后台子 agent 在派它的那一轮结束后的步骤（2026-12-14 13:53 Chris：「都不再显示每一个 Agent 的详细步骤」）──
+#
+# 真实样本：12:11 那一轮（AYAVzto3ds4dqaRy3sQo）派出后台助手「步骤区改成终端风格」，一轮 40 秒就结束了，
+# 后台助手接着跑了 12 分钟（04:12:27 → 04:24:21 UTC），这 12 分钟一行步骤都没记 —— worker 两轮之间
+# 收到的事件进 `_handle_background_event`，原来只认 task-notification 和 result，子 agent 的全丢。
+# App 里点那个子助手只看得到头 6 行（`cc.turn.steps: AYAV… → 9 行`，13:43 再拉还是 9 行）。
+
+BG = "toolu_vrtx_01DR3qz7eNXCnFSFuAtoZd1s"          # 那次后台助手的真实调用 id
+AYAV = [                                             # 那一轮实际记下的 9 行（Firestore steps 原样）对应的事件
+    _a(_tool("Read", {"file_path": "/tmp/feishu_bb6fkg9t.jpg"}, "r0")),
+    _res("[image]"),
+    _a(_tool("Agent", {"description": "步骤区改成终端风格", "run_in_background": True}, BG)),
+    {"type": "system", "subtype": "task_started", "task_id": "tBG", "tool_use_id": BG,
+     "subagent_type": "general-purpose", "is_backgrounded": True},
+    _a(_tool("Bash", {"command": "cd ~/agent-starter-swift && git log --oneline -5"}, "s1"), parent=BG),
+    _res("deb124c 步骤详情页：修「任务」串轮；视觉改成浅色分组＋系统 inspector", parent=BG),
+    _a({"type": "text", "text": "Now find CCTurnSteps (the pure logic) and its tests."}, parent=BG),
+]
+# 一轮结束之后后台助手接着干的（原来全丢）
+AFTER = [
+    _a(_tool("Read", {"file_path": "/home/chrisya/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift"}, "s2"),
+       parent=BG),
+    _res("1\timport Foundation", parent=BG),
+    _a(_tool("Write", {"file_path": "/home/chrisya/agent-starter-swift/VoiceAgent/CloseCrab/CCTermLines.swift"}, "s3"),
+       parent=BG),
+    _res("File created successfully", parent=BG),
+]
+
+
+def _flat(vc, log_id):
+    return [(ln, p["sub"]) for p in vc.steps if p["log"] == log_id for ln in p["lines"]]
+
+
+def test_store_owner_of_newest_turn_first():
+    st = TS.TurnStepStore()
+    st.begin("L1")
+    st.spawn("L1", [{"sub": "aaa", "n": 0}])
+    st.begin("L2")
+    assert st.owner_of("aaa") == "L1" and st.owner_of("zzz") is None and st.owner_of("") is None
+    st.spawn("L2", [{"sub": "aaa", "n": 0}])                 # 同一个钥匙又出现在新一轮：认新的
+    assert st.owner_of("aaa") == "L2"
+
+
+def test_bg_sub_steps_after_turn_end_go_to_spawning_turn():
+    sub = SF.short_tu(BG)
+
+    async def after(core, msg):
+        for d in AFTER:
+            core._on_idle_sub_event(d)
+        core._on_idle_sub_event({"type": "result", "result": "x"})          # 不是子 agent 的不记
+        core._on_idle_sub_event(_a(_tool("Bash", {"command": "ls"}, "m")))  # 主 agent 的（没有 parent）不记
+    vc, _, _ = _turn(AYAV, after=after)
+    log_id = vc.steps[0]["log"]
+    # 序号接着那一轮往下走，不重不漏
+    expect = 0
+    for p in vc.steps:
+        assert p["log"] == log_id and p["n"] == expect
+        expect += len(p["lines"])
+    flat = _flat(vc, log_id)
+    late = [ln for ln, s in flat[-4:] if s == sub]
+    assert late == ["📖 Read: `/home/chrisya/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift`",
+                    "   ↳ 1\timport Foundation",
+                    "✏️ Write: `/home/chrisya/agent-starter-swift/VoiceAgent/CloseCrab/CCTermLines.swift`",
+                    "   ↳ File created successfully"], flat
+    # RPC 拉那一轮（App 一轮结束、或者点进历史轮次时拉的）：后来的步骤在里面、记在那个子 agent 名下
+    p = TS.get_store().page(log_id)
+    sub_rows = [ln for ln, s in zip(p["steps"], p["subs"]) if s == sub]
+    assert len(sub_rows) == 7 and sub_rows[-1] == "   ↳ File created successfully"
+    assert p["steps"] == [x[0] for x in flat]
+
+
+def test_bg_sub_steps_in_later_turn_go_back_to_spawning_turn():
+    sub = SF.short_tu(BG)
+    second = {}
+
+    async def after(core, msg):
+        # 下一轮：主 agent 自己干一件事，中间夹着上一轮那个后台助手的步骤
+        events = [_a(_tool("Bash", {"command": "date"}, "m1")), _res("Mon Dec 14"), *AFTER[:2]]
+
+        class W2:
+            session_id = "s"
+            _usage = {}
+            is_busy = True
+
+            def is_alive(self):
+                return True
+
+            def get_context_usage(self):
+                return None
+
+            async def send(self, content, on_step=None, **kw):
+                for d in events:
+                    await on_step(d)
+                return "好"
+
+            async def interrupt(self):
+                pass
+        w2 = W2()
+
+        async def _w(uk):
+            return w2
+        core._get_or_create_worker = _w
+        core._workers[msg.user_id] = w2
+        second["n_before"] = len(vc_ref[0].steps)
+        await core.handle_message(msg)
+
+    vc_ref = [None]
+    import test_turn_steps as me
+    orig = me._VC
+
+    class VC2(orig):
+        def __init__(self):
+            super().__init__()
+            vc_ref[0] = self
+    me._VC = VC2
+    try:
+        vc, _, _ = _turn(AYAV, after=after)
+    finally:
+        me._VC = orig
+    logs = list(dict.fromkeys(p["log"] for p in vc.steps))
+    first, new = logs[0], [x for x in logs if x != logs[0]]
+    assert len(new) == 1
+    new = new[0]
+    # 新一轮里只有主 agent 自己的两行；后台助手那两行记回派它的那一轮
+    assert _flat(vc, new) == [("⚡ Bash: `date`", ""), ("   ↳ Mon Dec 14", "")]
+    assert [ln for ln, s in _flat(vc, first) if s == sub][-2:] == [
+        "📖 Read: `/home/chrisya/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift`",
+        "   ↳ 1\timport Foundation"]
+    # 两轮各自的序号都连续
+    for lg in (first, new):
+        expect = 0
+        for p in vc.steps:
+            if p["log"] == lg:
+                assert p["n"] == expect
+                expect += len(p["lines"])
+    pnew = TS.get_store().page(new)
+    assert pnew["steps"] == ["⚡ Bash: `date`", "   ↳ Mon Dec 14"] and "subs" not in pnew
+
+
+def test_worker_idle_sub_events_go_to_step_callback():
+    from closecrab.workers.claude_code import ClaudeCodeWorker
+    w = ClaudeCodeWorker.__new__(ClaudeCodeWorker)
+    w._bg_result_callback = None
+    w._saw_bg_task_notification = False
+    got = []
+    w.set_bg_step_callback(got.append)
+    for d in AFTER:
+        w._handle_background_event(d)
+    w._handle_background_event({"type": "system", "subtype": "task_progress", "parent_tool_use_id": BG})
+    w._handle_background_event(_a(_tool("Bash", {"command": "ls"}, "m")))     # 主 agent：不归它
+    assert got == AFTER
+    # 没装回调（别的调用方）照旧丢掉、不抛
+    w2 = ClaudeCodeWorker.__new__(ClaudeCodeWorker)
+    w2._bg_result_callback = None
+    w2._saw_bg_task_notification = False
+    w2._bg_step_callback = None
+    w2._handle_background_event(AFTER[0])
 
 
 if __name__ == "__main__":
