@@ -723,6 +723,8 @@ class KiloWorker(Worker):
                         "message": {
                             "content": [{"type": "text", "text": emit_text}],
                         },
+                        # 同一个 part 的剩余原文：BotCore 跟前面的分段拼成一行（`step_format.TextRun`）
+                        "_chunk": True,
                     }
                     try:
                         await on_step(cc_event)
@@ -837,6 +839,8 @@ class KiloWorker(Worker):
                     "message": {
                         "content": [{"type": "text", "text": pending_text}],
                     },
+                    # 分段 flush 的原文切片：BotCore 拼回一段再记一行（`step_format.TextRun`）
+                    "_chunk": True,
                 }
                 try:
                     await on_step(cc_event)
@@ -873,6 +877,7 @@ class KiloWorker(Worker):
                     "message": {
                         "content": [{"type": "text", "text": tail}],
                     },
+                    "_chunk": True,
                 }
                 try:
                     await on_step(cc_event)

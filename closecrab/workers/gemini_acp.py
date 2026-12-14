@@ -986,6 +986,10 @@ class GeminiACPWorker(Worker):
             if text:
                 accumulated_text.append(text)
                 cc_event = self._translate_text_event(text)
+                if update_type == "agent_message_chunk":
+                    # 流式碎片：BotCore 把相邻的攒成一段再记一行（`step_format.TextRun`），
+                    # 不然步骤页一段话被切成几十行（2026-12-14 tommy / agy）。
+                    cc_event["_chunk"] = True
                 if on_step:
                     await self._safe_callback(on_step, cc_event, name="on_step")
                 if on_event:

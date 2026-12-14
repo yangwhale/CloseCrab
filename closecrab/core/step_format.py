@@ -4,7 +4,7 @@
 步骤详情页时抽出来，好单测、好复用（状态机要拿它算子 agent 的「最新一步」）。
 
 这一行同时送三个地方：App（`cc.bot.step`，每行截 180）、飞书进度卡片（最后 20 行）、
-Firestore 日志 `steps`（每行截 500，头 50 ＋ 尾 150，见 `cap_steps`）。
+Firestore 日志 `steps`（工具行截 500、💬 行截 2000，头 50 ＋ 尾 150，见 `cap_steps`）。
 
 纯逻辑，不碰 IO。
 """
@@ -15,7 +15,8 @@ import re
 __all__ = [
     "STEP_EMOJI", "format_step", "short_tu", "spawns_in", "cap_steps",
     "omit_marker", "parse_omit", "STEPS_HEAD", "STEPS_TAIL", "is_tool_line",
-    "pure_user_text",
+    "pure_user_text", "TEXT_WIDTH", "LINE_WIDTH", "STEPS_MAX_BYTES", "clip_line",
+    "is_text_chunk", "chunk_text", "TextRun",
 ]
 
 STEP_EMOJI = {
@@ -32,6 +33,15 @@ STEP_EMOJI = {
 #: 而且过了 200 行实时更新就不再变（Chris 2026-12-14 拍板改头尾）。
 STEPS_HEAD = 50
 STEPS_TAIL = 150
+
+#: 一行步骤的长度上限。工具行 / 结果行 500 字；**说的话（💬）2000 字**（2026-12-14 晚）——
+#: 流式 worker 的一段话现在合并成一行（见 `TextRun`），500 字装不下一段像样的汇报；
+#: 超过 2000 的接着切成下一行（App 把相邻的 💬 行拼回一块）。
+LINE_WIDTH = 500
+TEXT_WIDTH = 2000
+#: Firestore 一个文档上限 1 MiB。201 行 × 2000 字 × 3 字节最坏会超，`cap_steps` 拼完超过这个字节数
+#: 就把 💬 行退回 500 字（正常一轮几十 KB，碰不到）。
+STEPS_MAX_BYTES = 700_000
 
 _OMIT_RE = re.compile(r"^⋯ 省略 (\d+) 行 ⋯$")
 
@@ -61,17 +71,29 @@ def parse_omit(line: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def clip_line(line: str, width: int = LINE_WIDTH, text_width: int = TEXT_WIDTH) -> str:
+    """一行截到上限：💬 行 `text_width`，别的 `width`。"""
+    return line[:text_width] if line.startswith("💬") else line[:width]
+
+
 def cap_steps(steps: list[str], head: int = STEPS_HEAD, tail: int = STEPS_TAIL,
-              width: int = 500) -> list[str]:
-    """头 `head` 行 ＋ 省略行 ＋ 尾 `tail` 行；不超过 head+tail 原样返回（每行截 `width`）。
+              width: int = LINE_WIDTH, text_width: int = TEXT_WIDTH,
+              max_bytes: int = STEPS_MAX_BYTES) -> list[str]:
+    """头 `head` 行 ＋ 省略行 ＋ 尾 `tail` 行；不超过 head+tail 原样返回（每行按 `clip_line` 截）。
 
     省略行只在真省了东西时出现，所以结果最多 head+tail+1 行。
+    拼完超过 `max_bytes`（UTF-8）就把 💬 行也截到 `width` —— 守 Firestore 1 MiB 的文档上限。
+    飞书 / Discord 进度卡片传 `text_width=width`（卡片原来按 500 一行排的版，长行会把卡片撑爆）。
     """
     if len(steps) <= head + tail:
-        return [s[:width] for s in steps]
-    omitted = len(steps) - head - tail
-    return ([s[:width] for s in steps[:head]] + [omit_marker(omitted)]
-            + [s[:width] for s in steps[-tail:]])
+        out = [clip_line(s, width, text_width) for s in steps]
+    else:
+        omitted = len(steps) - head - tail
+        out = ([clip_line(s, width, text_width) for s in steps[:head]] + [omit_marker(omitted)]
+               + [clip_line(s, width, text_width) for s in steps[-tail:]])
+    if text_width > width and sum(len(x.encode("utf-8")) for x in out) > max_bytes:
+        out = [x[:width] for x in out]
+    return out
 
 
 def short_tu(tool_use_id: str) -> str:
@@ -110,8 +132,8 @@ def format_step(d: dict) -> list[str]:
                 continue
             bt = block.get("type", "")
             if bt == "text" and (block.get("text", "") or "").strip():
-                # 保留完整段落（含 \n\n 段落分隔），截断到 500 字符。
-                preview = block["text"].strip()[:500]
+                # 保留完整段落（含 \n\n 段落分隔），截断到 TEXT_WIDTH。
+                preview = block["text"].strip()[:TEXT_WIDTH]
                 new_steps.append(f"💬 {preview}")
             elif bt == "tool_use":
                 name = block.get("name", "")
@@ -200,3 +222,84 @@ def spawns_in(d: dict) -> list[dict]:
                     "kind": str(inp.get("subagent_type", "") or "")})
     return out
 
+
+
+# ── 流式 worker 的文字碎片合并成一段（2026-12-14 晚）───────────────────────
+#
+# Chris 20:38：「为啥感觉这个日志都是半截的呢？」—— tommy（agy worker，Gemini）那一轮的汇报
+# 在步骤页里被切成 61 行、每行一个 ●，切口在词中间（「PID `4」/「4345」）。根因：ACP worker
+# （gemini / jetski / agy）每收到一个 `agent_message_chunk` 就发一次 on_step，BotCore 一个 chunk
+# 记一行。ClaudeCodeWorker 一个 text block 才发一次，所以 Claude 的 bot 没这个问题。
+#
+# 修法：worker 给流式碎片打上 `"_chunk": True`，BotCore 用 `TextRun` 把相邻的碎片攒成一段，
+# 等到下一个不是碎片的步骤（工具调用 / 工具结果）或者一轮结束，再作为**一行** 💬 记下来、发给 App。
+# 只攒打了标记的：Claude / dsh 那种一条事件就是一整段的不动（两段之间本来就该分开）。
+
+def is_text_chunk(d: dict) -> bool:
+    """是不是一个流式文字碎片：worker 打了 `_chunk` 标记、而且内容只有 text block。"""
+    if not d.get("_chunk") or d.get("type") != "assistant":
+        return False
+    blocks = (d.get("message", {}) or {}).get("content", []) or []
+    return bool(blocks) and all(isinstance(b, dict) and b.get("type") == "text" for b in blocks)
+
+
+def chunk_text(d: dict) -> str:
+    """碎片原文（**不 strip** —— 碎片边上的空格 / 换行是正文的一部分）。"""
+    return "".join(str(b.get("text") or "") for b in (d.get("message", {}) or {}).get("content", []) or [])
+
+
+class TextRun:
+    """正在攒的那一段话。一次只攒一段：换了 agent（`parent_tool_use_id` 变了）就先把上一段交出去。
+
+    `feed(d)` / `close()` 都返回 `[(event, lines)]`：要记下来的行，以及记的时候当成哪条事件
+    （只带 `parent_tool_use_id`，BotCore 拿它认是谁的行）。
+
+    行的写法跟 `format_step` 对一整段 text 的写法一样：`💬 ` ＋ 去掉头尾空白的原文。
+    超过 `width` 的一段切成几行，**切口原样保留**（中间那几行不 strip），App 按顺序拼回去一字不差；
+    切的位置优先挑最后 20% 里的换行。
+    """
+
+    def __init__(self, width: int = TEXT_WIDTH - 2):     # 留出「💬 」两个字
+        self.width = width
+        self._parent: str | None = None
+        self._buf = ""
+        self._first = True       # 这一段还没交出过行（第一行要去掉开头空白）
+
+    @property
+    def open(self) -> bool:
+        return self._parent is not None
+
+    def _event(self) -> dict:
+        d: dict = {"type": "assistant", "message": {"content": []}}
+        if self._parent:
+            d["parent_tool_use_id"] = self._parent
+        return d
+
+    def feed(self, d: dict) -> list[tuple[dict, list[str]]]:
+        out: list[tuple[dict, list[str]]] = []
+        parent = str(d.get("parent_tool_use_id") or "")
+        if self.open and parent != self._parent:
+            out += self.close()
+        if not self.open:
+            self._parent, self._buf, self._first = parent, "", True
+        self._buf += chunk_text(d)
+        if self._first:
+            self._buf = self._buf.lstrip()
+        # 超长：切出整行（留至少一点在缓冲里，结尾 strip 交给 close）
+        while len(self._buf) > self.width:
+            cut = self.width
+            nl = self._buf.rfind("\n", int(self.width * 0.8), self.width)
+            if nl > 0:
+                cut = nl + 1
+            seg, self._buf = self._buf[:cut], self._buf[cut:]
+            out.append((self._event(), [f"💬 {seg}"]))
+            self._first = False
+        return out
+
+    def close(self) -> list[tuple[dict, list[str]]]:
+        if not self.open:
+            return []
+        ev = self._event()
+        text = self._buf.rstrip() if not self._first else self._buf.strip()
+        self._parent, self._buf, self._first = None, "", True
+        return [(ev, [f"💬 {text}"])] if text.strip() else []
