@@ -106,6 +106,8 @@ class ClaudeCodeWorker(Worker):
         self._reader_task: Optional[asyncio.Task] = None
         self._waiting = False  # True when send() is consuming from queue
         self._bg_result_callback: Optional[Callable[[str], Awaitable[None]]] = None
+        #: 两轮之间收到的子 agent 事件（后台子 agent 还在跑）交给它（同步调用，BotCore 记步骤、发 App）
+        self._bg_step_callback: Optional[Callable[[dict], None]] = None
         self._saw_bg_task_notification = False
         # L0 control_request 关联：发查询类 control_request（mcp_status /
         # mcp_reconnect 等）时建 future，reader 收到同 request_id 的
@@ -119,6 +121,10 @@ class ClaudeCodeWorker(Worker):
     def set_bg_result_callback(self, callback: Optional[Callable[[str], Awaitable[None]]]):
         """设置后台任务结果回调，reader task 在无人等待时调用。"""
         self._bg_result_callback = callback
+
+    def set_bg_step_callback(self, callback: Optional[Callable[[dict], None]]):
+        """设置两轮之间子 agent 事件的回调（同步，reader task 里直接调，别做阻塞的事）。"""
+        self._bg_step_callback = callback
 
     async def start(self, session_id: Optional[str] = None) -> str:
         """启动 Claude 持久进程，返回 session_id。"""
@@ -319,6 +325,14 @@ class ClaudeCodeWorker(Worker):
         """
         if self._is_task_notification_content(d):
             self._saw_bg_task_notification = True
+            return
+        # 后台子 agent 在派它的那一轮结束后接着跑：它的工具调用 / 结果 / 说的话带 parent_tool_use_id，
+        # 原来在这里一律丢掉，App 里它的步骤就停在那一轮结束的那一刻（2026-12-14）。
+        if d.get("parent_tool_use_id") and d.get("type") in ("assistant", "user") and self._bg_step_callback:
+            try:
+                self._bg_step_callback(d)
+            except Exception as e:
+                log.debug(f"bg_step_callback failed: {e}")
             return
         if d.get("type") == "result":
             text = d.get("result", "")

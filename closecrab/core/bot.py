@@ -748,42 +748,9 @@ class BotCore:
             _n0 = len(steps)
             for s in new_steps:
                 steps.append(s[:500])
-            _parent = d.get("parent_tool_use_id") or ""
-            _sub = _sf.short_tu(_parent) if _parent else ""
-            # 内存里也记一份（带每行是谁的），`cc.turn.steps` 先读这里。
-            try:
-                _turn_store.append(turn_log_id, new_steps, _sub)
-            except Exception:
-                log.debug("记内存步骤失败", exc_info=True)
-            _spawn = []
-            for sp in _sf.spawns_in(d):
-                _spawn.append({"sub": sp["sub"], "desc": sp["desc"], "bg": sp["bg"],
-                               "kind": sp["kind"], "par": _sub, "n": _n0 + sp["i"]})
-            if _spawn:
-                try:
-                    _turn_store.spawn(turn_log_id, _spawn)
-                except Exception:
-                    log.debug("记子 agent 失败", exc_info=True)
-
-            # 流水也发一份给大屏。**走不可靠档** —— 这类东西过期就没用，
-            # 丢了也无所谓，而且频率高，走属性等于拿信令刷屏。
-            # `sub`：是哪个子 agent 干的（派它的 Agent 调用 id 后 12 位，空＝主 agent）；
-            # `log` ＋ `n`（本包第一行是这一轮第几行）：App 靠序号发现丢行、一轮结束拉完整版补齐；
-            # `spawn`：这一包里派出的子 agent，App 先把卡片立起来（2026-12-14）。
-            try:
-                from closecrab.voice.bot_voice_client import get_client
-                _pkt = {
-                    "v": 1,
-                    "log": turn_log_id,
-                    "n": _n0,
-                    "sub": _sub,
-                    "lines": [x[:180] for x in new_steps],
-                }
-                if _spawn:
-                    _pkt["spawn"] = _spawn
-                get_client().publish_step(_pkt)
-            except Exception:
-                log.debug("发流水失败", exc_info=True)
+            # 内存记一份（带每行是谁的，`cc.turn.steps` 先读这里）＋ 发给 App。
+            # 子 agent 的行记到**派它的那一轮**（上一轮派出的后台子 agent 在这一轮冒出来时也是）。
+            self._record_sub_step(d, new_steps, turn_log_id, fallback_n=_n0)
 
             # TUI 进度推送到 channel（跟 Firestore 日志同一份：头 50 ＋ 尾 150，飞书卡片只画最后 20 行）
             if on_tui_step:
@@ -1385,6 +1352,74 @@ class BotCore:
             return snap.to_dict() if getattr(snap, "exists", False) else None
         store.loader = _load
 
+    def _record_sub_step(self, d: dict, lines: list[str], turn_log_id: Optional[str],
+                         fallback_n: int = 0) -> Optional[str]:
+        """一包步骤记进内存那份（`cc.turn.steps`）并发给 App（`cc.bot.step`），返回记到了哪一轮。
+
+        - 主 agent 的行记到 `turn_log_id`（正在跑的这一轮）；
+        - **子 agent 的行记到派它的那一轮**（`TurnStepStore.owner_of`）。后台子 agent 在派它的那一轮
+          结束后还会接着跑，原来那之后的步骤一行都不记（worker 在两轮之间收到的事件直接丢掉），
+          App 里那个子 agent 的页面就停在头几步 —— Chris 2026-12-14 13:53：「都不再显示每一个 Agent
+          的详细步骤了」（12:11 派出的后台助手跑了 12 分钟，那一轮只记下它头 6 行）。
+          在下一轮里冒出来的也记回原来那一轮，不再在新一轮补一张「不知道谁派的」卡片。
+          找不到是谁派的（重启后内存没了）才退回 `turn_log_id`；两样都没有就不记。
+        - 序号 `n` 用内存那份的（记到别的轮次时跟这一轮的 Firestore 行数无关）；
+          内存里没有这一轮时用 `fallback_n`。
+        """
+        from closecrab.core import step_format as _sf
+        from closecrab.core.turn_steps import get_store as _get_turn_store
+        store = _get_turn_store()
+        parent = d.get("parent_tool_use_id") or ""
+        sub = _sf.short_tu(parent) if parent else ""
+        target = (store.owner_of(sub) if sub else None) or turn_log_id
+        if not target:
+            return None
+        n0 = fallback_n
+        try:
+            got = store.append(target, lines, sub)
+            if got >= 0:
+                n0 = got
+        except Exception:
+            log.debug("记内存步骤失败", exc_info=True)
+        spawn = [{"sub": sp["sub"], "desc": sp["desc"], "bg": sp["bg"], "kind": sp["kind"],
+                  "par": sub, "n": n0 + sp["i"]} for sp in _sf.spawns_in(d)]
+        if spawn:
+            try:
+                store.spawn(target, spawn)
+            except Exception:
+                log.debug("记子 agent 失败", exc_info=True)
+        # 流水也发一份给大屏。**走不可靠档** —— 这类东西过期就没用，
+        # 丢了也无所谓，而且频率高，走属性等于拿信令刷屏。
+        # `sub`：是哪个子 agent 干的（派它的 Agent 调用 id 后 12 位，空＝主 agent）；
+        # `log` ＋ `n`（本包第一行是那一轮第几行）：App 靠序号发现丢行、一轮结束拉完整版补齐；
+        # `spawn`：这一包里派出的子 agent，App 先把卡片立起来（2026-12-14）。
+        try:
+            from closecrab.voice.bot_voice_client import get_client
+            pkt = {"v": 1, "log": target, "n": n0, "sub": sub, "lines": [x[:180] for x in lines]}
+            if spawn:
+                pkt["spawn"] = spawn
+            get_client().publish_step(pkt)
+        except Exception:
+            log.debug("发流水失败", exc_info=True)
+        return target
+
+    def _on_idle_sub_event(self, d: dict) -> None:
+        """worker 两轮之间收到的子 agent 事件（后台子 agent 还在跑）：照样记步骤、发给 App。"""
+        try:
+            from closecrab.core import step_format as _sf
+            lines = _sf.format_step(d)
+            if not lines:
+                return
+            target = self._record_sub_step(d, lines, None)
+            # 每个子 agent 第一次在两轮之间出声时留一行 info，好在日志里确认这条路真的在走
+            sub = _sf.short_tu(d.get("parent_tool_use_id") or "")
+            seen = self.__dict__.setdefault("_idle_sub_seen", set())
+            if sub not in seen:
+                seen.add(sub)
+                log.info(f"后台子 agent {sub} 两轮之间的步骤 → 记到 {target or '（找不到派它的那一轮，不记）'}")
+        except Exception:
+            log.debug("记后台子 agent 步骤失败", exc_info=True)
+
     def _spawn_density_scoring_task(
         self, log_id: str, user_text: str, assistant_text: str
     ) -> None:
@@ -1560,6 +1595,8 @@ class BotCore:
         顶上（模型取 JETSKI_FALLBACK_MODEL，默认 claude-opus-5 —— Firestore
         里存的是 Jetski 的模型 id，dsh 不认）。返回实际在跑的那个 worker。
         """
+        if hasattr(worker, "set_bg_step_callback"):
+            worker.set_bg_step_callback(self._on_idle_sub_event)
         try:
             await worker.start()
             return worker

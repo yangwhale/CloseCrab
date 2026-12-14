@@ -102,7 +102,7 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 
 | topic | 谁发 | 谁收 | 含义 |
 |---|---|---|---|
-| `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。字段表见 `bot-state-protocol.md` |
+| `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。**子 agent 的包 `log` 是派它的那一轮**，不一定是正在跑的这一轮：后台子 agent 在那一轮结束后、或下一轮里接着发的步骤，`log` 仍指派它的那一轮、`n` 接着那一轮往下数（2026-12-14 晚起；以前这些步骤一律丢掉）。字段表见 `bot-state-protocol.md` |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）

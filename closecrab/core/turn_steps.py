@@ -151,6 +151,20 @@ class TurnStepStore:
                                      "bg": bool(it.get("bg")), "kind": str(it.get("kind") or ""),
                                      "par": str(it.get("par") or ""), "n": int(it.get("n") or 0)}
 
+    def owner_of(self, sub: str) -> Optional[str]:
+        """哪一轮派出了这个子 agent（`sub` 短钥匙）。新的轮次优先；内存里没有就 None。
+
+        后台子 agent 在派它的那一轮结束后还会接着跑（实测 12 分钟），它后面的步骤要记回派它的那一轮，
+        App 在那一轮的子 agent 页里才看得到 —— 见 `BotCore._record_sub_step`。
+        """
+        if not sub:
+            return None
+        with self._lock:
+            for log_id in reversed(self._turns):
+                if sub in self._turns[log_id].spawns:
+                    return log_id
+        return None
+
     def finish(self, log_id: str, *, status: str, duration: Optional[float] = None,
                ctx_pct: Optional[int] = None, turn_no: Optional[int] = None,
                worker: str = "", model: str = "") -> None:
