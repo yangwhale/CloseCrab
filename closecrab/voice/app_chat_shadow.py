@@ -30,6 +30,8 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
     voice_ref  语音只记编号（App 的 clip id），音频不进 Firestore
     log        （可缺）bot 回复行 `ccr-<fid>` 属于哪一轮（日志 id）；空串＝明确不属于任何一轮
                （后台子 agent 的回报等）。App 按它给回复挂「步骤」图标，不再按先后猜（2026-12-14）
+    atts       （可缺）这一行带的附件，每项 `{id, kind, name, mime, size, w?, h?, cap?}` ——
+               **只有元数据和引用，不存二进制、不存服务器路径**；内容按 id 用 `cc.file.get` 取（`app_files`，2026-12-14）
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
                App 记住见过的最大 seq，下次只要比它大的
 
@@ -145,12 +147,21 @@ class AppChatShadow:
         return seq
 
     def record(self, line_id: str, side: str, source: str, text: str, *,
-               voice_ref: str = "", log: Optional[str] = None) -> Optional[dict]:
-        """记一行。空文字 / 没 id 不记。返回记下的行（测试用）。永远不抛。"""
+               voice_ref: str = "", log: Optional[str] = None,
+               atts: Optional[list] = None) -> Optional[dict]:
+        """记一行。空文字 / 没 id 不记。返回记下的行（测试用）。永远不抛。
+
+        `atts`：附件元数据（`app_files.public_att` 的输出）。这里再过一遍白名单键，
+        防止哪个调用方把带路径的内部 meta 直接塞进来。"""
         try:
             text = (text or "").strip()
             if not line_id or not text:
                 return None
+            # 最后一道闸：附件标记里的服务器路径（飞书 `[Attached …(saved at /tmp/…)]`）不进影子。
+            # 正常路径上调用方已经换成「[图片]」并带了 atts，这里只兜漏网的。
+            if "(saved at /" in text or "[Failed to download image:" in text:
+                from .app_files import scrub_markers
+                text = scrub_markers(text)[0]
             if side not in SIDES:
                 _log.debug("影子：未知 side %r，按 bot 记", side)
                 side = "bot"
@@ -162,6 +173,9 @@ class AppChatShadow:
                        "seq": self._next_seq(now)}
                 if log is not None:
                     row["log"] = str(log)
+                clean_atts = _clean_atts(atts)
+                if clean_atts:
+                    row["atts"] = clean_atts
                 # 同一个 id 再记一次（文字变了）：挪到最后、拿新 seq，App 下次补拉能拿到新版
                 self._lines = [r for r in self._lines if r["id"] != row["id"]]
                 self._lines.append(row)
@@ -262,6 +276,9 @@ class AppChatShadow:
                                 "voice_ref": str(r.get("voice_ref") or ""), "seq": r["seq"]})
                     if isinstance(r.get("log"), str):
                         got[-1]["log"] = r["log"]
+                    clean_atts = _clean_atts(r.get("atts"))
+                    if clean_atts:
+                        got[-1]["atts"] = clean_atts
             with self._lock:
                 mine = {r["id"] for r in self._lines}
                 merged = [r for r in got if r["id"] not in mine] + self._lines
@@ -372,6 +389,32 @@ def _dumps(obj) -> str:  # noqa: ANN001
     return _json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
+#: 影子行 `atts` 每项允许的键（设计 §3.3）。别的键（尤其是服务器路径）一律不进 Firestore、不进回包。
+ATT_KEYS = ("id", "kind", "name", "mime", "size", "w", "h", "cap")
+ATTS_MAX = 9
+
+
+def _clean_atts(atts) -> list:  # noqa: ANN001
+    if not isinstance(atts, list):
+        return []
+    out = []
+    for a in atts[:ATTS_MAX]:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str) or not a.get("id"):
+            continue
+        item = {}
+        for k in ATT_KEYS:
+            v = a.get(k)
+            if v is None:
+                continue
+            if k in ("size", "w", "h"):
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    item[k] = int(v)
+            elif isinstance(v, str):
+                item[k] = v[:200]
+        out.append(item)
+    return out
+
+
 def _cut_to_fit(item: dict, room_bytes: int) -> dict:
     """单独一行就超预算：文字截到放得下（二分找最长前缀），标 `cut: true`。"""
     item = dict(item, cut=True)
@@ -421,12 +464,12 @@ def reset() -> None:
 
 
 def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "",
-           log: Optional[str] = None) -> Optional[dict]:
+           log: Optional[str] = None, atts: Optional[list] = None) -> Optional[dict]:
     """【任意线程】记一行。没配置（这个 bot 没开 LiveKit）就什么都不做。"""
     s = _shadow
     if s is None:
         return None
-    return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log)
+    return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log, atts=atts)
 
 
 def register_history_rpc(room) -> None:  # noqa: ANN001
