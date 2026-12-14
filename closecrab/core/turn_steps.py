@@ -24,7 +24,7 @@ import threading
 from collections import OrderedDict, deque
 from typing import Callable, Optional
 
-from .step_format import omit_marker
+from .step_format import omit_marker, pure_user_text
 
 log = logging.getLogger("closecrab.core.turn_steps")
 
@@ -204,7 +204,9 @@ class TurnStepStore:
             except Exception:   # noqa: BLE001
                 wk = ""
         t.worker = wk
-        t.task = str(doc.get("user") or "")[:200]
+        # 日志 `user` 是带 `[channel: …][当前时间: …][from: …]` 的原文；跟内存那份（BotCore 传进来的
+        # 已经去过标记）口径对齐，不然历史轮次的「任务：」后面全是标记。
+        t.task = pure_user_text(str(doc.get("user") or ""))[:200]
         with self._lock:
             self._db[log_id] = t
             self._db.move_to_end(log_id)
