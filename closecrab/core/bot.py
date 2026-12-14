@@ -700,6 +700,20 @@ class BotCore:
                     _publish_bot_state()
             except Exception:
                 log.debug("状态机吃事件出错", exc_info=True)
+            # 子 agent 归哪一轮：新派的记下 agentId；SendMessage 恢复的对回原来的 Agent 调用
+            # （重启过、派它的那一轮不在内存里了，就归这一轮），状态机里的钥匙也改回去（2026-12-14 16:11）。
+            if d.get("type") == "system" and d.get("subtype") == "task_started":
+                try:
+                    from closecrab.core import turn_steps as _ts
+                    _orig = _ts.note_task_started(_ts.get_store(), d, turn_log_id,
+                                                  lookup=self._transcript_agent_lookup(worker))
+                    if _orig:
+                        log.info("子 agent %s 被恢复（SendMessage）→ 对回原来的 Agent 调用 %s",
+                                 str(d.get("task_id"))[:12], _orig[-12:])
+                        if agent_state.rebind_task(str(d.get("task_id") or ""), _orig):
+                            _publish_bot_state()
+                except Exception:
+                    log.debug("记子 agent 归属失败", exc_info=True)
             _now = _time.monotonic()
             if _now - _status_last[0] >= 1.0:
                 _status_last[0] = _now
@@ -755,6 +769,10 @@ class BotCore:
 
             new_steps = _sf.format_step(d)
             if not new_steps:
+                return
+            # 子 agent 的行、但谁也认领不了（重启前派的，还没被 SendMessage 恢复过）：不记进这一轮 ——
+            # 原来退回记到正在跑的这一轮，App 就在这一轮多出一个它（2026-12-14 16:11 截图）。宁可不显示。
+            if not self._sub_step_owned(d):
                 return
             _n0 = len(steps)
             for s in new_steps:
@@ -1386,7 +1404,10 @@ class BotCore:
         store = _get_turn_store()
         parent = d.get("parent_tool_use_id") or ""
         sub = _sf.short_tu(parent) if parent else ""
-        target = (store.owner_of(sub) if sub else None) or turn_log_id
+        # 子 agent 的行只记到认领它的那一轮（派它的 / SendMessage 恢复它的），**不退回正在跑的这一轮**：
+        # 重启后内存没了，原来退回 `turn_log_id`，那个子 agent 就挂到了一轮跟它无关的回复下面
+        # （2026-12-14 16:11：只派了一个子助手，步骤页却是「2 个子助手」）。认领不了就不记。
+        target = store.owner_of(sub) if sub else turn_log_id
         if not target:
             return None
         n0 = fallback_n
@@ -1417,6 +1438,31 @@ class BotCore:
         except Exception:
             log.debug("发流水失败", exc_info=True)
         return target
+
+    @staticmethod
+    def _sub_step_owned(d: dict) -> bool:
+        """主 agent 的事件，或者有一轮认领了它的子 agent 的事件。"""
+        parent = d.get("parent_tool_use_id") or ""
+        if not parent:
+            return True
+        from closecrab.core import step_format as _sf
+        from closecrab.core.turn_steps import get_store as _get_turn_store
+        return _get_turn_store().owner_of(_sf.short_tu(parent)) is not None
+
+    def _transcript_agent_lookup(self, worker):  # noqa: ANN001
+        """给 `turn_steps.note_task_started` 的兜底：在这个 worker 的 CLI 会话记录里查 agentId 是谁派的。
+        只有 Claude worker 有会话记录（`~/.claude/projects/<cwd 把 / 换成 ->/<session>.jsonl`）。"""
+        sid = getattr(worker, "session_id", None)
+        cwd = getattr(worker, "_work_dir", None) or self._work_dir
+        if not sid or not cwd:
+            return None
+        import re as _re
+        path = Path.home() / ".claude" / "projects" / _re.sub(r"[^A-Za-z0-9]", "-", str(cwd)) / f"{sid}.jsonl"
+
+        def _lookup(agent_id: str):
+            from closecrab.core.turn_steps import agent_tool_use_from_transcript
+            return agent_tool_use_from_transcript(str(path), agent_id)
+        return _lookup
 
     def _on_idle_sub_event(self, d: dict) -> None:
         """worker 两轮之间收到的子 agent 事件（后台子 agent 还在跑）：照样记步骤、发给 App。

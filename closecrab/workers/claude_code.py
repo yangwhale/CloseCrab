@@ -25,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Optional, Callable, Awaitable
@@ -109,6 +110,10 @@ class ClaudeCodeWorker(Worker):
         #: 两轮之间收到的子 agent 事件（后台子 agent 还在跑）交给它（同步调用，BotCore 记步骤、发 App）
         self._bg_step_callback: Optional[Callable[[dict], None]] = None
         self._saw_bg_task_notification = False
+        #: CLI 在两轮之间自己开的一轮（后台任务跑完 → `system/task_notification` → `system/init`）
+        #: 什么时候开始的（monotonic）；它的 `result` 到了就清掉。send() 开始时这一轮还没完，
+        #: 那么流里先到的 `result` 是**它的**，不是这条消息的（`_bg_turn_open`，2026-12-14）。
+        self._bg_turn_since: Optional[float] = None
         # L0 control_request 关联：发查询类 control_request（mcp_status /
         # mcp_reconnect 等）时建 future，reader 收到同 request_id 的
         # control_response 时 resolve。与 _waiting / _lock 无关，空闲忙碌都能用。
@@ -135,6 +140,7 @@ class ClaudeCodeWorker(Worker):
 
     async def _start_process(self, _retry: bool = False):
         """内部启动逻辑，支持重试。"""
+        self._bg_turn_since = None
         # Clean up previous reader task
         if self._reader_task and not self._reader_task.done():
             self._reader_task.cancel()
@@ -323,6 +329,14 @@ class ClaudeCodeWorker(Worker):
 
         注意：control_request 已在 _reader_loop 层处理，不会到达此方法。
         """
+        # 记下 CLI 两轮之间自己开的那一轮开没开始、完没完（`_bg_turn_open`）。
+        # 后台任务跑完时 CLI 依次发 `system/task_notification` → `system/init` → 主 agent 的话 → `result`，
+        # 中间没有任何 user 回显（不开 --replay-user-messages），只能靠这两个事件认。
+        _t = d.get("type")
+        if _t == "system" and d.get("subtype") == "init":
+            self._bg_turn_since = time.monotonic()
+        elif _t == "result":
+            self._bg_turn_since = None
         if self._is_task_notification_content(d):
             self._saw_bg_task_notification = True
             return
@@ -358,6 +372,17 @@ class ClaudeCodeWorker(Worker):
                     asyncio.create_task(self._bg_result_callback(text))
                 except Exception as e:
                     log.error(f"bg_result_callback failed: {e}")
+
+    #: 扣着一个 result（被当成通知回复吞掉的 / 两轮之间那一轮的）之后，再等多久没新事件就认定后面没有了
+    _SUPPRESS_GRACE_S = 20
+
+    #: 两轮之间那一轮开始多久以后还没等到 `result` 就不再信它（CLI 出错没发 result 时别一直卡着）
+    _BG_TURN_MAX_AGE_S = 600.0
+
+    def _bg_turn_open(self) -> bool:
+        """CLI 两轮之间自己开的那一轮（后台任务通知触发）是不是还在跑、没出 `result`。"""
+        since = self._bg_turn_since
+        return since is not None and time.monotonic() - since < self._BG_TURN_MAX_AGE_S
 
     async def _reader_loop(self):
         """持续从 sock_out 读取事件，按 VS Code extension 的模式分发。
@@ -904,6 +929,22 @@ class ClaudeCodeWorker(Worker):
             if not self.is_alive():
                 await self._start_process()
 
+            # ⛔ 先看 CLI 是不是正在跑两轮之间的通知轮。是的话，它会先把那一轮跑完、出一个 result，
+            # 再从队列里取这条消息开新的一轮（`system/init` → … → 第二个 result）。不认这一点，
+            # send() 就把通知轮的 result 当成这条消息的回复交出去，真回复反倒走后台出口 ——
+            # 2026-12-14 16:03 第二批：「好，再启动下一批」那一轮拿到的是「三号先跑完了」（15 字），
+            # 「第二批三个子助手派出去了」成了后台回复：不带这一轮的日志 id（App 不挂步骤图标），
+            # 甲乙丙三个 Agent 调用也没记进任何一轮（「找不到派它的那一轮」）。
+            # 检查和置 `_waiting` 之间没有 await，reader 插不进来。
+            bg_pending = self._bg_turn_open()
+            if bg_pending:
+                log.info("send(): CLI 两轮之间那一轮（后台通知触发，%.1fs 前开始）还没出 result —— "
+                         "先到的 result 归它、走后台出口，再等这条消息自己的那一轮",
+                         time.monotonic() - (self._bg_turn_since or time.monotonic()))
+            # 通知轮的 result 先扣在手里：后面还有事件（这条消息自己那一轮的 `system/init`）就把它交给后台出口；
+            # 宽限期内什么都没来，说明 CLI 把这条消息并进了那一轮，这个 result 就是给它的回复。
+            held_bg = None
+
             self._waiting = True
             # 累积本次 send() 内所有 assistant turn 的 text，用于推 on_text_chunk
             # 并暴露到 self._last_accumulated_reply 供 usage_policy_fallback
@@ -953,20 +994,43 @@ class ClaudeCodeWorker(Worker):
                 # 再有。所以吞掉后只等一个短宽限期，没有新事件就把它交出去，
                 # 而不是空等 self._timeout。
                 suppressed_result = None
-                _SUPPRESS_GRACE_S = 20
+                _SUPPRESS_GRACE_S = self._SUPPRESS_GRACE_S
 
                 while True:
-                    _wait = _SUPPRESS_GRACE_S if suppressed_result else self._timeout
+                    _wait = (_SUPPRESS_GRACE_S if (suppressed_result or held_bg is not None)
+                             else self._timeout)
                     try:
                         d = await asyncio.wait_for(
                             self._event_queue.get(), timeout=_wait
                         )
                     except asyncio.TimeoutError:
+                        if held_bg is not None:
+                            log.info(f"No further event {_SUPPRESS_GRACE_S}s after the between-turns result "
+                                     f"-- CLI merged this message into that turn, delivering it as the reply")
+                            self._session_id = held_bg.get("session_id", self._session_id)
+                            self._usage["turns"] += 1
+                            return held_bg.get("result", "") or "(Claude 处理完成但未生成文字回复)"
                         if suppressed_result:
                             log.info(f"No further result {_SUPPRESS_GRACE_S}s after suppression "
                                      f"-- delivering suppressed result ({len(suppressed_result)}c)")
                             return suppressed_result
                         return f"[Timeout] Claude Code idle for {self._timeout}s (no output)"
+                    if held_bg is not None:
+                        # 后面还有事件 ⇒ 扣着的那个 result 确实是通知轮自己的，交给后台出口
+                        self._handle_background_event(held_bg)
+                        held_bg = None
+                    if bg_pending and not self._interrupted and d.get("type") not in (
+                            "_eof", "_interrupted", "control_request"):
+                        if d.get("type") == "result":
+                            bg_pending = False
+                            self._bg_turn_since = None
+                            held_bg = d
+                            log.info(f"Between-turns result held ({len(d.get('result', '') or '')}c), "
+                                     f"waiting for this message's own turn")
+                        else:
+                            # 通知轮的事件不算这一轮的步骤（子 agent 的照旧交给两轮之间那条路）
+                            self._handle_background_event(d)
+                        continue
                     if d.get("type") not in ("result",):
                         # 有新事件 = 后面还有一轮，被吞的那条确实是通知回复
                         if suppressed_result and d.get("type") == "assistant":

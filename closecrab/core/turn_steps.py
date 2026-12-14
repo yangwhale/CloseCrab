@@ -24,7 +24,7 @@ import threading
 from collections import OrderedDict, deque
 from typing import Callable, Optional
 
-from .step_format import omit_marker, pure_user_text
+from .step_format import omit_marker, pure_user_text, short_tu
 
 log = logging.getLogger("closecrab.core.turn_steps")
 
@@ -113,6 +113,11 @@ class TurnStepStore:
         self._max = max_turns
         #: `fn(log_id) -> dict | None`，返回 Firestore `logs/{log_id}` 的文档内容。BotCore 有库时设。
         self.loader: Optional[Callable[[str], Optional[dict]]] = None
+        #: 子 agent 的 agentId（`task_started.task_id`）→ 派它的那个 Agent 调用的完整 id。
+        #: SendMessage 恢复一个子 agent 时，CLI 发的 `task_started` 带的是 **SendMessage 那次调用的 id**，
+        #: 而它恢复后的步骤 `parent_tool_use_id` 仍是**原来那个 Agent 调用的 id**（2026-12-14 实测）——
+        #: 靠这张表把两边对上。只在内存里，重启后由 `BotCore` 从 CLI 的会话记录里补。
+        self._agents: "OrderedDict[str, str]" = OrderedDict()
 
     # ── 写（BotCore，主 loop）────────────────────────────────────────────
 
@@ -150,6 +155,26 @@ class TurnStepStore:
                     t.spawns[sub] = {"sub": sub, "desc": str(it.get("desc") or "")[:80],
                                      "bg": bool(it.get("bg")), "kind": str(it.get("kind") or ""),
                                      "par": str(it.get("par") or ""), "n": int(it.get("n") or 0)}
+
+    def note_agent(self, agent_id: str, tool_use_id: str) -> None:
+        """记下 agentId → 派它的 Agent 调用 id（见 `_agents`）。只留最近 500 个。"""
+        if not agent_id or not tool_use_id:
+            return
+        with self._lock:
+            self._agents[agent_id] = tool_use_id
+            self._agents.move_to_end(agent_id)
+            while len(self._agents) > 500:
+                self._agents.popitem(last=False)
+
+    def agent_tool_use(self, agent_id: str) -> Optional[str]:
+        with self._lock:
+            return self._agents.get(agent_id or "")
+
+    def last_n(self, log_id: str) -> int:
+        """这一轮最后一行的序号（还没有行、或者不在内存里就是 -1）。"""
+        with self._lock:
+            t = self._turns.get(log_id)
+            return t.total - 1 if t is not None else -1
 
     def owner_of(self, sub: str) -> Optional[str]:
         """哪一轮派出了这个子 agent（`sub` 短钥匙）。新的轮次优先；内存里没有就 None。
@@ -293,6 +318,82 @@ class TurnStepStore:
         if with_subs:
             resp["subs"] = out_subs
         return resp
+
+
+# ── 子 agent 归哪一轮（2026-12-14）─────────────────────────────────────────
+
+def agent_tool_use_from_transcript(path: str, agent_id: str) -> Optional[str]:
+    """在 CLI 的会话记录（`~/.claude/projects/<cwd>/<session>.jsonl`）里找：派出 agentId 的是哪个 Agent 调用。
+
+    Agent 调用的结果里写着 `agentId: <id>`（「Async agent launched successfully … agentId: ade650ce790b720ea」），
+    那条 tool_result 的 `tool_use_id` 就是答案。只在重启后内存里没有这张表时用（SendMessage 恢复子 agent）。
+    找不到 / 读不了就 None —— 不猜。
+    """
+    if not path or not agent_id:
+        return None
+    needle = f"agentId: {agent_id}"
+    found: Optional[str] = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if needle not in line:
+                    continue
+                try:
+                    d = _json.loads(line)
+                except ValueError:
+                    continue
+                content = (d.get("message") or {}).get("content")
+                if not isinstance(content, list):
+                    continue
+                for b in content:
+                    if not isinstance(b, dict) or b.get("type") != "tool_result":
+                        continue
+                    if needle in _dumps(b.get("content")) and b.get("tool_use_id"):
+                        found = str(b["tool_use_id"])    # 同一个 agentId 只会被派一次；保留最后一个以防万一
+    except OSError:
+        return None
+    return found
+
+
+def note_task_started(store: "TurnStepStore", d: dict, turn_log: Optional[str],
+                      lookup: Optional[Callable[[str], Optional[str]]] = None) -> Optional[str]:
+    """一轮里收到 `system/task_started` 时调：记下子 agent 归哪一轮。返回值见下。
+
+    CLI 的两种 `task_started`（2026-12-14 拿真 CLI 实测）：
+      - **新派的**：`tool_use_id` ＝ 刚才那个 Agent 调用（它已经作为 spawn 记进某一轮）⇒ 记 agentId → 这个 id，返回 None；
+      - **SendMessage 恢复的**：`task_id` 还是那个 agentId，`tool_use_id` 却是 **SendMessage 那次调用**，
+        而它恢复后的步骤 `parent_tool_use_id` 仍是原来那个 Agent 调用 ⇒ 查回原来的 id（内存表，没有就 `lookup`
+        翻会话记录）并返回它，调用方拿去把状态机里这条任务的钥匙改回原来的（App 按钥匙对角标和步骤）。
+        **归属**：派它的那一轮还在内存里就仍归那一轮（步骤照旧记回去）；不在了（重启过）就归**恢复它的这一轮** ——
+        补一条 spawn，它后面的步骤记到这里。原来的 id 也查不到 ⇒ 什么都不记（它的步骤就不显示，
+        宁可不显示也不挂到无关的轮次上）。
+    不是子 agent（后台 Bash 也发 task_started，不带 `subagent_type`）就不管。
+    """
+    if d.get("type") != "system" or d.get("subtype") != "task_started":
+        return None
+    tid = str(d.get("task_id") or "")
+    tu = str(d.get("tool_use_id") or "")
+    kind = str(d.get("subagent_type") or "")
+    if not tid or not tu or not kind:
+        return None
+    if store.owner_of(short_tu(tu)):
+        store.note_agent(tid, tu)
+        return None
+    orig = store.agent_tool_use(tid)
+    if not orig and lookup is not None:
+        try:
+            orig = lookup(tid)
+        except Exception:  # noqa: BLE001 —— 查不到就当没有
+            orig = None
+    if not orig or orig == tu:
+        return None
+    store.note_agent(tid, orig)
+    sub = short_tu(orig)
+    if store.owner_of(sub) is None and turn_log:
+        store.spawn(turn_log, [{"sub": sub, "desc": str(d.get("description") or "")[:80],
+                                "bg": bool(d.get("is_backgrounded")), "kind": kind, "par": "",
+                                "n": store.last_n(turn_log)}])
+    return orig
 
 
 def _worker_alias(worker_type: str) -> str:
