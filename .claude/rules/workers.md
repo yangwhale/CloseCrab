@@ -43,6 +43,13 @@ Claude CLI 输出 line-delimited JSON，每行一个事件：
 ### MCP 加载
 Claude Code 自动读取 `~/.claude.json` 中的 `mcpServers`，无需代码干预。
 
+### 两轮之间 CLI 自己开的一轮（2026-12-14 实测）
+后台任务跑完，CLI 依次发 `system/task_notification` → `system/init` → 主 agent 的话 → `result`，**没有 user 回显**。
+这一轮还没出 `result` 时 send() 发了新消息，流里先到的 `result` 是**通知那一轮的** —— `_bg_turn_open()` 认这个，
+把它交给后台出口、接着等这条消息自己的那一轮（`test_between_turns_result.py`）。
+SendMessage 恢复子 agent：`task_started` 的 `task_id` 不变、`tool_use_id` 是 **SendMessage 的**，恢复后子 agent 的
+`parent_tool_use_id` 仍是**原来那个 Agent 调用** —— 归属对法见 `turn_steps.note_task_started`。
+
 ## GeminiACPWorker（gemini_acp.py）
 
 ### 通信方式

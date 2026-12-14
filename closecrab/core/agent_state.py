@@ -238,6 +238,17 @@ class AgentState:
                 if t.tool_use_id:
                     self._by_tool_use[t.tool_use_id] = t
 
+    def rebind_task(self, task_id: str, tool_use_id: str) -> bool:
+        """把一条任务的钥匙改成派它的那个 Agent 调用（SendMessage 恢复的子 agent，见
+        `turn_steps.note_task_started`）。CLI 给恢复的那条 `task_started` 带的是 SendMessage 的 id，
+        快照里的 `tu` 就对不上它的步骤和角标 —— 2026-12-14 16:11：步骤页把它算成在跑，角标却不算。"""
+        t = self.tasks.get(task_id or "")
+        if t is None or not tool_use_id or t.tool_use_id == tool_use_id:
+            return False
+        t.tool_use_id = tool_use_id
+        self._by_tool_use[tool_use_id] = t
+        return True
+
     #: 两轮之间能收的系统事件（任务生命周期）。`task_started` 另外判，见 `on_idle_event`。
     _IDLE_SYSTEM = ("task_progress", "task_notification", "task_completed", "task_updated")
 
