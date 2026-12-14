@@ -1881,8 +1881,9 @@ async def _qwen3_tts_stream(text: str, instructions: str = ""):
                 "response_format": "pcm", "stream": True}
         if instructions:
             body["instructions"] = instructions
+        # 连接 3 秒连不上就放弃（服务不在时别干等 120 秒压住整条语音队列），读流仍给 120 秒
         resp = _qwen3_session.post(url, json=body,
-            stream=True, timeout=120)
+            stream=True, timeout=(3, 120))
         resp.raise_for_status()
         for chunk in resp.iter_content(chunk_size=4800):
             if chunk:
