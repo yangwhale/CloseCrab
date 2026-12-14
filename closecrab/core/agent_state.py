@@ -168,6 +168,9 @@ class AgentState:
     #: 这一轮的日志 id（Firestore `logs/{id}`；没开库时是内存里的 `mem-…`）。App 拿它调
     #: `cc.turn.steps` 拉完整步骤。BotCore 在 `begin_turn` 之后设。
     log: str = ""
+    #: 这一轮的概括式短标题（「装 App 73992c3」），App 步骤页顶上那行。一轮开始时 BotCore 起后台任务
+    #: 调小模型生成（`core/turn_title.py`），回来才有 —— 空串＝还没有 / 生成失败，App 用截断规则兜底。
+    title: str = ""
 
     _pending_agent_tool: list = field(default_factory=list, repr=False)
     _by_tool_use: dict = field(default_factory=dict, repr=False)
@@ -179,6 +182,7 @@ class AgentState:
         self.task = task[:80]
         self.summary = ""
         self.log = ""
+        self.title = ""
         self.turn_active = True
         self.turn_started_at = now
         self.turn_ended_at = None
@@ -485,4 +489,6 @@ class AgentState:
             "unlinked": self.unlinked,
             # 这一轮的日志 id，App 拿它调 `cc.turn.steps`。空串＝不知道（老路径 / 后台回复那份）。
             "log": self.log,
+            # 这一轮的短标题（2026-12-14 晚）。空串＝还没生成好 / 失败，App 用截断兜底。
+            "title": self.title,
         }

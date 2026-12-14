@@ -287,6 +287,7 @@ _last_state_json: str | None = None
 _last_state_at: float = 0.0
 #: 上一份发出去的快照是哪一轮（`log`）。换轮的那一份不吃限频，见 `publish_state`。
 _last_state_log: str | None = None
+_last_state_title: str = ""
 #: 属性最快多久发一次。**不是画面流畅度旋钮，是信令预算** ——
 #: 属性走的是信令通道，跟音视频抢的不是同一条路，但房间里每个人都要收。
 _STATE_MIN_INTERVAL = 0.5
@@ -297,7 +298,7 @@ def publish_state(payload: dict) -> None:
 
     同样的内容不重发（属性是覆盖语义，重发只是白花一趟信令）。
     """
-    global _last_state_json, _last_state_at, _last_state_log
+    global _last_state_json, _last_state_at, _last_state_log, _last_state_title
     if not _connected or _loop is None or _loop.is_closed():
         return
     try:
@@ -318,10 +319,13 @@ def publish_state(payload: dict) -> None:
     # ⚠️ 换了一轮（`log` 变了）的第一份也不拦：被拦掉的中间态**没有补发**，要等下一次状态变化。
     #    上一轮刚收尾（那一下刚发过）、紧接着下一轮开始（Inbox 排队的消息就是这样），
     #    新一轮的 log / task 会被吞掉 —— App 步骤详情页就认不出新的一轮。（2026-12-14）
+    # ⚠️ 短标题（`title`）刚到的那一份也不拦：它是一轮里只来一次的后台结果，被拦掉就要等下一次状态变化才补上。
     log_id = payload.get("log")
-    if payload.get("on") and now - _last_state_at < _STATE_MIN_INTERVAL and log_id == _last_state_log:
+    title = payload.get("title") or ""
+    if (payload.get("on") and now - _last_state_at < _STATE_MIN_INTERVAL and log_id == _last_state_log
+            and title == _last_state_title):
         return
-    _last_state_json, _last_state_at, _last_state_log = key, now, log_id
+    _last_state_json, _last_state_at, _last_state_log, _last_state_title = key, now, log_id, title
     try:
         _loop.call_soon_threadsafe(_spawn_publish_state, text)
     except RuntimeError:
