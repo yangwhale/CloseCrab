@@ -30,6 +30,8 @@
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?}` | ✅ |
 | `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
 | `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10）|
+| `cc.reply.got` | `{fid}` | `{ok}`；fid 不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue`，2026-12-14）|
+| `cc.reply.done` | `{fid}` | 同上 | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
@@ -49,6 +51,11 @@ Firestore 那份同一个规则）。不鉴权（同 `cc.history`）。
 
 `cc.audio`（历史行的音频按需取回，详见下面 **§5b**）：RPC **只回执**，音频本身随后用字节流（topic `cc.audio`）发给调用方 ——
 RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子行的 `voice_ref`），`kind=reply` 的 `ref` 是 fid（`ccr-<fid>`）。
+
+`cc.reply.got` / `cc.reply.done`（回复语音本地按序播放，2026-12-14，设计见 `docs/voice-reply-pipeline.md`）：
+App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘回 `got`；服务端轮到这段时，房间里**每台** App 都回过 got
+才发 `cc.reply.turn mode=local`（否则 live 照旧推流）。App 本地播完 / 放弃这段回 `done`，服务端才轮下一段
+（等不到的上限 ＝ 音频时长 ＋ 15 秒）。只认 App identity。**老 App 不回 got ⇒ 永远 live，跟原来一样。**
 
 ⚠️ **这六个现在有三个消费者，不是一个**（2026-09-22 23:39 加第二个，2026-11-30 加第三个）：
 
@@ -104,6 +111,8 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 |---|---|---|---|
 | `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。**子 agent 的包 `log` 是派它的那一轮**，不一定是正在跑的这一轮：后台子 agent 在那一轮结束后、或下一轮里接着发的步骤，`log` 仍指派它的那一轮、`n` 接着那一轮往下数（2026-12-14 晚起；以前这些步骤一律丢掉）。字段表见 `bot-state-protocol.md` |
 | `cc.reply.meta` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，紧挨在那条 `lk.transcription` **之前**发，reliable，发给所有人） | 客户端（`CCBotStatus` → `CCReplyMeta`） | 一条 bot 回复（`ccr-<fid>`）的附加信息：`{"v":1, "fid", "queued", "log"?}`。`log` ＝ 这条回复属于哪一轮（日志 id，同 `cc.bot.state.log`）；**`""` ＝ 明说不属于任何一轮**（后台子 agent 跑完的回报、提示），**缺键 ＝ 服务端不知道**（老调用方）。`queued: true` ＝ 声音还在播放器里排队。App 拿 `log` 把回复挂到那一轮的「步骤」图标上（不再按到达先后猜），拿 `queued` 先画「待播」。另发一包是因为 App 的 SDK 读不到 `lk.transcription` 的 attributes（2026-12-14 加，见下面 ⚠️ 文字不等语音） |
+| `cc.reply.turn` | `<房间名>-speaker`（`livekit_out.publish_reply_turn`，`discord_voice_sidecar._play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
+| `cc.reply.stop` | `<房间名>-speaker`（`livekit_out.publish_reply_stop`，打断 / 「停」时，`discord_voice_sidecar._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
@@ -171,7 +180,7 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 | topic | 谁发 | 谁收 | 含义 | 客户端 |
 |---|---|---|---|---|
 | `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），以及 Apple Watch 大按钮（手表自己录 → WatchConnectivity 先走 `sendMessage` 带数据的快通道、短重试，不行才退 `transferFile` → 手机 `CCWatchLink.relayVoice` 按 clip id 去重后转发）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（AAC 单声道 `audio/mp4`，`.m4a`；手机录 48 kHz / 64 kbps，手表录 16 kHz / 24 kbps 好塞进快通道）。字节流 id ＝ App 的 clip id，`cc.voice.transcript` 按它回结果 | ✅ |
-| `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（**无损 ALAC**，采样率 / 声道 / 位深照落盘 PCM 原样 ＝ 48 kHz 立体声 16 bit，约 43 KB/s；`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串） | ✅ |
+| `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（**无损 ALAC**，采样率 / 声道 / 位深照落盘 PCM 原样 ＝ 48 kHz 立体声 16 bit，约 43 KB/s；`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串）；2026-12-14 起另带 `seq`（同 `cc.reply.turn.seq`）、`pre`（`"1"` ＝ 合成流水线一合成完就提前推的，还没轮到播 —— `livekit_out.publish_reply_audio_pcm`；新 App 写完盘回 RPC `cc.reply.got`）。老 App 不认新键，照样存 | ✅ |
 
 | `cc.audio` | `<房间名>-speaker`（`app_audio.register_audio_rpc` 里，`cc.audio` RPC 回执 ok 之后）；`destinationIdentities = [调用方]` | 客户端（`CCHistoryAudio`） | 历史行的一段音频（2026-12-10）。名字 `<ref><后缀>`；attributes `kind`（voice / reply）、`ref`、`mime`。voice ＝ App 录的原件原样（多为 `audio/mp4` AAC）；reply ＝ 从播放器重播缓存现编的 ALAC m4a（跟 `cc.reply-audio` 同一个编码）。**可能比 RPC 回执先到**，客户端收到就落盘，回执后看文件在不在 | ✅ |
 

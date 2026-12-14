@@ -300,6 +300,9 @@ class _SpeakItem:
     is_reply: bool = False  # True = 最终回复 (fid 非空), False = hint/opener
     enqueue_time: float = 0.0  # monotonic 入队时间，测排队延迟
     backend: str = ""  # 指定 TTS 后端 (qwen3/gemini/cloud_tts)，空=用默认
+    # 2026-12-14：正式回复一入队就交给合成流水线（`tts_pipeline`），这里挂着它的合成任务。
+    # 轮到它播时直接读任务里的块：还在合成就边读边播（首字延迟不变），合成完了就一口气喂。
+    job: object = None
 
 _speak_queue: "asyncio.Queue[_SpeakItem] | None" = None
 _speak_consumer_task: "asyncio.Task | None" = None
@@ -2207,6 +2210,12 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     from . import playback
     from .gemini_tts import normalize_tts_tags
 
+    # 正式回复入队时已经交给合成流水线了（`_submit_reply_job`）：轮到它就按合成进度播（见 `_play_job`）。
+    job = _pipeline.get(fid) if (fid and _pipeline is not None) else None
+    if job is not None:
+        await _play_job(job)
+        return
+
     # 把「会让人听不见」的标签换掉。**必须在这里也做一次** ——
     # qwen3 那条路下面直接拿 `text` 去 `_split_by_emotion`，不走
     # `_clean_text_for_tts`，只在那边挂等于漏掉一整个后端。
@@ -2335,6 +2344,198 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
         await playback.wait_playout(wrote / 4 / 48000 + 10.0)
 
 
+# ─── 回复语音合成流水线（2026-12-14，设计见 docs/voice-reply-pipeline.md）──────────────────
+#
+# 原来 `_speak_consumer` 是「合成一段 → 播完 → 再合成下一段」：第 N 段的合成要等第 N-1 段播完，
+# 12-14 15:30 一段 TTS 卡了 258 秒，后面所有段的合成和完整音频推送全被压住。
+# 现在正式回复一入队（`_enqueue_speak`）就交给流水线合成（同时最多 2 段，单段卡死只废它自己），
+# 合成完立刻把完整音频推给 App；consumer 仍然串行，只决定**轮到谁播、怎么播**（`_play_job`）。
+
+_pipeline = None            # tts_pipeline.SynthPipeline，只在语音线程的 loop 里建 / 用
+_pipeline_loop = None
+#: 回复的序号。从启动时的毫秒时间起跳，重启后也比之前的大（App 按它排先后、打日志）。
+_reply_seq = int(time.time() * 1000)
+
+
+async def _tts_pcm_stream(text: str, backend: str = ""):
+    """按后端合成，逐块 yield 48k/立体声/s16 PCM。`_do_speak` 和合成流水线共用这一份分派。"""
+    tts_backend = (backend or _tts_backend_override()
+                   or os.environ.get("DISCORD_TTS_BACKEND", "gemini"))
+    if tts_backend == "qwen3":
+        for instruct, seg_text in _split_by_emotion(text):
+            state = None
+            async for pcm24 in _qwen3_tts_stream(seg_text, instructions=instruct):
+                pcm48, state = audioop.ratecv(pcm24, 2, 1, 24000, 48000, state)
+                yield audioop.tostereo(pcm48, 2, 1, 1)
+    elif tts_backend == "cloud_tts":
+        async for stereo in _cloud_tts_stream(text):
+            yield stereo
+    else:
+        async for stereo in _gemini_tts_stream(text):
+            yield stereo
+
+
+def _synth_job_stream(job):  # noqa: ANN001
+    from .gemini_tts import normalize_tts_tags
+    return _tts_pcm_stream(normalize_tts_tags(job.text), job.backend)
+
+
+async def _on_synth_done(job) -> None:  # noqa: ANN001
+    """一段合成完（或失败）：有音频就马上推给 App 本地存着，不等轮到它播。"""
+    if not job.ok:
+        return
+    try:
+        from . import livekit_out
+        if livekit_out.is_connected():
+            livekit_out.publish_reply_audio_pcm(job.fid, job.pcm(), job.seq)
+    except Exception:
+        log.warning("提前推回复音频调度失败 fid=%s", job.fid, exc_info=True)
+
+
+def _get_pipeline():
+    """【语音线程 loop 内】流水线单例。loop 换了（语音线程重启）就重建。"""
+    global _pipeline, _pipeline_loop
+    from . import tts_pipeline
+    loop = asyncio.get_running_loop()
+    if _pipeline is None or _pipeline_loop is not loop:
+        _pipeline = tts_pipeline.SynthPipeline(_synth_job_stream, on_done=_on_synth_done)
+        _pipeline_loop = loop
+    return _pipeline
+
+
+def _submit_reply_job(text: str, fid: str, backend: str = ""):
+    """【语音线程 loop 内】正式回复入队的那一刻开始合成。"""
+    global _reply_seq
+    from . import tts_pipeline
+    _reply_seq += 1
+    job = tts_pipeline.SynthJob(fid, text, _reply_seq, backend)
+    _get_pipeline().submit(job)
+    log.info("TTS 流水线收下 fid=%s seq=%d (%dc)", fid, job.seq, len(text))
+    return job
+
+
+def _cancel_reply_jobs(reason: str = "") -> int:
+    """【语音线程 loop 内】打断：取消所有没合成完的段，并告诉 App 停掉本地播放、丢掉排着的段。"""
+    n = 0
+    p = _pipeline
+    if p is not None:
+        try:
+            n = p.cancel_all(reason)
+        except Exception:
+            log.exception("取消合成任务失败")
+    try:
+        from . import livekit_out
+        livekit_out.publish_reply_stop(_reply_seq)
+    except Exception:
+        log.debug("通知 App 停本地播放失败", exc_info=True)
+    return n
+
+
+#: App 本地播一段时，服务端最多等它多久（音频时长之外）。等不到就接着轮下一段（App 那边会排着）。
+_LOCAL_DONE_GRACE_S = 15.0
+
+
+async def _play_job(job) -> None:  # noqa: ANN001
+    """轮到一段正式回复了。顺序由这个串行 consumer 定，怎么播看这段合成到哪了：
+
+    - 合成失败（无语音）→ 告诉 App `none`，跳过，后面照常。
+    - 合成完、而且房间里每个 App 都已经把完整音频存进本地（`livekit_out.local_ready`）→ `local`：
+      LiveKit 这一路不推流，App 播本地文件；等 App 回 `cc.reply.done`（上限＝时长＋15 秒）。
+    - 否则（还在合成 / 有老 App / App 还没回 got）→ `live`：照旧边合成边推流（Chris 12-14 17:26：
+      「当前要播的这一段，用直播流以最快速度发出去」）。
+
+    Discord / Zello 不管哪种都照旧实时播；只有 LiveKit 这一路在 `local` 时让出来。
+    """
+    import time as _time
+    global _tts_active, _tts_interrupted
+    from . import livekit_out, playback
+
+    fid = job.fid
+    t_start = _time.monotonic()
+    _tts_interrupted = False
+    if job.finished and not job.ok:
+        log.warning("TTS 跳过 fid=%s seq=%d：合成失败（%s），这段无语音", fid, job.seq, job.reason)
+        livekit_out.publish_reply_turn(fid, job.seq, "none")
+        _forget_job(job)
+        return
+    local = bool(job.finished and job.ok and livekit_out.local_ready(fid))
+    mode = "local" if local else "live"
+    livekit_out.publish_reply_turn(fid, job.seq, mode)
+    log.info("TTS 轮到 fid=%s seq=%d → %s（合成%s）", fid, job.seq, mode,
+             "完了" if job.finished else "中")
+
+    _get_persistent_source()          # 先把 py-cord 那边唤醒，出口判在线要用
+    playback.suppress_livekit(local)
+    try:
+        outs = playback.outlets()
+        wrote = 0
+        if any(outs.values()):
+            log.info("TTS 出口: discord=%s zello=%s livekit=%s", outs["discord"], outs["zello"],
+                     outs["livekit"])
+            try:
+                os.makedirs(_BUF_DIR, exist_ok=True)
+                _maybe_gc_buf_dir()
+                _maybe_gc_tts_cache()
+            except Exception:
+                log.exception("准备 buffer 目录失败: %s", _BUF_DIR)
+            if not playback.begin(fid):
+                log.warning("开播失败 fid=%r，跳过这条", fid)
+                return
+            _tts_active = True
+            t_first = None
+            try:
+                async for pcm in job.chunks():
+                    if _tts_interrupted:
+                        break
+                    if t_first is None:
+                        t_first = _time.monotonic()
+                        log.info("TTS 延迟: 首帧=%.0fms (轮到→首帧PCM), %dc, %s",
+                                 (t_first - t_start) * 1000, len(job.text), job.text[:30])
+                        _get_persistent_source()
+                    playback.feed(pcm)
+                    wrote += len(pcm)
+            finally:
+                playback.end()
+                if _tts_interrupted:
+                    playback.stop()
+                _tts_active = False
+            if job.finished and not job.ok and wrote == 0:
+                livekit_out.publish_reply_turn(fid, job.seq, "none")
+            if wrote > 0 and not _tts_interrupted:
+                await playback.wait_playout(wrote / 4 / 48000 + 10.0)
+        elif local:
+            # 没有实时出口：播放器不经手，重播 / 历史取回要的落盘文件这里补写一份。
+            _write_buf_file(fid, job.pcm())
+        if local and not _tts_interrupted:
+            why = await livekit_out.wait_local_done(
+                fid, job.duration + _LOCAL_DONE_GRACE_S, cancelled=lambda: _tts_interrupted)
+            log.info("TTS App 本地播 fid=%s seq=%d 结束: %s (%.1fs 音频, 等了 %.1fs)",
+                     fid, job.seq, why, job.duration, _time.monotonic() - t_start)
+    finally:
+        playback.suppress_livekit(False)
+        _forget_job(job)
+
+
+def _forget_job(job) -> None:  # noqa: ANN001
+    p = _pipeline
+    if p is not None:
+        p.forget(job.fid)
+
+
+def _write_buf_file(fid: str, pcm: bytes) -> None:
+    """把一段完整 PCM 写成 `_buf_path(fid)`（跟播放器落盘的同一个格式），失败只记一笔。"""
+    if not fid or not pcm or not _FID_RE.match(fid):
+        return
+    try:
+        os.makedirs(_BUF_DIR, exist_ok=True)
+        tmp = _buf_path(fid) + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(pcm)
+        os.replace(tmp, _buf_path(fid))
+    except Exception:
+        log.warning("回复音频落盘失败 fid=%s", fid, exc_info=True)
+
+
 _current_speak_task: "asyncio.Task | None" = None
 
 
@@ -2439,11 +2640,14 @@ async def _enqueue_speak(text: str, fid: str = "", backend: str = ""):
         if not ok:
             log.info("TTS 丢弃 hint（%s）: %s", why, text[:30])
             return
+    job = None
     if is_reply:
         _flush_hints_from_queue()
+        job = _submit_reply_job(text, fid, backend)
     import time as _time
     _speak_queue.put_nowait(_SpeakItem(text=text, fid=fid, is_reply=is_reply,
-                                       enqueue_time=_time.monotonic(), backend=backend))
+                                       enqueue_time=_time.monotonic(), backend=backend,
+                                       job=job))
     tag = "reply" if is_reply else "hint"
     log.debug("TTS 入队 (%s, qsize=%d): %s", tag, _speak_queue.qsize(), text[:30])
 
@@ -2719,7 +2923,8 @@ def _drain_speak_queue(reason: str = "") -> None:
                 dropped += 1
             except asyncio.QueueEmpty:
                 break
-    log.info("barge-in(%s): 停播 + 丢弃队列 %d 条", reason or "?", dropped)
+    cancelled = _cancel_reply_jobs(reason or "barge-in")
+    log.info("barge-in(%s): 停播 + 丢弃队列 %d 条 + 取消合成 %d 段", reason or "?", dropped, cancelled)
 
 
 def pause_stream() -> bool:
@@ -3077,6 +3282,7 @@ def _get_audio_output_class():
                         break
                 if flushed:
                     log.info("barge-in: 清空队列 %d 条 (hint+reply)", flushed)
+            _cancel_reply_jobs("barge-in(语音通话)")
             src = _get_persistent_source()
             if src is not None:
                 src.clear()

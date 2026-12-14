@@ -1058,6 +1058,251 @@ def publish_reply_audio(fid: str, pcm_path: str) -> None:
         log.debug("livekit loop 已关，回复音频不发 fid=%s", fid)
 
 
+# ── 回复语音提前推 ＋ App 本地按序播放（2026-12-14，设计见 docs/voice-reply-pipeline.md）──────────
+#
+# 合成流水线（`tts_pipeline`）每合成完一段就调 `publish_reply_audio_pcm` 把完整音频推给 App
+# （跟上面 `cc.reply-audio` 同一个 topic，多带 `seq` / `pre`）。新 App 写完盘回 RPC `cc.reply.got`。
+# 轮到这段播时，服务端串行 consumer 问 `local_ready(fid)`：房间里每个 App 都回过 got → 发
+# `cc.reply.turn {mode:"local"}`，这一路不推流，等 App 回 `cc.reply.done`；否则 `mode:"live"` 照旧推流。
+# 老 App 不回 got ⇒ 永远 live，跟原来一样。
+
+REPLY_TURN_TOPIC = "cc.reply.turn"
+REPLY_STOP_TOPIC = "cc.reply.stop"
+_REPLY_RPC_GOT = "cc.reply.got"
+_REPLY_RPC_DONE = "cc.reply.done"
+#: 记最近多少段的 got / done（按 fid）。
+_REPLY_ACK_KEEP = 200
+
+_ack_lock = threading.Lock()
+_got: dict[str, set[str]] = {}      # fid → 回过 got 的 App identity
+_done: dict[str, set[str]] = {}     # fid → 回过 done 的 App identity
+
+
+def _ack(book: dict, fid: str, who: str) -> None:
+    with _ack_lock:
+        book.setdefault(fid, set()).add(who)
+        while len(book) > _REPLY_ACK_KEEP:
+            book.pop(next(iter(book)))
+
+
+def note_reply_got(fid: str, who: str) -> None:
+    """App `who` 已把 `fid` 的完整音频写进本地（RPC `cc.reply.got`）。"""
+    if fid and who:
+        _ack(_got, fid, who)
+
+
+def note_reply_done(fid: str, who: str) -> None:
+    """App `who` 本地播完 / 放弃了 `fid`（RPC `cc.reply.done`）。"""
+    if fid and who:
+        _ack(_done, fid, who)
+
+
+def forget_reply_acks() -> None:
+    with _ack_lock:
+        _got.clear()
+        _done.clear()
+
+
+def _current_apps() -> list[str]:
+    room = _room
+    if room is None or not _connected:
+        return []
+    return _app_identities(room)
+
+
+def local_ready(fid: str) -> bool:
+    """这段能交给 App 本地播吗：连着、没挂数字人、房间里有 App、**每个** App 都回过 got。
+
+    有一个老 App（不会回 got）或者还没写完盘的，就是 False —— 照旧推流，谁都不落下。
+    """
+    if not fid or not _connected or _sink is not None:
+        return False
+    apps = _current_apps()
+    if not apps:
+        return False
+    with _ack_lock:
+        got = set(_got.get(fid, ()))
+    return all(a in got for a in apps)
+
+
+async def wait_local_done(fid: str, timeout: float, *, poll: float = 0.1,
+                          cancelled=lambda: False) -> str:  # noqa: ANN001
+    """【任意 loop】等 App 把 `fid` 本地播完。返回结束原因：done / no_app / timeout / cancelled。
+
+    房间里的 App 全回了 done、或者一个 App 都不在了（断线 / 走了，没人可等）就返回。
+    """
+    t0 = time.monotonic()
+    while True:
+        if cancelled():
+            return "cancelled"
+        apps = _current_apps()
+        if not apps:
+            return "no_app"
+        with _ack_lock:
+            done = set(_done.get(fid, ()))
+        if all(a in done for a in apps):
+            return "done"
+        if time.monotonic() - t0 >= timeout:
+            return "timeout"
+        await asyncio.sleep(poll)
+
+
+def reply_turn_payload(fid: str, seq: int, mode: str) -> dict:
+    """`cc.reply.turn` 的内容。mode：local（App 播本地）/ live（听推流）/ none（这段没有语音，跳过）。"""
+    return {"v": 1, "fid": fid, "seq": int(seq), "mode": mode}
+
+
+def _publish_reliable(topic: str, payload: dict) -> bool:
+    """【任意线程】发一包 reliable 数据给房间里的 App。没连上返回 False。"""
+    if not _connected or _loop is None or _loop.is_closed():
+        return False
+    data = _json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    async def _do() -> None:
+        room = _room
+        if room is None:
+            return
+        try:
+            await room.local_participant.publish_data(data, reliable=True, topic=topic)
+        except Exception as e:  # noqa: BLE001
+            log.warning("发 %s 失败: %s", topic, e)
+
+    try:
+        _loop.call_soon_threadsafe(lambda: _loop.create_task(_do()) if _room is not None else None)
+        return True
+    except RuntimeError:
+        return False
+
+
+def publish_reply_turn(fid: str, seq: int, mode: str) -> bool:
+    """轮到这段了，告诉 App 怎么播。"""
+    return _publish_reliable(REPLY_TURN_TOPIC, reply_turn_payload(fid, seq, mode))
+
+
+def publish_reply_stop(seq: int) -> bool:
+    """打断：`seq` 及以前的段全部作废，App 停本地播放、丢掉排着的。"""
+    return _publish_reliable(REPLY_STOP_TOPIC, {"v": 1, "seq": int(seq)})
+
+
+def reply_audio_attributes(fid: str, duration: float, seq: int | None = None,
+                           pre: bool = False) -> dict[str, str]:
+    """`cc.reply-audio` 的 attributes：老的 fid / duration ＋ 新的 seq / pre（提前推）。"""
+    a = _reply_audio_attributes(fid, duration)
+    if seq is not None:
+        a["seq"] = str(int(seq))
+    if pre:
+        a["pre"] = "1"
+    return a
+
+
+def _encode_reply_m4a_bytes(pcm: bytes) -> bytes | None:
+    """【阻塞，放 executor 里跑】内存里的 PCM 编成 m4a：先落临时文件，再复用 `_encode_reply_m4a`。
+
+    不落到 `_buf_path(fid)`：那个文件是统一播放器轮到这段时用 `w+b` 重写的，编码读到一半会被截断。"""
+    fd, src = tempfile.mkstemp(prefix="cc-reply-", suffix=".pcm")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(pcm)
+        return _encode_reply_m4a(src)
+    except Exception as e:  # noqa: BLE001
+        log.warning("回复音频落临时文件失败: %s", e)
+        return None
+    finally:
+        try:
+            os.remove(src)
+        except OSError:
+            pass
+
+
+async def _send_reply_audio_pcm(fid: str, pcm: bytes, seq: int) -> bool:
+    room = _room
+    if room is None or not _connected:
+        return False
+    if not _app_identities(room):
+        log.debug("房间里没有 app，提前推的回复音频不发 fid=%s", fid)
+        return False
+    duration = len(pcm) / _REPLY_AUDIO_SRC_BPS
+    data = await asyncio.get_running_loop().run_in_executor(None, _encode_reply_m4a_bytes, pcm)
+    if not data:
+        return False
+    if len(data) > _REPLY_AUDIO_MAX_BYTES:
+        log.warning("回复音频太大不发 fid=%s: %d 字节 (%.0fs)", fid, len(data), duration)
+        return False
+    room = _room
+    if room is None or not _connected:
+        return False
+    dests = _app_identities(room)          # 编码期间可能有人进出，取最新的
+    if not dests:
+        return False
+    try:
+        writer = await room.local_participant.stream_bytes(
+            f"{fid}.m4a", total_size=len(data), mime_type="audio/mp4",
+            attributes=reply_audio_attributes(fid, duration, seq, pre=True),
+            destination_identities=dests, topic=_REPLY_AUDIO_TOPIC)
+        await writer.write(data)
+        await writer.aclose()
+    except Exception as e:  # noqa: BLE001
+        log.warning("提前推回复音频失败 fid=%s: %s", fid, e)
+        return False
+    log.info("回复音频已提前推 App fid=%s seq=%d: %.1fs → %d KB, %d 个接收方",
+             fid, seq, duration, len(data) // 1024, len(dests))
+    return True
+
+
+def publish_reply_audio_pcm(fid: str, pcm: bytes, seq: int) -> bool:
+    """【任意线程】合成完的一段（内存里的 48k/立体声/s16 PCM）编成 m4a 推给 App。fire-and-forget。"""
+    if not fid or not _REPLY_AUDIO_FID_RE.match(fid) or not pcm:
+        return False
+    if not _connected or _loop is None or _loop.is_closed():
+        return False
+
+    def _spawn() -> None:
+        if _room is None or _loop is None:
+            return
+        task = _loop.create_task(_send_reply_audio_pcm(fid, pcm, seq))
+        _reply_audio_tasks.add(task)
+        task.add_done_callback(_reply_audio_tasks.discard)
+
+    try:
+        _loop.call_soon_threadsafe(_spawn)
+        return True
+    except RuntimeError:
+        return False
+
+
+def _register_reply_rpc(room) -> None:  # noqa: ANN001
+    """App → bot：`cc.reply.got {fid}`（完整音频写盘了）、`cc.reply.done {fid}`（本地播完 / 放弃）。"""
+
+    def _fid_of(data) -> str:  # noqa: ANN001
+        try:
+            fid = str((_json.loads(data.payload or "{}") or {}).get("fid", "") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+        return fid if _REPLY_AUDIO_FID_RE.match(fid) else ""
+
+    async def _got_rpc(data) -> str:  # noqa: ANN001
+        fid = _fid_of(data)
+        who = str(getattr(data, "caller_identity", "") or "")
+        if not fid or not _app_sender_ok(who):
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        note_reply_got(fid, who)
+        return _json.dumps({"ok": True})
+
+    async def _done_rpc(data) -> str:  # noqa: ANN001
+        fid = _fid_of(data)
+        who = str(getattr(data, "caller_identity", "") or "")
+        if not fid or not _app_sender_ok(who):
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        note_reply_done(fid, who)
+        return _json.dumps({"ok": True})
+
+    for name, fn in ((_REPLY_RPC_GOT, _got_rpc), (_REPLY_RPC_DONE, _done_rpc)):
+        try:
+            room.local_participant.register_rpc_method(name, fn)
+        except Exception:  # noqa: BLE001
+            log.exception("注册 RPC 失败: %s", name)
+
+
 async def _session(cfg: dict, identity: str) -> None:
     """连一次房间，推到断为止。断开就正常返回，由 `_run` 决定要不要再连。"""
     global _room, _source, _track, _connected
@@ -1092,6 +1337,8 @@ async def _session(cfg: dict, identity: str) -> None:
     register_turn_steps_rpc(room)
     # 历史行的音频按需取回（补拉出来的语音 / 回复行点播放时，见 `app_audio`）。
     app_audio.register_audio_rpc(room)
+    # 回复语音本地按序播放：App 回 got / done（见 `_register_reply_rpc`）。
+    _register_reply_rpc(room)
     # App → bot 那一半（`lk.chat` / `cc.voice`）由 LiveKit 通道挂进来，见 `add_room_handler`。
     _run_room_handlers(room)
     # 数字人：读客户端开关 → 要开就派一个进来，并把 TTS 音频改道给它。
