@@ -12,7 +12,7 @@ jarvis bot.log 00:37（UTC）：fid=1a27721e741 713 字，第 4/5 批 Gemini 返
      重放那次时间线（劈开重合成 25 秒没有新音频），前台、后台两种都得合成完整。
   2. 阈值分前台 / 后台：没人等时放宽到 3 倍。
   3. 真卡住：已合成的批照用，没念完的半批丢掉，断点记成「第几个字起」；轮到播时走直播流从断点补到最后一个字，
-     补完把完整音频推 App；补不全推一份标了 incomplete 的。
+     补完把完整音频推 App；补不全**不推**（Chris 12-15 09:08），重播缓存里的半截也删掉。
   4. 缺字的段不提前推 App、不本地播；某批彻底合成不出来不再跳过它往下念。
 """
 import asyncio
@@ -335,8 +335,8 @@ def test_partial_batch_trimmed_to_last_complete_batch():
 def _capture_push(side, monkeypatch):
     pushes = []
     monkeypatch.setattr(side.M, "publish_reply_audio_pcm",
-                        lambda fid, pcm, seq, what="提前推", incomplete=False:
-                        pushes.append((fid, len(pcm), what, incomplete)) or True)
+                        lambda fid, pcm, seq, what="提前推":
+                        pushes.append((fid, len(pcm), what)) or True)
     return pushes
 
 
@@ -370,7 +370,7 @@ def test_real_stall_is_completed_live_from_the_breakpoint(gem, side, monkeypatch
     assert ("turn", "st1", "live") in side.ev, "缺字的段不本地播，走直播"
     assert _close(sum(feeds), want), "直播流念到最后一个字"
     assert len(pushes) == 1 and pushes[0][0] == "st1" and _close(pushes[0][1], want) \
-        and pushes[0][2:] == ("补完后推", False), f"缺字时不提前推；补完推完整版（App 加框）：{pushes}"
+        and pushes[0][2] == "补完后推", f"缺字时不提前推；补完推完整版（App 加框）：{pushes}"
     assert f"从第 {miss_from} 字开始走直播流接着合成" in caplog.text
 
 
@@ -394,17 +394,27 @@ def test_stall_while_live_is_completed_in_the_same_turn(gem, side, monkeypatch):
     run(go())
     assert ("turn", "lv1", "live") in side.ev
     assert _close(sum(feeds), want)
-    assert len(pushes) == 1 and _close(pushes[0][1], want) and pushes[0][2:] == ("补完后推", False), pushes
+    assert len(pushes) == 1 and _close(pushes[0][1], want) and pushes[0][2] == "补完后推", pushes
 
 
-def test_completion_fails_too_marks_incomplete(gem, side, monkeypatch, caplog):
-    """补也补不出来（那一批永远 0 字节、Qwen3 也连不上）：已合成的照常播，推一份标了 incomplete 的给 App，日志写清断点。"""
+def _fake_buf(side, fid):
+    """播放器直播时会把喂进去的 PCM 落到 `_buf_path(fid)`；测试里播放器是假的，先放一个文件代替。"""
+    path = side.D._buf_path(fid)
+    with open(path, "wb") as f:
+        f.write(b"\x01" * 100)
+    return path
+
+
+def test_completion_fails_too_is_not_pushed(gem, side, monkeypatch, caplog):
+    """补也补不出来（那一批永远 0 字节、Qwen3 也连不上）：已合成的照常播，**不推 App**（App 上不出框，
+    Chris 12-15 09:08「音频不完整，你推它干啥」），重播缓存里的半截删掉，WARNING 写清断点、轮数、原因。"""
     D = gem.D
     text = _sentences(20, mark_at=12)
     gem.fake.dead("甲")
     pushes = _capture_push(side, monkeypatch)
     feeds = []
     monkeypatch.setattr(side.P, "feed", lambda pcm: feeds.append(len(pcm)))
+    buf = _fake_buf(side, "dd1")
     import logging
     caplog.set_level(logging.INFO)
 
@@ -420,9 +430,77 @@ def test_completion_fails_too_marks_incomplete(gem, side, monkeypatch, caplog):
     j, (miss_from, nb) = run(go())
     assert miss_from > 0 and nb > 0, "合成不出来的那批之前的照常保留"
     assert sum(feeds) >= nb, "前面合成好的照常播（补的那轮会把坏批前面能念的再念出来）"
-    assert len(pushes) == 1 and pushes[0][1] == sum(feeds) and pushes[0][2:] == ("补不全推", True), pushes
+    assert pushes == [], f"补不全不推 App：{pushes}"
+    assert not os.path.exists(buf), "半截的重播缓存删掉，cc.audio 取不走"
     assert f"从第 {miss_from} 字开始走直播流接着合成" in caplog.text
-    assert "TTS 兜底失败" in caplog.text and "字起仍没念出来" in caplog.text
+    fail = [r for r in caplog.records if "TTS 兜底失败" in r.getMessage()]
+    assert len(fail) == 1 and fail[0].levelname == "WARNING", "补不全打一条 WARNING"
+    msg = fail[0].getMessage()
+    import re
+    assert "fid=dd1" in msg and "字起仍没念出来" in msg and re.search(r"补了 [12] 轮", msg) \
+        and re.search(r"原因：第 \d 轮.+没补完（.+）", msg) and "不推 App" in msg, msg
+
+
+def test_breakpoint_unknown_is_not_pushed(side, monkeypatch, caplog):
+    """断点不明（合成函数没报切批）：补不了，不推、删半截缓存，WARNING 说「断点不明」、补了 0 轮。"""
+    D = side.D
+    pushes = _capture_push(side, monkeypatch)
+    buf = _fake_buf(side, "nb1")
+    import logging
+    caplog.set_level(logging.INFO)
+
+    async def go():
+        j = T.SynthJob("nb1", "好。坏。", 2)
+        j._add(b"\x01" * 100)
+        j.incomplete = True
+        j._finish(T.DONE, "不完整")
+        await D._play_job(j)
+    run(go())
+    assert pushes == [] and not os.path.exists(buf)
+    msg = next(r.getMessage() for r in caplog.records if "TTS 兜底失败" in r.getMessage())
+    assert "补了 0 轮" in msg and "断点不明" in msg, msg
+
+
+def test_completed_live_keeps_buf_file(gem, side, monkeypatch):
+    """补完了的段：重播缓存（播放器落的整段）留着。"""
+    D = gem.D
+    text = _sentences(24, mark_at=14)
+    gem.fake.hang_once("甲")
+    _capture_push(side, monkeypatch)
+    buf = _fake_buf(side, "lv2")
+
+    async def go():
+        p = _pipeline(D, on_done=D._on_synth_done)
+        monkeypatch.setattr(D, "_pipeline", p)
+        monkeypatch.setattr(D, "_pipeline_loop", asyncio.get_running_loop())
+        j = p.submit(T.SynthJob("lv2", text, 8))
+        await D._play_job(j)
+    run(go())
+    assert os.path.exists(buf)
+
+
+def test_skipped_cut_job_does_not_write_half_buf(side, monkeypatch):
+    """截断了还没补就被跳过：不把半截写进重播缓存（原来 `_complete_buf_later` 照写 job.pcm()），已有的也删。"""
+    D = side.D
+    buf = _fake_buf(side, "sk1")
+
+    async def go():
+        j = T.SynthJob("sk1", "好。坏。", 2)
+        j.set_plan(["好。", "坏。"])
+        j._add(b"\x01" * 100)
+        j.piece_done(0)
+        j.missing_text, j.missing_from = "坏。", 2
+        j._finish(T.DONE, "不完整")
+        D._complete_buf_later(j)
+        await asyncio.sleep(0.05)
+        ok = T.SynthJob("sk2", "好。", 3)
+        ok._add(b"\x02" * 80)
+        ok._finish(T.DONE)
+        D._complete_buf_later(ok)
+        await asyncio.sleep(0.05)
+    run(go())
+    assert not os.path.exists(buf)
+    assert os.path.getsize(D._buf_path("sk2")) == 80, "完整的照写"
 
 
 def test_dead_batch_in_middle_stops_instead_of_skipping(gem):
@@ -485,7 +563,7 @@ def test_on_synth_done_pushes_complete_only_and_names_live(side, monkeypatch):
         for j in (a, b, c):
             await D._on_synth_done(j)
     run(go())
-    assert pushes == [("ok1", 100, "提前推", False), ("live1", 100, "直播段整段推", False)]
+    assert pushes == [("ok1", 100, "提前推"), ("live1", 100, "直播段整段推")]
 
 
 def test_incomplete_job_never_plays_local(side, monkeypatch):
@@ -504,8 +582,11 @@ def test_incomplete_job_never_plays_local(side, monkeypatch):
     assert side.ev[0] == ("turn", "cut2", "live")
 
 
-def test_reply_audio_attributes_incomplete_flag():
+def test_reply_audio_attributes_have_no_incomplete_flag():
+    """推出去的一律是完整音频，没有 incomplete 键（12-15 09:08 撤掉）；也不接受这个参数。"""
+    import inspect
     from closecrab.voice import livekit_out as M
-    a = M.reply_audio_attributes("f1", 3.0, 5, pre=True, incomplete=True)
-    assert a["incomplete"] == "1" and a["pre"] == "1" and a["fid"] == "f1"
-    assert "incomplete" not in M.reply_audio_attributes("f1", 3.0, 5, pre=True)
+    a = M.reply_audio_attributes("f1", 3.0, 5, pre=True)
+    assert a["pre"] == "1" and a["fid"] == "f1" and "incomplete" not in a
+    for fn in (M.reply_audio_attributes, M.publish_reply_audio_pcm, M._send_reply_audio_pcm):
+        assert "incomplete" not in inspect.signature(fn).parameters

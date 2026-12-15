@@ -2421,7 +2421,7 @@ async def _on_synth_done(job) -> None:  # noqa: ANN001
 
     直播段（正在播、边合成边推流的那段）也走这里：合成完立刻推整段，App 收到就给按钮加框，之后重播 / ±10 秒
     走本地。**缺字的（被截断、`job.complete` 为假）不推**：推了 App 就会回 got、加框，下次还可能本地播这半截 ——
-    等轮到它播、从断点补完以后由 `_play_job` 推完整版；补也补不全才推一份标了「不完整」的（12-15）。"""
+    等轮到它播、从断点补完以后由 `_play_job` 推完整版；补也补不全就不推（App 上没框，12-15）。"""
     if not job.ok:
         return
     if not job.complete:
@@ -2542,6 +2542,7 @@ async def _play_job(job) -> None:  # noqa: ANN001
                 playback.pause()
             _tts_active = True
             t_first = None
+            filled = False
             try:
                 async for pcm in job.chunks():
                     if _tts_interrupted or _skipping(fid):
@@ -2556,7 +2557,8 @@ async def _play_job(job) -> None:  # noqa: ANN001
                 # 合成被截断、缺了后半截：接着直播，从断点合成到最后一个字（12-15）。
                 if job.finished and not _tts_interrupted and not _skipping(fid) \
                         and (job.missing_text or job.incomplete):
-                    wrote += await _finish_missing(job)
+                    added, filled = await _finish_missing(job)
+                    wrote += added
             finally:
                 playback.end()
                 if _tts_interrupted:
@@ -2566,6 +2568,10 @@ async def _play_job(job) -> None:  # noqa: ANN001
                 livekit_out.publish_reply_turn(fid, job.seq, "none")
             if wrote > 0 and not _tts_interrupted and not _skipping(fid):
                 await playback.wait_playout(wrote / 4 / 48000 + 10.0, skip=lambda: _skipping(fid))
+            if job.finished and (job.missing_text or job.incomplete) and not filled and not _skipping(fid):
+                # 缺字的段没补完（补不全 / 补的时候被打断）：播放器边播边落的那份重播缓存只有半截，
+                # 播完删掉（见 `_drop_partial_buf_file`）。跳过的由下面 `_complete_buf_later` 管。
+                _drop_partial_buf_file(fid, "被打断" if _tts_interrupted else "补不全")
         elif local:
             # 没有实时出口：播放器不经手，重播 / 历史取回要的落盘文件这里补写一份。
             _write_buf_file(fid, job.pcm())
@@ -2600,22 +2606,24 @@ async def _play_job(job) -> None:  # noqa: ANN001
 _RESUME_ROUNDS = 2
 
 
-async def _finish_missing(job) -> int:  # noqa: ANN001
+async def _finish_missing(job) -> tuple[int, bool]:  # noqa: ANN001
     """【`_play_job` 内，播放器开着】这段合成被截断了：从断点接着合成、直接喂播放器，念到最后一个字。
 
-    补完了把**完整音频**（原来那截 ＋ 补的）推给 App（加框，之后重播 / seek 走本地）；补不全推一份标了
-    `incomplete` 的，App 在气泡上标「音频不完整」。返回补上的字节数。"""
+    补完了把**完整音频**（原来那截 ＋ 补的）推给 App（加框，之后重播 / seek 走本地）。
+    **补不全就不推**（Chris 12-15 09:08「音频不完整，你推它干啥，不用推」）：App 上这段没有框，
+    一眼就看得出这段有问题；只打一条 WARNING 写清断点、补了几轮、为什么补不全。
+    返回 (补上的字节数, 补完没有)；被打断 / 跳过时「补完没有」为 False，调用方另外看那两个状态。"""
     from . import livekit_out, playback
     fid = job.fid
     extra: list[bytes] = []
     text, start = job.missing_text, job.missing_from
     complete = False
-    if not text:
-        # 合成函数没报切批、断点不明（只有非 Gemini 的自定义后端会这样）：补不了，只能标不完整。
-        log.error("TTS 兜底 fid=%s：合成截断但断点不明，补不了 —— App 标音频不完整", fid)
+    rounds = 0
+    why = "合成截断但断点不明（合成函数没报切批），没法从断点续" if not text else ""
     for rnd in range(1, _RESUME_ROUNDS + 1):
         if not text:
             break
+        rounds = rnd
         log.warning("TTS 兜底 fid=%s seq=%d 第 %d 轮：从第 %d 字开始走直播流接着合成（%d 字，「%s…」）",
                     fid, job.seq, rnd, start, len(text), text[:20].replace("\n", " "))
         cont = tts_pipeline.SynthJob(f"{fid}-c{rnd}", text, job.seq, job.backend)
@@ -2630,33 +2638,57 @@ async def _finish_missing(job) -> int:  # noqa: ANN001
             if not cont.finished and cont.task is not None:
                 cont.task.cancel()          # 打断 / 跳过：补的那段也别再合成了
         if _tts_interrupted or _skipping(fid):
-            return sum(len(x) for x in extra)
+            return sum(len(x) for x in extra), False
         await cont.wait()
         if cont.complete:
             complete = True
             log.info("TTS 兜底 fid=%s：从第 %d 字起补完了（%.1fs 音频）", fid, start, cont.duration)
             break
         progressed = cont.done_pieces > 0
+        why = f"第 {rnd} 轮{'有进展但' if progressed else '一批都没合成出来，'}" \
+              f"没补完（{cont.reason or cont.state}）"
         if cont.missing_text:
             start, text = start + cont.missing_from, cont.missing_text
         else:
             text = ""                       # 补的那段断点不明：没法再续
+            why += "，且这轮断点不明，没法再续"
         if not progressed:
             break
+    else:
+        if not complete and text:
+            why += f"，{_RESUME_ROUNDS} 轮用完"
     added = sum(len(x) for x in extra)
-    full = job.pcm() + b"".join(extra)
     if not complete:
-        log.error("TTS 兜底失败 fid=%s seq=%d：从第 %d 字起仍没念出来（「%s…」）—— App 标音频不完整",
-                  fid, job.seq, start, (text or "?")[:20].replace("\n", " "))
-    if full:
-        try:
-            if livekit_out.is_connected():
-                livekit_out.publish_reply_audio_pcm(fid, full, job.seq,
-                                                    what="补完后推" if complete else "补不全推",
-                                                    incomplete=not complete)
-        except Exception:
-            log.warning("推补完的回复音频失败 fid=%s", fid, exc_info=True)
-    return added
+        log.warning("TTS 兜底失败 fid=%s seq=%d：从第 %d 字起仍没念出来（「%s…」），补了 %d 轮，原因：%s"
+                    " —— 不推 App（App 上不出框），重播缓存删掉",
+                    fid, job.seq, start, (text or "?")[:20].replace("\n", " "), rounds, why)
+        return added, False
+    full = job.pcm() + b"".join(extra)
+    try:
+        if livekit_out.is_connected():
+            livekit_out.publish_reply_audio_pcm(fid, full, job.seq, what="补完后推")
+    except Exception:
+        log.warning("推补完的回复音频失败 fid=%s", fid, exc_info=True)
+    return added, True
+
+
+def _drop_partial_buf_file(fid: str, why: str) -> None:
+    """删掉这段只有半截的重播缓存 `_buf_path(fid)`（12-15）。
+
+    播放器直播时边播边把喂进去的 PCM 落到这里；补不全 / 截断后被跳过的段，这个文件只有前半截。
+    留着它，`cc.audio`（新设备取历史回复音频，`app_audio.py`）会把半截当整段发给 App，App 写盘、加框 ——
+    正好绕过「补不全不推」。删掉后服务端重播 / `cc.audio` 都如实回「没有」。
+    在播完之后删（Linux 上删了也不影响已打开的读句柄，但播放中按重播要按路径找文件）。"""
+    path = _buf_path(fid)
+    if not path:
+        return
+    try:
+        os.unlink(path)
+        log.info("回复音频重播缓存删掉 fid=%s（%s，只有半截）", fid, why)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        log.warning("删半截重播缓存失败 fid=%s", fid, exc_info=True)
 
 
 def _forget_job(job) -> None:  # noqa: ANN001
@@ -2777,14 +2809,18 @@ def pending_reply_count() -> int:
 
 
 def _complete_buf_later(job) -> None:  # noqa: ANN001
-    """跳过 / 作废的段：等合成完把整段写进落盘文件（服务端重播用），推 App 由合成完成回调照常做。"""
+    """跳过 / 作废的段：等合成完把整段写进落盘文件（服务端重播用），推 App 由合成完成回调照常做。
+    缺字的段（截断、没补）不写，见 `_drop_partial_buf_file`。"""
     async def _go() -> None:
         try:
             await job.wait()
         except Exception:
             return
-        if job.ok:
+        if job.complete:
             _write_buf_file(job.fid, job.pcm())
+        elif job.missing_text or job.incomplete:
+            # 缺后半截（截断了还没补）：不写半截，播放器直播时落的那份也删掉，防 `cc.audio` 当整段取走（12-15）
+            _drop_partial_buf_file(job.fid, "截断后被跳过")
         _forget_job(job)
     try:
         asyncio.get_running_loop().create_task(_go())
