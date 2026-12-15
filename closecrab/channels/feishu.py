@@ -72,6 +72,7 @@ from .base import Channel
 from ..constants import G
 from ..core.types import UnifiedMessage
 from ..core.playback_commands import is_control_reply
+from ..core.step_format import split_channel_header
 from ..core.speech import SPEECH_SUMMARY, SPEECH_VOICE, extract_voice_file, extract_voice_summary
 from ..utils.stt import STTEngine, archive_voice_corpus
 from ..utils.text_chunking import chunk_text_for_outbound
@@ -4013,8 +4014,15 @@ class FeishuChannel(Channel):
                 except Exception:
                     log.debug("解除暂停失败（语音栈可能没起）", exc_info=True)
 
+            # 急刹车 / 文本指令 / 退出词都只看用户自己的正文：外部注入的合成消息（App 打字、
+            # 按住说话、Zello）开头带 `[channel: …][当前时间: …][from: …]` 头，不剥的话
+            # 「停」「/restart」的第一个词是 `[channel:`，一个都认不出。飞书原生消息没有这串头，不受影响。
+            # team 消息不剥（bot 间派活里一句带头的「停」不该急停）。
+            _ctl_header, _ctl_body = ("", raw_content.strip()) if is_team_msg \
+                else split_channel_header(raw_content)
+
             # 急刹车
-            is_stop, rest_content = _extract_stop_and_rest(raw_content)
+            is_stop, rest_content = _extract_stop_and_rest(_ctl_body)
             if is_stop:
                 pending = self._pending_input.get(user_key)
                 if pending and not pending.done():
@@ -4023,6 +4031,9 @@ class FeishuChannel(Channel):
                 if interrupted:
                     await self._async_send_text(chat_id, "⏹ 已中断。")
                     if rest_content:
+                        _ctl_body = rest_content
+                        # 注入消息的那串头接回去（跟没急停时交给模型的格式一样）
+                        rest_content = _ctl_header + rest_content
                         if is_team_msg:
                             content = f"[Teammate {sender_open_id} 的回复]\n\n{rest_content}"
                         elif chat_type == "p2p":
@@ -4041,14 +4052,14 @@ class FeishuChannel(Channel):
                 return
 
             # 文本指令处理
-            cmd = raw_content.strip().split()[0].lower() if raw_content.strip() else ""
+            cmd = _ctl_body.split()[0].lower() if _ctl_body else ""
             if cmd in _TEXT_COMMANDS:
-                arg = raw_content.strip()[len(cmd):].strip()
+                arg = _ctl_body[len(cmd):].strip()
                 await self._handle_text_command(cmd, user_key, chat_id, message_id, arg)
                 return
 
             # 退出命令
-            if raw_content.lower() in ("exit", "quit", "bye", "退出", "结束"):
+            if _ctl_body.lower() in ("exit", "quit", "bye", "退出", "结束"):
                 result = await self._core.end_session(user_key)
                 await self._async_send_text(chat_id, result or "Session ended.")
                 return
