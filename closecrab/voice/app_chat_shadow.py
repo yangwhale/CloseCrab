@@ -32,6 +32,8 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
                （后台子 agent 的回报等）。App 按它给回复挂「步骤」图标，不再按先后猜（2026-12-14）
     atts       （可缺）这一行带的附件，每项 `{id, kind, name, mime, size, w?, h?, cap?}` ——
                **只有元数据和引用，不存二进制、不存服务器路径**；内容按 id 用 `cc.file.get` 取（`app_files`，2026-12-14）
+    quote      （可缺）这一行引用了哪条（App「引用」第一期，2026-12-15）：`{id, from, name, kind, part?, text?, att?}`，
+               **只存预览**（text ≤ 200 字）、不存服务器路径；`text` 本身只有正文，不拼引用（`app_quote.preview`）
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
                App 记住见过的最大 seq，下次只要比它大的
 
@@ -148,7 +150,7 @@ class AppChatShadow:
 
     def record(self, line_id: str, side: str, source: str, text: str, *,
                voice_ref: str = "", log: Optional[str] = None,
-               atts: Optional[list] = None) -> Optional[dict]:
+               atts: Optional[list] = None, quote: Optional[dict] = None) -> Optional[dict]:
         """记一行。空文字 / 没 id 不记。返回记下的行（测试用）。永远不抛。
 
         `atts`：附件元数据（`app_files.public_att` 的输出）。这里再过一遍白名单键，
@@ -176,6 +178,9 @@ class AppChatShadow:
                 clean_atts = _clean_atts(atts)
                 if clean_atts:
                     row["atts"] = clean_atts
+                clean_quote = _clean_quote(quote)
+                if clean_quote:
+                    row["quote"] = clean_quote
                 # 同一个 id 再记一次（文字变了）：挪到最后、拿新 seq，App 下次补拉能拿到新版
                 self._lines = [r for r in self._lines if r["id"] != row["id"]]
                 self._lines.append(row)
@@ -243,6 +248,16 @@ class AppChatShadow:
         more = any(r["seq"] > last for r in lines)
         return {"ok": True, "lines": out, "more": more, "last_seq": last, "head_seq": head}
 
+    def get_line(self, line_id: str) -> Optional[dict]:
+        """按段 id 取内存里的一行（副本）；没有返回 None。引用时按 id 取原文用（`app_quote.source_text`）。"""
+        if not line_id:
+            return None
+        with self._lock:
+            for r in reversed(self._lines):
+                if r["id"] == line_id:
+                    return dict(r)
+        return None
+
     def wait_loaded(self, timeout: float = LOAD_WAIT) -> bool:
         return self._loaded.wait(timeout)
 
@@ -279,6 +294,9 @@ class AppChatShadow:
                     clean_atts = _clean_atts(r.get("atts"))
                     if clean_atts:
                         got[-1]["atts"] = clean_atts
+                    clean_quote = _clean_quote(r.get("quote"))
+                    if clean_quote:
+                        got[-1]["quote"] = clean_quote
             with self._lock:
                 mine = {r["id"] for r in self._lines}
                 merged = [r for r in got if r["id"] not in mine] + self._lines
@@ -415,6 +433,15 @@ def _clean_atts(atts) -> list:  # noqa: ANN001
     return out
 
 
+def _clean_quote(q) -> Optional[dict]:  # noqa: ANN001
+    """影子行 `quote` 的白名单（同 `_clean_atts` 的用意）：只留 `id from name kind part text att{id,kind,name}`，
+    text 截 200 字。服务器路径一律不进。"""
+    if not isinstance(q, dict):
+        return None
+    from .app_quote import preview
+    return preview(q)
+
+
 def _cut_to_fit(item: dict, room_bytes: int) -> dict:
     """单独一行就超预算：文字截到放得下（二分找最长前缀），标 `cut: true`。"""
     item = dict(item, cut=True)
@@ -464,12 +491,25 @@ def reset() -> None:
 
 
 def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "",
-           log: Optional[str] = None, atts: Optional[list] = None) -> Optional[dict]:
+           log: Optional[str] = None, atts: Optional[list] = None,
+           quote: Optional[dict] = None) -> Optional[dict]:
     """【任意线程】记一行。没配置（这个 bot 没开 LiveKit）就什么都不做。"""
     s = _shadow
     if s is None:
         return None
-    return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log, atts=atts)
+    return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log, atts=atts, quote=quote)
+
+
+def get_line(line_id: str) -> Optional[dict]:
+    """【任意线程】按段 id 取影子里的一行；没配置 / 没有返回 None。"""
+    s = _shadow
+    if s is None:
+        return None
+    try:
+        return s.get_line(line_id)
+    except Exception:  # noqa: BLE001
+        log.warning("影子按 id 取行失败", exc_info=True)
+        return None
 
 
 def register_history_rpc(room) -> None:  # noqa: ANN001

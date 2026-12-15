@@ -1880,6 +1880,12 @@ class FeishuChannel(Channel):
             line = f"📱🎤 CloseCrab 语音：{text}"
         else:
             line = f"📱 CloseCrab：{text}"
+        # App「引用」（2026-12-15）：飞书挂不了原生引用（这条不是飞书消息），下一行用文字写引了谁的什么
+        if msg.metadata.get("quote"):
+            from ..voice.app_quote import echo_line
+            echo = echo_line(msg.metadata["quote"])
+            if echo:
+                line = f"{line}\n{echo}"
         await self.send_message(chat_id, line)
 
     async def show_notice(self, user_key: str, text: str) -> None:

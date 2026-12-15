@@ -41,6 +41,14 @@ bot 回复里的 `<send-file>` 由 BotCore 剥出来、调 `send_files` 推回 A
 飞书同步过来的图（`[Attached …(saved at /tmp/…)]`）在 `show_user_message` 里登记进仓库，
 **路径不出服务器**：影子和 `lk.transcription` 里只有「[图片]」和附件元数据。协议见设计文档 §2。
 
+## 引用（2026-12-15，App「引用」第一期，设计稿 App 仓库 `docs/quote-design.md`）
+
+`cc.post` 多一个可缺字段 `quote`、`cc.voice` 的 attributes 多一个 `cc.quote`。交给 bot 的内容在 `[from: …]`
+后面、正文前面插一块 `[引用消息 · 你的回复]` ＋ `> ` 引用（跟飞书引用回复同一个格式）；引用文件 / 图片时插
+`[Attached …(saved at 绝对路径)]`，bot 能直接 Read。影子行带 `quote` 预览，别的 App 先收 `cc.line.quote`
+再收那行字。正文是急停词 / 口令 / 命令时整条不带引用（R11）。连上房间时写属性 `cc.caps = ["quote"]`，
+新 App 据此决定走结构化引用还是把引用折进正文（老服务端会悄悄丢掉不认识的字段）。纯逻辑在 `voice/app_quote.py`。
+
 ## 线程
 
 流处理器在 livekit 线程的 loop 里被调；BotCore 和 worker 都在主通道的 loop 里
@@ -69,7 +77,7 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
-from ..voice import app_audio, app_chat_shadow, app_files, livekit_out
+from ..voice import app_audio, app_chat_shadow, app_files, app_quote, livekit_out
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
 if TYPE_CHECKING:
@@ -166,10 +174,12 @@ def _chat_content(text: str, now_hkt: str) -> str:
     return f"[channel: text]\n[当前时间: {now_hkt}]\n[from: CloseCrab App]\n{text}"
 
 
-def _voice_content(text: str, now_hkt: str) -> str:
+def _voice_content(text: str, now_hkt: str, quote_block: str = "") -> str:
     """交给 bot 的那条消息。跟 Zello PTT 那条同一种格式；第一行 `[channel: voice]`
-    让 bot 按语音模式作答（飞书接这一轮时认 `voice=True`，不会再在前面套一层头）。"""
-    return f"[channel: voice]\n[当前时间: {now_hkt}]\n[from: CloseCrab App · 按住说话]\n{text}"
+    让 bot 按语音模式作答（飞书接这一轮时认 `voice=True`，不会再在前面套一层头）。
+    `quote_block`：带引用时的引用块（`app_quote.block`），插在 `[from: …]` 和转写之间、空一行。"""
+    body = app_quote.with_body(quote_block, text) if quote_block else text
+    return f"[channel: voice]\n[当前时间: {now_hkt}]\n[from: CloseCrab App · 按住说话]\n{body}"
 
 
 def _voice_suffix(mime: str, name: str) -> str:
@@ -326,12 +336,13 @@ def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: st
     livekit_out.run_in_room(_do)
 
 
-def _publish_to_other_devices(line: str, segment_id: str, sender: str) -> None:
+def _publish_to_other_devices(line: str, segment_id: str, sender: str, quote: Optional[dict] = None) -> None:
     """【任意线程】主人在一台设备（手机）上说的话，同步显示到房间里的其他 App（Mac 等）。
 
     Chris 12-10 21:22：飞书手机端和电脑端是同步的，CloseCrab 的手机和 Mac 也该一样。只发给除发送方以外的
     App 用户（`_app_sender_ok`）；发送方自己已经画过这条，不回给它。影子在调用方已记过，这里不重复记。
     段 id 前缀 `cca-`（打字）/ `ccv-`（语音转写），App 把它们和 `ccu-` 一样画在右边。
+    `quote`（引用预览）给了就先发一包 `cc.line.quote`，再发这行字（同 `cc.line.atts` 的顺序）。
     """
     async def _do(room) -> None:  # noqa: ANN001
         try:
@@ -339,6 +350,8 @@ def _publish_to_other_devices(line: str, segment_id: str, sender: str) -> None:
                     if ident != sender and _app_sender_ok(ident)]
             if not dest:
                 return
+            if quote:
+                await _publish_line_quote(room, segment_id, quote, dest)
             await room.local_participant.send_text(
                 line, topic="lk.transcription", destination_identities=dest,
                 attributes={"lk.transcription_final": "true", "lk.segment_id": segment_id})
@@ -346,6 +359,20 @@ def _publish_to_other_devices(line: str, segment_id: str, sender: str) -> None:
             log.warning("同步到其他设备的 App 失败: %s", e)
 
     livekit_out.run_in_room(_do)
+
+
+async def _publish_line_quote(room, segment_id: str, quote: dict, dest: list) -> None:  # noqa: ANN001
+    """【livekit loop】数据包 `cc.line.quote {v, id, quote}`，紧挨在那行 `lk.transcription` 之前发（reliable）。
+    App 的 SDK 读不到 `lk.transcription` 的 attributes，所以跟 `cc.line.atts` / `cc.reply.meta` 一样另发一包。
+    老 App 没有这个 topic 的处理器，直接丢 —— 只是看不到引用块，正文不受影响。"""
+    if not dest:
+        return
+    try:
+        await room.local_participant.publish_data(
+            app_quote.line_quote_payload(segment_id, quote), reliable=True,
+            topic=app_quote.LINE_QUOTE_TOPIC, destination_identities=list(dest))
+    except Exception as e:  # noqa: BLE001
+        log.warning("cc.line.quote 发送失败 %s: %s", segment_id, e)
 
 
 class LiveKitChannel(Channel):
@@ -468,6 +495,20 @@ class LiveKitChannel(Channel):
                      app_files.GET_RPC)
         except Exception:
             log.exception("注册附件处理器失败")
+        # 能力声明（`cc.caps`）：新 App 看到 quote 才走结构化引用。每次连上（含重连）写一次，跟 cc.status 补发同一时机。
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            log.debug("不在事件循环里（测试直接调），cc.caps 不写")
+        else:
+            self._spawn(self._publish_caps(room))
+
+    async def _publish_caps(self, room) -> None:  # noqa: ANN001
+        try:
+            await room.local_participant.set_attributes({app_quote.CAPS_ATTR: app_quote.caps_value()})
+            log.info("能力属性已写: %s=%s", app_quote.CAPS_ATTR, app_quote.caps_value())
+        except Exception as e:  # noqa: BLE001
+            log.warning("写能力属性 %s 失败（新 App 会把引用折进正文，不丢）: %s", app_quote.CAPS_ATTR, e)
 
     def _spawn(self, coro) -> None:  # noqa: ANN001
         task = asyncio.ensure_future(coro)
@@ -532,6 +573,42 @@ class LiveKitChannel(Channel):
         # 回复带上这一轮的日志 id（BotCore 跑这一轮时记在 metadata["turn_log"]），App 按它挂「步骤」图标。
         msg.reply = lambda text: self._reply(text, log=str(msg.metadata.get("turn_log") or ""))
         return msg
+
+    def _native_av(self) -> bool:
+        sna = getattr(self._core, "supports_native_audio", None)
+        if callable(sna):
+            try:
+                return bool(sna())
+            except Exception:  # noqa: BLE001
+                return True
+        return True
+
+    def _quote_parts(self, quote: Optional[dict], body: str) -> tuple[str, Optional[dict]]:
+        """引用 → `(交给 bot 的引用块, 影子 / 别的设备用的预览)`。没引用、或正文是口令（R11）→ `("", None)`。
+
+        文字：整条引用且影子里有那一行就用影子原文（服务端为准），否则用 App 给的；超 2000 字截头尾。
+        文件 / 图片：附件仓库里还在 ⇒ 带 `[Attached …(saved at 绝对路径)]`；清理掉了 ⇒ 标题行明说拿不到。
+        """
+        if not quote:
+            return "", None
+        if app_quote.is_control_body(body):
+            log.info("正文是急停词 / 口令 / 命令，这条不带引用: %s", body[:20])
+            return "", None
+        try:
+            if quote.get("kind") in ("image", "file"):
+                att = quote.get("att") or {}
+                meta = app_files.find_meta(att.get("id", "")) if app_files.valid_id(att.get("id")) else None
+                line = app_files.attached_line(meta, native_av=self._native_av()) if meta else None
+                if meta is None:
+                    log.info("引用的附件 %s 已不在仓库（过期 / 清理）", att.get("id"))
+                block = app_quote.block(quote, attached_line=line)
+            else:
+                row = app_chat_shadow.get_line(quote["id"])
+                block = app_quote.block(quote, full_text=app_quote.source_text(quote, row))
+        except Exception:  # noqa: BLE001
+            log.warning("拼引用块失败，用 App 给的文字兜底", exc_info=True)
+            block = app_quote.block(quote) if quote.get("kind") in ("text", "voice") else ""
+        return block, app_quote.preview(quote)
 
     async def _submit_text(self, text: str) -> None:
         """【BotCore 的 loop】一条 App 文字 → BotCore。"""
@@ -605,11 +682,13 @@ class LiveKitChannel(Channel):
             return "", "failed"
         return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
 
-    async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "", sender: str = "") -> bool:  # noqa: ANN001
+    async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "", sender: str = "",  # noqa: ANN001
+                            quote: Optional[dict] = None) -> bool:
         """【BotCore 的 loop】存档 → 转写 → 交给 BotCore。失败要说出来。返回是否交出去了。临时文件最后删。
 
         `notify(status, text)`：转写一出结果就调（回传给 App 聊天框，见 `_publish_transcript`），
         ok / no_voice / failed 都调；异常不影响主流程。
+        `quote`：这段语音带的引用（`cc.voice` attribute `cc.quote`，已过 `parse_quote`）。转写失败 / 没人声时跟着作废。
         """
         def _tell_app(status: str, text: str) -> None:
             if notify is None:
@@ -646,7 +725,8 @@ class LiveKitChannel(Channel):
                 return False
             # 影子：转写记一份，语音只记 clip id（音频不进 Firestore）。App 本地有这个 clip 就不重复画。
             seg = f"ccv-{clip_id or _seg_id('x')}"
-            app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id)
+            qblock, qprev = self._quote_parts(quote, text)
+            app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id, quote=qprev)
             # 原件按 clip id 存一份（30 天 / 2000 段 / 1 GiB），别的设备补拉到这行时用 `cc.audio` 取。
             if clip_id:
                 try:
@@ -654,9 +734,11 @@ class LiveKitChannel(Channel):
                 except Exception as e:  # noqa: BLE001
                     log.warning("App 语音原件按 clip id 存档异常: %s", e)
             if sender:
-                _publish_to_other_devices(f"🎤 {text}", seg, sender)
-            msg = self._make_msg(_voice_content(text, _hkt_now()), text,
+                _publish_to_other_devices(f"🎤 {text}", seg, sender, quote=qprev)
+            msg = self._make_msg(_voice_content(text, _hkt_now(), qblock), text,
                                  voice=True, source="closecrab-app-voice")
+            if qprev:
+                msg.metadata["quote"] = qprev
             await self._core.submit_from_channel(msg, self)
             return True
         finally:
@@ -718,8 +800,14 @@ class LiveKitChannel(Channel):
             log.warning("App 语音落盘失败: %s", e)
             return False
 
+        quote = None
+        raw_quote = (getattr(info, "attributes", None) or {}).get(app_quote.VOICE_ATTR)
+        if raw_quote:
+            quote = app_quote.parse_quote(raw_quote)
+            if quote is None:
+                log.warning("App 语音带的引用不合法，忽略（%d 字节）", len(str(raw_quote)))
         coro = self._voice_to_bot(path, notify=lambda st, tx: _publish_transcript(sender, sid, st, tx),
-                                  clip_id=sid, sender=sender)
+                                  clip_id=sid, sender=sender, quote=quote)
         if self._post(coro, "App 语音") is None:
             if sid:
                 self._voice_seen.forget(sid)
@@ -829,7 +917,13 @@ class LiveKitChannel(Channel):
             return None, "bad_request"
         if not text and not ids:
             return None, "bad_request"
-        return {"cid": cid, "atts": ids, "text": text}, ""
+        quote = None
+        if req.get("quote") is not None:
+            # 引用不合法不拒整条：正文照发，只是不带引用（App 那边气泡上照样画着引用）
+            quote = app_quote.parse_quote(req.get("quote"))
+            if quote is None:
+                log.warning("cc.post cid=%s 的引用不合法，忽略", cid)
+        return {"cid": cid, "atts": ids, "text": text, "quote": quote}, ""
 
     async def _rpc_post(self, data) -> str:  # noqa: ANN001
         """RPC `cc.post`：「这几个附件 ＋ 这段字是一条消息」。等附件到齐（最多 30 秒）后合成一条交给 BotCore。
@@ -883,35 +977,49 @@ class LiveKitChannel(Channel):
             return app_files.dumps({"ok": False, "error": "missing", "ids": missing})
         ordered = [metas[i] for i in ids]
         atts = [app_files.public_att(m) for m in ordered]
-        native_av = True
-        sna = getattr(self._core, "supports_native_audio", None)
-        if callable(sna):
-            try:
-                native_av = bool(sna())
-            except Exception:  # noqa: BLE001
-                native_av = True
+        native_av = self._native_av()
         lines = [app_files.attached_line(m, native_av=native_av) for m in ordered]
-        content = _post_content(text, lines, app_files.header_suffix(atts), _hkt_now())
+        qblock, qprev = self._quote_parts(req.get("quote"), text)
+        content = _post_content(text, lines, app_files.header_suffix(atts), _hkt_now(), qblock)
         display = app_files.human_text(atts, text)
-        if self._post(self._submit_post(content, display, atts), "App 附件消息") is None:
+        if self._post(self._submit_post(content, display, atts, qprev), "App 消息") is None:
             return app_files.dumps({"ok": False, "error": "not_ready"})
         seg = f"cca-{cid}"
-        app_chat_shadow.record(seg, "user", "app", display, atts=atts)
-        self._publish_atts_to_others(display, seg, atts, caller)
-        log.info("App 附件消息 → bot (from=…%s): %d 个附件，%d 字", caller[-8:], len(atts), len(text))
+        # 影子的 text 只放正文（不拼引用）：引用丢了只是少一块显示，正文里不会混进 `>`（设计 §6）
+        app_chat_shadow.record(seg, "user", "app", display, atts=atts, quote=qprev)
+        self._publish_post_to_others(display, seg, atts, caller, qprev)
+        log.info("App 消息 (cc.post) → bot (from=…%s): %d 个附件，%d 字%s", caller[-8:], len(atts), len(text),
+                 f"，引用 {qprev['kind']} {qprev['id']}" if qprev else "")
         return app_files.dumps({"ok": True, "id": seg})
 
-    async def _submit_post(self, content: str, display: str, atts: list) -> None:
-        """【BotCore 的 loop】合成好的那一条 → BotCore（文字和附件是**一条**消息）。"""
+    async def _submit_post(self, content: str, display: str, atts: list,
+                           quote: Optional[dict] = None) -> None:
+        """【BotCore 的 loop】合成好的那一条 → BotCore（文字、附件、引用是**一条**消息）。"""
         msg = self._make_msg(content, display, voice=False, source="closecrab-app")
         msg.metadata["attachments"] = list(atts)
+        if quote:
+            msg.metadata["quote"] = quote     # 结构化引用（预览，无路径）：飞书回显那行「「引用 …」」用
         await self._core.submit_from_channel(msg, self)
 
-    def _publish_atts_to_others(self, line: str, seg: str, atts: list, sender: str) -> None:
-        """主人在一台设备上发的附件消息，同步给房间里其他 App（`cc.line.atts` ＋ `lk.transcription` ＋ 缩略图）。"""
+    def _publish_post_to_others(self, line: str, seg: str, atts: list, sender: str,
+                                quote: Optional[dict] = None) -> None:
+        """主人在一台设备上用 `cc.post` 发的一条，同步给房间里其他 App：
+        `cc.line.quote`（带引用时）→ `cc.line.atts` ＋ `lk.transcription` ＋ 缩略图（带附件时）/ 只有 `lk.transcription`。"""
         async def _do(room) -> None:  # noqa: ANN001
             dest = [i for i in _app_identities(room) if i != sender]
-            await app_files.publish_atts_line(room, seg, line, atts, dest)
+            if not dest:
+                return
+            if quote:
+                await _publish_line_quote(room, seg, quote, dest)
+            if atts:
+                await app_files.publish_atts_line(room, seg, line, atts, dest)
+                return
+            try:
+                await room.local_participant.send_text(
+                    line, topic="lk.transcription", destination_identities=dest,
+                    attributes={"lk.transcription_final": "true", "lk.segment_id": seg})
+            except Exception as e:  # noqa: BLE001
+                log.warning("同步到其他设备的 App 失败 %s: %s", seg, e)
 
         livekit_out.run_in_room(_do)
 
@@ -941,8 +1049,11 @@ class LiveKitChannel(Channel):
         return atts
 
 
-def _post_content(text: str, attached_lines: list, suffix: str, now_hkt: str) -> str:
+def _post_content(text: str, attached_lines: list, suffix: str, now_hkt: str, quote_block: str = "") -> str:
     """`cc.post` 交给 bot 的那条：头三行同 `_chat_content`，`[from: …]` 后面带「· 图片 N 张」；
-    正文先文字、再每个附件一行 `[Attached …: 名 (saved at 绝对路径)]`（跟飞书富文本消息同一个顺序和写法）。"""
+    正文先文字、再每个附件一行 `[Attached …: 名 (saved at 绝对路径)]`（跟飞书富文本消息同一个顺序和写法）。
+    `quote_block`（带引用时）紧接在 `[from: …]` 后面、空一行再接正文 —— 跟飞书 `[引用消息]` 的顺序一样。"""
     body = "\n".join([t for t in [text.strip()] if t] + list(attached_lines))
+    if quote_block:
+        body = app_quote.with_body(quote_block, body)
     return f"[channel: text]\n[当前时间: {now_hkt}]\n[from: CloseCrab App{suffix}]\n{body}"
