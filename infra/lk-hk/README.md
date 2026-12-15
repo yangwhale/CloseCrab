@@ -32,6 +32,10 @@ hk-jmp 上，hk-jmp 本职是 CC Pages，现在已经全部搬走。
 > 同一个实例组不能同时挂在 ALB 的 backend（`UTILIZATION`）和 NLB 的 backend 上，
 > 报 balancing mode 不兼容。所以 NLB 那条改挂 `GCE_VM_IP` 类型的 NEG。
 
+> **NLB 不增加延迟（2026-12-15 实测）**：同一客户端交替测「经 NLB」「VM 临时挂公网 IP 直连」「VPC 内网」三条路，
+> 每 20 ms 一个小 UDP 包，RTT 下限、抖动、丢包都一样；本机 DNAT/SNAT 带来的处理时间在微秒级、测不出差别。
+> 同一路径每换一个源端口 RTT 会跳一个台阶（约 4–5 ms 一档，谷歌骨干按五元组分流），比较时要多测几条流，别拿单条流下结论。
+
 ## 两处必须配对的设置
 
 LiveKit 配置里 `use_external_ip: false`，`node_ip` 写 **NLB 的 IP**，这样候选地址报的是
