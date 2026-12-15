@@ -60,7 +60,67 @@ Mac 本地放（`CCPlaybackRules` 的 `.localPlay`），手机听不到。
 | 直播段合成完 | `_play_job` 里 `playback.end()` 之后 | `set_dur` |
 | 入队 / 丢段 / 清队列 | `_enqueue_speak` / `_drop_item` / `_drain_speak_queue` / `request_skip` / `user_returned` | `set_queue` |
 
-`BotVoiceClient.control("replay")`（飞书按钮、语音口令）和 `replay_file` 也走 `request_replay`，语音线程没起来才退回只动播放器的老路。
+## 所有入口只有一个执行入口（2026-12-15 11:50 补）
+
+Chris 11:50：「飞书那几个按钮跟 App 不同步……最好把飞书那几个按钮做得跟 CloseCrab App 一样，用同样的 API 调同样的接口。」
+
+| 入口 | 怎么进来 | 最后落到 |
+|---|---|---|
+| App（气泡、播放条、锁屏、耳机、手表） | App 本机 `CCPlaySync.command` 换算 → RPC `cc.playback.<m>` | `BotVoiceClient.rpc(m, payload, who)` |
+| 飞书卡片按钮 | `_voice_card_press` → `BotVoiceClient.intent(意图, 卡片那段 fid)` | 同上（`who` 为空） |
+| 语音 / 文字口令（`core/playback_commands.py`） | `BotVoiceClient.intent(意图)` | 同上 |
+| 老接口 `control()` / sidecar 的 `pause_stream` 等 | 翻成同一条 RPC | 同上 |
+
+- `intent` 的换算规则在 `playstate.command_for`，**逐条照抄 App 的 `CCPlaySync.command` ＋ `rpc`**：飞书上点 ⏸ 和 App 上点 ⏸
+  发出来的是同一条 `cc.playback.pause {fid}`。`test_voice_playback_entrypoints.py` 有一张对照表钉着，改 App 那边要一起改。
+- `rpc` 里是原来散在 RPC handler、`control`、飞书分支里的判断（点名 fid 的暂停 / 继续、跳过、重播排队、按秒挪），只此一份。
+- ±10 秒一律走 `playback.seek_seconds`（App 的 `{sec}` 同一条）。原来飞书 / 口令把秒数先按总长换成比例，还在合成、总长未知时
+  直接失败 —— App 能挪、飞书不能。
+- 已经停着再按暂停（两台设备 / 飞书和 App 各按一下）回 True、不再记「下一段先停住」（原来会平白多一位 `hold`，见下面时间线 11:48:46）。
+- 飞书 / 口令按的继续会把 App 记在账上的「这段我停着」（`livekit_out._paused`）一并清掉，否则 `wait_local_done` 以为还有人停着。
+
+### 飞书卡片跟着状态走
+
+- 按钮：主键（⏸ / ▶️，跟 App 气泡那颗一样：这段在放 → 暂停，停着 → 继续，别的段 / 放完了 / 还排着 → 从头放这段）、⏪ 10 秒、
+  ⏩ 10 秒、🔁 重播、⏭ 跳过；每颗都带卡片那段的 fid。老卡片上的 ⏸ / ▶️（不带 fid）照不点名处理。
+- 样子只看服务端状态（`playstate.card_view`）：当前段在放 → ⏸ ＋「12/136s」；停着 → ▶️ ＋「⏸ 12/136s」；还在合成 →
+  「12s ⏳ 生成中」（不编分母）；排着 →「排队中」；别的段在管 → 主键 ▶️、进度保留最后一次。
+- 刷新：飞书频道把 `_on_play_state` 挂成 `STATE` 的旁听者（`add_listener`，不顶掉 LiveKit 广播那个主监听），任何设备、任何入口
+  改了状态都叫醒对应卡片的**唯一**刷新任务（`_voice_card_loop`）；只在画面真变了时 patch，两次至少隔 1.5 秒（原 updater 的节奏），
+  这段不在出声就退出，状态再变再起。原来每按一次重播起一个轮询 updater、旧的不退，11:48 同一张卡片三个 updater 一起 patch。
+- 原来卡片读的是服务端播放器的进度（`get_playback_progress`），App 各自本地放的段播放器不经手，卡片一直停在「排队等待」。
+
+## 12-15 11:47–11:52 时间线（bot.log，UTC＋8）
+
+0f99203 是 11:43:42 提交的，但跑着的 jarvis 是 09:34 起的那个进程（`fc07edd` 的代码，注册的 RPC 里**没有** `cc.playback.state`）。
+11:47:24 触发自重启，按规矩先等语音播完（日志「自重启前等语音播完: 158.8s」），**11:50:04 才退出，11:50:15 新进程注册了
+`cc.playback.state`**。所以 Chris 11:47–11:50 测的全是老服务端；新 App（a51d19c，11:46:41 tommy 报装好）拉状态回 1400，
+按设计退回 12-14 的老路（`CCPlaybackRules`）。
+
+| 时间 | 事件 |
+|---|---|
+| 11:44:58 | 长回复 1a277cdb1e8 轮到 → live（边合成边推流），11:45:41 合成完整段推给 2 台 App |
+| 11:46:28–11:47:08 | 三组 App 暂停 / 继续、一次 App 重播 —— 都是老服务端 |
+| 11:47:18 | 「测试效果不错」：那段是直播流，两台设备听同一条流，天然同步，并不说明新状态生效了 |
+| 11:47:24 | 触发自重启（要等语音播完）；下一段 1a277cfeb95 11:47:32 合成完、提前推给 2 台 App，排在后面 |
+| 11:47:34 | 飞书 ⏸（`voice_pause`）→ 服务端播放器停 |
+| 11:47:45 / 11:48:00 | 飞书 🔁 两次 → 服务端播放器从头重播 1a277cdb1e8（每次多起一个进度 updater） |
+| 11:48:10 / 11:48:17 | 两次重播，没有飞书 Card action ⇒ App 发的 `cc.playback.replay` |
+| 11:48:40 | 暂停（无 Card action ⇒ App） |
+| 11:48:46 | 又一次暂停，播放器已经停着 ⇒ 老代码记成「暂停按在两段之间：下一段先停住」—— 第二台设备也按了暂停 |
+| 11:49:54 | Chris 的语音「为什么又不好使了」，11:50:03 转写完，解除暂停、丢掉旧段 |
+| 11:50:04 → 11:50:15 | 老进程退出 → 新进程起来，`cc.playback.state` 注册 |
+
+两种不同步的原因（服务端日志能直接证明的是「全在老代码上」；App 本地动作服务端日志看不到，下面第二条是按 App 老路规则推出来的）：
+
+1. **飞书按钮跟 App 不同步**：老服务端没有统一状态，飞书按钮只动服务端播放器（直播流）。App 在老路上，哪台本地放着文件，
+   飞书就管不着它；而且原来的飞书卡片也看不到 App 的操作。重启窗口造成的，不是新代码的 bug。新代码里飞书按钮其实已经大体走状态，
+   剩下的差别（卡片不跟状态、±10 秒在合成中失败、两台先后暂停多记 hold、点一次起一个 updater）这次一并修了。
+2. **点完飞书后手机和 Mac 也不同步**：老路规则（`CCPlaybackRules.pauseSounding` / `resume`）里，在 App 上对一段直播按暂停，
+   本机有文件就**把这段装到本机停住**（handoff），继续时本机接着放、服务端那路在本机压静音 —— 只有按的那台换成本地播。
+   飞书 🔁 让服务端从头推流，另一台跟着流从 0 开始，按过键的那台还在本地自己的位置上 ⇒ 两台错开。这正是 11:07 要解决的老毛病，
+   重启窗口里新 App 只能走这条老路。App 的新路（`CCPlaySync`）没发现对应的 bug：重启后 bot 连上房间会补发一包状态，App 收到推送
+   就清掉「老服务端」标记进入跟状态走（`CCPlaySyncDriver.ingestPush`），不用等 App 重连。
 
 ### 重播的语义
 
@@ -169,6 +229,9 @@ Chris 的场景：Mac 和手机都是新 App、都有文件 → `local`，两台
 
 ## 测试
 
+- 服务端 `test_voice_playback_entrypoints.py`（12-15 11:50 补）：意图换算跟 App 的对照表；飞书 ⏸ → 版本号涨、广播、App 拉到同一版、
+  发的是 App 那条 RPC；飞书重播旧段跟 App 重播结果逐项相同；口令同理；两次暂停不记 hold；合成中 ⏩ 能挪；卡片跟着 App 的暂停 / 继续
+  变图标、一张卡片一个任务、patch 有节流；grep 守门（飞书 / 口令 / RPC handler 不绕开 `rpc`）。故意改坏 8 处，全部抓到。
 - 服务端 `test_voice_playback_state.py`：纯状态机（钟可注入）、`choose_mode` 真值表、接真的 consumer / `_play_job` / `UnifiedPlayer`
   跑 Chris 的场景（Mac 重播旧段 → 状态换成它 → local / live；Mac 暂停 → 状态停、钟停、不往下轮）、重播时当前段让路后队列接着走、
   local 段按钟放完、RPC。

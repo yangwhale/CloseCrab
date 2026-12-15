@@ -3448,54 +3448,37 @@ def _drain_speak_queue(reason: str = "") -> None:
     log.info("barge-in(%s): 停播 + 丢弃队列 %d 条 + 取消合成 %d 段", reason or "?", dropped, cancelled)
 
 
+def _vc():
+    from .bot_voice_client import get_client
+    return get_client()
+
+
+# 下面五个是老接口（已经没有调用方，留着防外部脚本）。2026-12-15 起一律转到播放控制的唯一执行入口
+# `BotVoiceClient.rpc`，跟 App 的 `cc.playback.*`、飞书卡片按钮、语音口令同一条路，改的都是服务端播放状态。
+
 def pause_stream() -> bool:
-    """【飞书线程调用】暂停推流。三路一起停。没在播 → False。"""
-    from . import playback
-    return playback.pause()
+    """暂停（三路一起停，服务端状态停住）。没在放 → 下一段先停住。"""
+    return _vc().rpc("pause", {})
 
 
 def resume_stream() -> bool:
-    """【飞书线程调用】从断点继续。三路一起继续。没在暂停 → False。"""
-    from . import playback
-    return playback.resume()
-
-
-# ─── 重播 / 快进 / 倒退 ──────────────────────────────────────────────────────
-#
-# 旧实现在这里有一个 `_FilePCMSource`：从落盘的 .pcm 顺读，直接交给 `vc.play()`。
-# 那条路**绕过了分流点** —— Zello 和 LiveKit 根本不知道用户按过重播。现在统一由
-# 播放器从同一个文件、同一个位置读，三路自然同步，这里只剩三个转发。
-#
-# 也不再要求 Discord 连着：只有 Zello 或只有 LiveKit 的时候，这三个按钮照样管用。
+    """从断点继续。"""
+    return _vc().rpc("resume", {})
 
 
 def replay_file(fid: str) -> bool:
-    """【飞书线程调用】从头重播指定 fid 的整段音频。三路一起；App 跟着服务端状态一起放（2026-12-15）。"""
-    from . import playback
-    if replay_supported():
-        return request_replay(fid)
-    return playback.replay(fid)
+    """重播 fid：服务端状态换成这段，房间里每台设备一起放。"""
+    return _vc().rpc("replay", {"fid": fid} if fid else {})
 
 
 def rewind_file(fid: str, frac: float = 0.1) -> bool:
-    """【飞书线程调用】往回跳 frac*总长。三路一起 —— 位置只有一个。
-
-    `fid` 只用来对一下播的是不是这一段：播放器自己记着位置，不用外面告诉它。
-    """
-    from . import playback
-    prog = playback.progress()
-    if prog is None or (fid and prog[3] != fid):
-        return False
-    return playback.seek(-abs(frac))
+    """往回跳 frac × 总长（老 App 的比例口径）。`fid` 给了就先核对播的是不是这段。"""
+    return _vc().control("rewind", fid, frac=frac)
 
 
 def forward_file(fid: str, frac: float = 0.1) -> bool:
-    """【飞书线程调用】往前跳 frac*总长。三路一起。"""
-    from . import playback
-    prog = playback.progress()
-    if prog is None or (fid and prog[3] != fid):
-        return False
-    return playback.seek(abs(frac))
+    """往前跳 frac × 总长。"""
+    return _vc().control("forward", fid, frac=frac)
 
 
 # ─── 语音「接收」(STT): vc.start_recording → 连续 PCM → silero VAD → Gemini STT ──

@@ -674,16 +674,6 @@ def _sidecar():
     return _sys.modules.get("closecrab.voice.discord_voice_sidecar")
 
 
-def _sidecar_attr(name: str, default=None):  # noqa: ANN001
-    m = _sidecar()
-    return getattr(m, name, default) if m is not None else default
-
-
-def _playback_mod():
-    from . import playback
-    return playback
-
-
 def _register_playback_rpc(room) -> None:  # noqa: ANN001
     """把服务端播放器的那几个控制暴露成 RPC，让 app 能遥控。
 
@@ -703,118 +693,57 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
     而房间 token 是 bot 自己签给指定用户的。在这儿再判一次 identity
     只会多一处会跟签发逻辑跑偏的地方。
 
-    ## 都走 `BotVoiceClient.control`
+    ## 都走 `BotVoiceClient.rpc`（唯一执行入口，2026-12-15）
 
-    飞书按钮、语音口令、这里，进的是同一个入口。**协议不改**：`seek` 收的仍是
-    比例 delta（-1..1），App / 手表那边把「10 秒」换算成比例再发（长度未知时
-    退回 15%，见 App 的 `CCLocalReplyPlayer.remoteRatio`），这里原样交给
-    `control(..., frac=)`。client 每次现取，不在注册时捕获。
+    改状态的六个方法（pause / resume / stop / skip / replay / seek）这里只解包、校验入参，原样交给
+    `BotVoiceClient.rpc(method, payload, who)`。飞书卡片按钮、语音 / 文字口令先按 App 的规则
+    （`playstate.command_for` ＝ App 的 `CCPlaySync.command`）换算成**同一条** RPC，再进同一个 `rpc` ——
+    Chris 12-15 11:50：「飞书那几个按钮做得跟 App 一样，用同样的 API 调同样的接口」。
+    `seek` 收 `{sec}`（新 App）或比例 `{delta}`（老 App，-1..1）。client 每次现取，不在注册时捕获。
     """
     from .bot_voice_client import get_client
 
     def _reply(ok: bool, **extra) -> str:
         return _json.dumps({"ok": bool(ok), **extra})
 
-    def _fid_who(data) -> tuple[str, str]:  # noqa: ANN001
+    def _body_who(data) -> tuple[dict, str]:  # noqa: ANN001
         try:
-            fid = str((_json.loads(data.payload or "{}") or {}).get("fid", "") or "")
-        except Exception:
-            fid = ""
-        return fid, str(getattr(data, "caller_identity", "") or "")
-
-    async def _pause_resume(data, action: str) -> str:  # noqa: ANN001
-        """暂停 / 继续。不带 fid ＝ 原来的行为（停 / 放当前段）。
-
-        带 fid（新 App，2026-12-14 晚）：**只在播放器正放着这一段时才动播放器** —— App 本地在放一段旧的、
-        服务端在推别的段时，点名停的是那段旧的，不能把服务端这边停了；另外记下「这台 App 把这段停了 / 放开了」，
-        这段要是轮到 App 本地播（`cc.reply.turn local`），`wait_local_done` 停着的时间不算超时、不往下轮
-        （Chris 12-14 21:51：切到本地以后暂停不住）。回 ok=true：App 那边的状态已经是用户要的了。
-        """
-        fid, who = _fid_who(data)
-        client = get_client()
-        if not fid:
-            return _reply(client.control(action))
-        note_local_pause(fid, who, action == "pause")
-        # 2026-12-15 起暂停 / 继续改的是**服务端播放状态**（`playstate.STATE`），所有设备跟着它走：
-        # `progress()` 对每台 App 本地播的段（local，播放器不经手）也报这段，所以 local / live 都走第一支，
-        # `control` → `playback.pause/resume` 同时动播放器和状态，状态一变就广播。
-        pr = client.progress()
-        if pr and pr[3] == fid:
-            client.control(action)
-        elif fid != _sidecar_attr("_current_reply_fid", ""):
-            # 点名的这段服务端已经不在管了（App 那边状态旧了一拍：刚播完、刚换段）：
-            # 用户要的是「停 / 接着放」，照不点名处理 —— 正放着别的段就停它，没在放就让下一段先停住
-            # （2026-12-14 22:49：暂停 ＝ 整个队列一起停）。
-            client.control(action)
-        else:
-            # 当前段是它、播放器却在放别的（不该出现）：不碰播放器，只改状态。
-            getattr(_playback_mod(), "state_only", lambda _a: False)(action)
-        if action == "resume":
-            _playback_mod().clear_hold_next()
-        return _reply(True)
-
-    async def _pause(data) -> str:      # noqa: ANN001
-        return await _pause_resume(data, "pause")
-
-    async def _resume(data) -> str:     # noqa: ANN001
-        return await _pause_resume(data, "resume")
-
-    async def _stop(data) -> str:       # noqa: ANN001
-        return _reply(get_client().control("stop"))
-
-    async def _skip(data) -> str:       # noqa: ANN001
-        """跳过本段（2026-12-14 22:49）：`fid` 那段结束（可重播），下一段立刻开播；暂停着按 ＝ 跳过＋继续。
-        不带 fid ＝ 当前段。没有可跳的回 ok=false。"""
-        fid, _who = _fid_who(data)
-        m = _sidecar()
-        if m is None:
-            return _reply(False, error="语音栈没起")
-        return _reply(bool(m.request_skip(fid)))
-
-    async def _replay(data) -> str:     # noqa: ANN001
-        # 不带 fid 就重播当前这段 —— app 那边通常不知道 fid，
-        # 让它必须先查一次进度才能重播是没必要的往返。
-        client = get_client()
-        fid = ""
-        try:
-            fid = (_json.loads(data.payload or "{}") or {}).get("fid", "") or ""
-        except Exception:
-            pass
-        if not fid:
-            pr = client.progress()
-            fid = pr.fid if pr else ""
-        if not fid:
-            return _reply(False, error="没有可重播的段")
-        # 2026-12-15：重播改的是服务端播放状态 —— 排进播放队列最前面、当前段让路，房间里每台设备一起放
-        # （每台都有文件就各自本地放，否则服务端推直播流）。语音栈没起来才退回只动播放器的老路。
-        m = _sidecar()
-        if m is not None and getattr(m, "replay_supported", lambda: False)():
-            return _reply(bool(m.request_replay(fid)))
-        return _reply(client.control("replay", fid))
-
-    async def _seek(data) -> str:       # noqa: ANN001
-        # 新 App（2026-12-15）直接给秒数 `{sec}`：服务端状态按秒挪，不用 App 先猜总长再换比例。
-        try:
-            body = _json.loads(data.payload or "{}") or {}
+            body = _json.loads(data.payload or "{}")
         except Exception:
             body = {}
-        if "sec" in body:
-            try:
-                sec = float(body.get("sec"))
-            except Exception:
-                return _reply(False, error="sec 不是数字")
-            if not -3600 <= sec <= 3600:
-                return _reply(False, error="sec 超出范围")
-            return _reply(_playback_mod().seek_seconds(sec))
-        try:
-            frac = float((_json.loads(data.payload or "{}") or {}).get("delta", 0))
-        except Exception:
-            return _reply(False, error="delta 不是数字")
-        if not -1.0 <= frac <= 1.0:
-            return _reply(False, error="delta 要在 -1..1 之间")
-        # delta 是带符号的比例：正 = 前进，负 = 后退。
-        action = "forward" if frac >= 0 else "rewind"
-        return _reply(get_client().control(action, frac=abs(frac)))
+        if not isinstance(body, dict):
+            body = {}
+        return body, str(getattr(data, "caller_identity", "") or "")
+
+    def _handler(method: str):
+        """pause / resume / stop / skip / replay / seek：入参原样交给 `BotVoiceClient.rpc`（唯一执行入口，2026-12-15）。
+        飞书卡片按钮、语音 / 文字口令换算成同一条 RPC 后也进那里 —— 不再各有一套判断。"""
+        async def _h(data) -> str:  # noqa: ANN001
+            body, who = _body_who(data)
+            if method == "seek":
+                # 入参校验在这里回清楚的错误文字（App 会打日志），执行仍在 rpc。
+                if "sec" in body:
+                    try:
+                        sec = float(body.get("sec"))
+                    except Exception:
+                        return _reply(False, error="sec 不是数字")
+                    if not -3600 <= sec <= 3600:
+                        return _reply(False, error="sec 超出范围")
+                else:
+                    try:
+                        frac = float(body.get("delta", 0))
+                    except Exception:
+                        return _reply(False, error="delta 不是数字")
+                    if not -1.0 <= frac <= 1.0:
+                        return _reply(False, error="delta 要在 -1..1 之间")
+            if method == "skip" and _sidecar() is None:
+                return _reply(False, error="语音栈没起")
+            if method == "replay" and not body.get("fid"):
+                pr = get_client().progress()
+                if not pr or not pr.fid:
+                    return _reply(False, error="没有可重播的段")
+            return _reply(get_client().rpc(method, body, who=who))
+        return _h
 
     async def _progress(data) -> str:   # noqa: ANN001
         # (played_s, total_s, active, fid, paused)；拿不到就是现在没在播。
@@ -849,11 +778,8 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         snap = playstate.STATE.snapshot()
         return _reply(True, state=snap, now=snap["now"])
 
-    handlers = {
-        "pause": _pause, "resume": _resume, "stop": _stop,
-        "replay": _replay, "seek": _seek, "progress": _progress, "skip": _skip,
-        "state": _state,
-    }
+    handlers = {name: _handler(name) for name in ("pause", "resume", "stop", "replay", "seek", "skip")}
+    handlers.update({"progress": _progress, "state": _state})
     for name, fn in handlers.items():
         try:
             room.local_participant.register_rpc_method(_RPC_PREFIX + name, fn)
@@ -1215,6 +1141,14 @@ def note_local_pause(fid: str, who: str, paused: bool) -> None:
             s.discard(who)
             if not s:
                 _paused.pop(fid, None)
+
+
+def clear_local_pause(fid: str) -> None:
+    """`fid` 不再有谁停着（飞书 / 口令按了继续：服务端状态接着放，所有设备跟着放，旧账作废，2026-12-15）。"""
+    if not fid:
+        return
+    with _ack_lock:
+        _paused.pop(fid, None)
 
 
 def mark_local_paused(fid: str) -> None:

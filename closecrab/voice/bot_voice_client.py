@@ -5,7 +5,7 @@
 合成、出声、存档、重播、推 App、状态和步骤，外面只跟这一个对象打交道：
 
     说一段话        say / interrupt / wait_idle / hint_allowed / live_listeners
-    播放控制        control / progress（飞书五个按钮、App、手表、语音口令共用）
+    播放控制        rpc（唯一执行入口）/ intent（飞书卡片、口令）/ control（老接口）/ progress
     状态和步骤      publish_state / publish_step / publish_status
     起停 / 查询     start / stop / enable / disable / online
 
@@ -43,7 +43,10 @@ log = logging.getLogger("closecrab.voice.bot_voice_client")
 #: 原来飞书按钮和语音口令是总长的 10%。
 DEFAULT_SEEK_SECONDS = 10.0
 
-CONTROL_ACTIONS = frozenset({"pause", "resume", "replay", "rewind", "forward", "stop"})
+CONTROL_ACTIONS = frozenset({"pause", "resume", "replay", "rewind", "forward", "stop", "skip"})
+
+#: `cc.playback.<method>` 里会改播放状态的那几个（`progress` / `state` 只读，不在这里）。
+RPC_METHODS = frozenset({"pause", "resume", "stop", "skip", "replay", "seek"})
 
 #: `interrupt(queue=...)` 的三档。三个调用点原来各停各的，门面层不替它们统一：
 #:   all   —— 停播 + 丢掉队列里全部（`barge_in`：飞书用户开口）
@@ -124,6 +127,34 @@ class BotVoiceClient:
     # 播放器模块从这里取 —— 测试替换成假播放器只要换这一个口子。
     def _pb(self):
         return _playback()
+
+    # 语音线程模块（加载过才有；没加载过说明从没出过声，不为一次控制去拉起它）。测试换这个口子。
+    def _sidecar(self):
+        return sys.modules.get(_SIDECAR_MOD)
+
+    # 服务端播放状态此刻的样子（`intent` 换算用）。测试换这个口子。
+    def _snap(self) -> dict:
+        from .playstate import STATE
+        return STATE.snapshot()
+
+    # 「这台 App 把这段停了 / 放开了」的账（`livekit_out._paused`）。LiveKit 那一路没加载过就没有账可记。
+    def _note_pause(self, fid: str, who: str, paused: bool) -> None:
+        m = sys.modules.get("closecrab.voice.livekit_out")
+        if m is None:
+            return
+        try:
+            m.note_local_pause(fid, who, paused)
+        except Exception:
+            log.debug("记 App 暂停失败", exc_info=True)
+
+    def _clear_pause(self, fid: str) -> None:
+        m = sys.modules.get("closecrab.voice.livekit_out")
+        if m is None:
+            return
+        try:
+            m.clear_local_pause(fid)
+        except Exception:
+            log.debug("清 App 暂停失败", exc_info=True)
 
     # ── 起停 ────────────────────────────────────────────────────────────
 
@@ -314,61 +345,162 @@ class BotVoiceClient:
 
     # ── 播放控制 ────────────────────────────────────────────────────────
 
-    def control(self, action: str, fid: str = "", seconds: float | None = None, *,
-                frac: float | None = None) -> bool:
-        """飞书五个按钮、App、手表、语音口令共用的播放控制。成没成如实返回。
+    def rpc(self, method: str, payload: dict | None = None, who: str = "") -> bool:
+        """**播放控制的唯一执行入口**（2026-12-15，Chris 11:50「飞书那几个按钮做得跟 App 一样，用同样的 API 调同样的接口」）。
 
-        action ∈ pause | resume | replay | rewind | forward | stop
+        `method` / `payload` 就是 App 发的 `cc.playback.<method>` RPC 的方法名和入参，原样进来：
 
-        - replay：fid 为空时重播「当前这段」（播完了播放器也还记着是哪段）。
-        - rewind / forward 的步长（只看一个，优先级从上到下）：
-            · ``seconds``：按秒跳。用 `progress()` 的总长换算成比例再 `seek`。
-              总长未知（<= 0）就不跳、返回 False —— 跟 `seek` 自己「总长 <= 0 不跳」
-              同一个约定。生成中的段，总长是「目前落盘了多少」，跳的仍是实打实的秒数。
-            · ``frac``：直接给比例。只给协议层用 —— App / 手表那条 RPC 收的就是比例。
-            · 都不给：10 秒（`DEFAULT_SEEK_SECONDS`；12-09 起全部统一成 10 秒）。
-          fid 非空时先核对播的是不是这一段，不是就不动（跟原来 `rewind_file` 一样）。
+            pause / resume  {fid?}   停 / 接着放。暂停 ＝ 整个队列停；没在放时按暂停 ＝ 下一段先停住
+            stop            {}       打断（三路一起闭嘴，状态回空闲）
+            skip            {fid?}   跳过这段，下一段立刻开播
+            replay          {fid?}   重播：服务端状态换成这段，房间里每台设备一起放（不带 fid ＝ 当前段）
+            seek            {sec, fid?} 按秒挪；{delta} 是老 App 的比例（-1..1）
+
+        谁在调：App 的 RPC（`livekit_out._register_playback_rpc`，`who` ＝ App 的 identity）、飞书卡片按钮和
+        语音 / 文字口令（经 `intent` 换算成同一条 RPC 再进这里，`who` 为空）、老接口 `control`。
+        所有路径最后都落到 `playback.*` / 语音线程的 `request_*`，它们改的是服务端播放状态（`playstate.STATE`），
+        状态一变就广播 `cc.playback.state`，每台 App 和飞书卡片都跟着对齐。成没成如实返回。
         """
-        if action not in CONTROL_ACTIONS:
-            raise ValueError(f"未知播放动作: {action}")
+        if method not in RPC_METHODS:
+            raise ValueError(f"未知播放控制: {method}")
+        body = payload if isinstance(payload, dict) else {}
+        fid = str(body.get("fid", "") or "")
         pb = self._pb()
-        if action == "pause":
-            return bool(pb.pause())
-        if action == "resume":
-            return bool(pb.resume())
-        if action == "stop":
+
+        if method in ("pause", "resume"):
+            return self._pause_resume(pb, method, fid, who)
+        if method == "stop":
             return bool(pb.stop())
-        if action == "replay":
+        if method == "skip":
+            m = self._sidecar()
+            if m is None:
+                return False
+            return bool(m.request_skip(fid))
+        if method == "replay":
             if not fid:
                 pr = pb.progress()
                 fid = pr[3] if pr else ""
                 if not fid:
                     return False
-            # 2026-12-15：重播改服务端播放状态（排进队列最前面，房间里每台设备一起放），语音栈没起才退回老路。
+            # 重播改服务端播放状态（排进队列最前面、当前段让路，房间里每台设备一起放），语音栈没起才退回只动播放器的老路。
+            m = self._sidecar()
             try:
-                m = _dvs()
-                if m.replay_supported():
+                if m is not None and m.replay_supported():
                     return bool(m.request_replay(fid))
             except Exception:
                 log.debug("走播放队列重播失败，退回直接重播", exc_info=True)
             return bool(pb.replay(fid))
+        # seek
+        if "sec" in body:
+            try:
+                sec = float(body.get("sec"))
+            except (TypeError, ValueError):
+                return False
+            if not -3600 <= sec <= 3600:
+                return False
+            if fid:
+                pr = pb.progress()
+                if pr is None or pr[3] != fid:
+                    return False
+            return bool(pb.seek_seconds(sec))
+        try:
+            frac = float(body.get("delta", 0))
+        except (TypeError, ValueError):
+            return False
+        if not -1.0 <= frac <= 1.0:
+            return False
+        return bool(pb.seek(frac))
 
-        # rewind / forward
-        if seconds is None and frac is None:
-            seconds = DEFAULT_SEEK_SECONDS
-        pr = None
-        if fid or seconds is not None:
-            pr = pb.progress()
-            if pr is None or (fid and pr[3] != fid):
-                return False
-        if seconds is not None:
-            total = pr[1]
-            if total <= 0:
-                return False
-            step = abs(float(seconds)) / total
+    def _pause_resume(self, pb, action: str, fid: str, who: str) -> bool:  # noqa: ANN001
+        """暂停 / 继续。不带 fid ＝ 停 / 放当前段（或两段之间按 ＝ 下一段先停住 / 取消）。
+
+        带 fid（新 App 点名，2026-12-14 晚）：**只在播放器正放着这一段时才动播放器** —— App 本地在放一段旧的、
+        服务端在推别的段时，点名停的是那段旧的，不能把服务端这边停了；另外记下「这台 App 把这段停了 / 放开了」，
+        这段要是轮到 App 本地播，`wait_local_done` 停着的时间不算超时、不往下轮（Chris 12-14 21:51）。回 True：
+        App 那边的状态已经是用户要的了。
+        """
+        if not fid:
+            ok = bool(pb.pause() if action == "pause" else pb.resume())
+            if action == "resume":
+                # 谁按的继续都算「大家接着放」：App 记在账上的「这段我停着」一并作废，
+                # 否则飞书 / 口令按的继续之后，那笔旧账让 `wait_local_done` 以为还停着（12-15）。
+                from .playstate import STATE
+                cur = STATE.current()[0]
+                if cur:
+                    self._clear_pause(cur)
+            return ok
+        if who:
+            self._note_pause(fid, who, action == "pause")
+        # 2026-12-15 起改的是**服务端播放状态**：`progress()` 对每台 App 本地播的段（local，播放器不经手）也报这段，
+        # 所以 local / live 都走第一支，`playback.pause/resume` 同时动播放器和状态，状态一变就广播。
+        pr = pb.progress()
+        m = self._sidecar()
+        cur_reply = getattr(m, "_current_reply_fid", "") if m is not None else ""
+        if pr and pr[3] == fid:
+            pb.pause() if action == "pause" else pb.resume()
+        elif fid != cur_reply:
+            # 点名的这段服务端已经不在管了（App 那边状态旧了一拍：刚播完、刚换段）：
+            # 用户要的是「停 / 接着放」，照不点名处理 —— 正放着别的段就停它，没在放就让下一段先停住
+            # （2026-12-14 22:49：暂停 ＝ 整个队列一起停）。
+            pb.pause() if action == "pause" else pb.resume()
         else:
-            step = abs(float(frac))
-        return bool(pb.seek(step if action == "forward" else -step))
+            # 当前段是它、播放器却在放别的（不该出现）：不碰播放器，只改状态。
+            pb.state_only(action)
+        if action == "resume":
+            pb.clear_hold_next()
+            if not who:
+                self._clear_pause(fid)
+        return True
+
+    def intent(self, intent: str, fid: str | None = None,
+               seconds: float = DEFAULT_SEEK_SECONDS) -> tuple[bool, str]:
+        """不会读状态的入口（飞书卡片按钮、语音 / 文字口令）用的：意图 → 跟 App 同一套换算 → `rpc`。
+
+        换算规则在 `playstate.command_for`（逐条照抄 App 的 `CCPlaySync.command`），所以飞书上点 ⏸ 跟 App 上点 ⏸
+        发出来的是同一条 `cc.playback.pause {fid}`，进的是同一个 `rpc`。返回 (成没成, 发的方法名；没事可做为 "")。
+        """
+        from .playstate import command_for
+        cmd = command_for(intent, fid, self._snap(), seconds=seconds)
+        if cmd is None:
+            return False, ""
+        method, payload = cmd
+        ok = self.rpc(method, payload)
+        log.info("播放控制（意图 %s %s）→ cc.playback.%s %s ok=%s", intent, fid or "当前段", method, payload, ok)
+        return ok, method
+
+    def control(self, action: str, fid: str = "", seconds: float | None = None, *,
+                frac: float | None = None) -> bool:
+        """老接口（按动作名直接调），转成 `rpc` 那一条。新代码用 `intent`（哑终端）或 `rpc`（RPC 原样转发）。
+
+        action ∈ pause | resume | replay | rewind | forward | stop | skip
+
+        - replay：fid 为空时重播「当前这段」（播完了也还记着是哪段）。
+        - rewind / forward 的步长（只看一个，优先级从上到下）：
+            · ``seconds``：按秒跳（`cc.playback.seek {sec}`，跟新 App 一样；总长未知时按已落盘的长度算）。
+            · ``frac``：直接给比例（老 App 的 `{delta}`）。
+            · 都不给：10 秒（`DEFAULT_SEEK_SECONDS`；12-09 起全部统一成 10 秒）。
+          fid 非空时先核对播的是不是这一段，不是就不动。
+        """
+        if action not in CONTROL_ACTIONS:
+            raise ValueError(f"未知播放动作: {action}")
+        if action in ("pause", "resume", "stop"):
+            return self.rpc(action, {})
+        if action in ("replay", "skip"):
+            return self.rpc(action, {"fid": fid} if fid else {})
+        # rewind / forward
+        sign = 1.0 if action == "forward" else -1.0
+        if seconds is None and frac is not None:
+            if fid:
+                pr = self._pb().progress()
+                if pr is None or pr[3] != fid:
+                    return False
+            return self.rpc("seek", {"delta": sign * abs(float(frac))})
+        if seconds is None:
+            seconds = DEFAULT_SEEK_SECONDS
+        body = {"sec": sign * abs(float(seconds))}
+        if fid:
+            body["fid"] = fid
+        return self.rpc("seek", body)
 
     def progress(self) -> Progress | None:
         """(played, total, active, fid, paused)；没在播（播放器里没有段）返回 None。"""

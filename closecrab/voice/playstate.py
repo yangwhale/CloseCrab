@@ -64,7 +64,10 @@ class PlayState:
         self.mode = ""
         self.hold = False
         self.queue: list[str] = []
+        #: 主监听：LiveKit 广播 `cc.playback.state`（`livekit_out` 启动时挂上）。
         self.listener: Callable[[dict], None] | None = None
+        #: 其他旁听者（飞书语音卡片跟着状态刷新，2026-12-15）。每次变化都按顺序调，一个出错不影响别的。
+        self._extra: list[Callable[[dict], None]] = []
 
     def reset(self) -> None:
         """回到刚启动的样子（测试用；版本号不回退）。"""
@@ -132,14 +135,27 @@ class PlayState:
         self.ver = max(self.ver + 1, now)
         return self._snap(now)
 
+    def add_listener(self, fn: Callable[[dict], None]) -> None:
+        """再挂一个旁听者（不顶掉主监听 `listener`）。同一个函数挂两次只算一次。"""
+        with self._lock:
+            if fn not in self._extra:
+                self._extra.append(fn)
+
+    def remove_listener(self, fn: Callable[[dict], None]) -> None:
+        with self._lock:
+            if fn in self._extra:
+                self._extra.remove(fn)
+
     def _notify(self, snap: dict | None) -> None:
         if snap is None:
             return
-        fn = self.listener
-        if fn is not None:
+        fns = [self.listener, *list(self._extra)]
+        for fn in fns:
+            if fn is None:
+                continue
             try:
                 fn(snap)
-            except Exception:  # noqa: BLE001  旁路：广播失败不影响播放
+            except Exception:  # noqa: BLE001  旁路：广播 / 刷卡片失败不影响播放
                 pass
 
     def start(self, fid: str, seq: int, mode: str, dur: float | None,
@@ -289,6 +305,99 @@ def choose_mode(*, complete: bool, apps: list[str], got: set[str], sync: set[str
     if len(apps) == 1 or all(a in sync for a in apps):
         return LOCAL
     return LIVE
+
+
+#: 不会读状态的「哑终端」（飞书卡片、语音 / 文字口令）能说的意图。App 自己在本机按同一套规则换算（`CCPlaySync.command`）。
+INTENTS = frozenset({"toggle", "pause", "resume", "replay", "skip", "stop", "forward", "rewind"})
+
+
+def command_for(intent: str, fid: str | None, snap: dict,
+                seconds: float = 10.0) -> tuple[str, dict] | None:
+    """意图 ＋ 此刻的服务端状态 → 该发哪条 `cc.playback.*`（方法名不带前缀，入参）。None ＝ 没事可做。
+
+    ⭐ 逐条照抄 App 的 `CCPlaySync.command` ＋ `CCPlaySync.rpc`（agent-starter-swift `CCPlaySync.swift`）。
+    飞书卡片、语音口令换算出来的跟 App 按同一颗键发出来的**一字不差**，再交给同一个执行入口
+    （`BotVoiceClient.rpc`）——「用同样的 API 调同样的接口」（Chris 12-15 11:50）。改一边要改另一边，
+    `test_voice_playback_entrypoints.py` 钉着这张对照表。
+
+    `fid` ＝ 点的是哪段（飞书卡片就是卡片那段；None ＝ 一颗键，不点名）。`seconds` 只给 forward / rewind 用。
+    """
+    cur = str(snap.get("fid") or "") or None
+    st = snap.get("st") or IDLE
+    hold = bool(snap.get("hold"))
+
+    def _f(f: str | None) -> dict:
+        return {"fid": f} if f else {}
+
+    if intent == "toggle":
+        if st == PLAYING:
+            return ("pause", _f(cur))
+        if st == PAUSED:
+            return ("resume", _f(cur))
+        if hold:
+            return ("resume", {})
+        f = fid or cur
+        return ("replay", {"fid": f}) if f else None
+    if intent == "pause":
+        if st == PLAYING:
+            return ("pause", _f(cur))
+        return None if st == PAUSED else ("pause", {})
+    if intent == "resume":
+        if fid and (fid != (cur or "") or st == IDLE):
+            return ("replay", {"fid": fid})        # 点的是别的段（或放完了）：从头放它
+        if st == PAUSED:
+            return ("resume", _f(cur))
+        if st == PLAYING:
+            return None
+        if hold:
+            return ("resume", {})
+        return ("replay", {"fid": cur}) if cur else None
+    if intent == "replay":
+        f = fid or cur
+        return ("replay", {"fid": f}) if f else None
+    if intent == "skip":
+        return ("skip", _f(fid or cur))
+    if intent == "stop":
+        return ("stop", {})
+    if intent in ("forward", "rewind"):
+        if st == IDLE or (fid and fid != cur):
+            return None
+        sec = abs(float(seconds))
+        return ("seek", {"sec": sec if intent == "forward" else -sec})
+    raise ValueError(f"未知播放意图: {intent}")
+
+
+def card_view(fid: str, snap: dict, now: int | None = None) -> dict:
+    """飞书语音卡片（属于 `fid` 那段）此刻该画成什么样 —— 只看服务端状态，跟 App 的气泡同一个来源。
+
+    返回 {"role", "playing", "paused", "note"}：
+      role     current（状态就是这段）/ queued（排着）/ other（别的段在管、或这段早放完了）
+      playing  这段在出声 → 卡片主键画 ⏸；否则画 ▶️
+      note     底下那行小字；None ＝ 不改（别的段在放时，这张卡片保留它最后一次的进度）
+    在放的位置按 `pos ＋ (now − at)` 自己推（同 App），总长未知就不编分母。
+    """
+    cur = snap.get("fid") or ""
+    st = snap.get("st") or IDLE
+    if fid and fid == cur:
+        if now is None:
+            now = int(snap.get("now") or _now_ms())
+        pos = float(snap.get("pos") or 0.0)
+        if st == PLAYING:
+            pos += max(0, now - int(snap.get("at") or now)) / 1000.0
+        dur = snap.get("dur")
+        if dur is not None:
+            pos = min(pos, float(dur))
+        pos = max(0.0, pos)
+        if dur is None or float(dur) <= 0:
+            note = f"{pos:.0f}s ⏳ 生成中" if pos >= 1 else "⏳ 生成中"
+        else:
+            note = f"{pos:.0f}/{float(dur):.0f}s"
+        if st == PAUSED:
+            note = "⏸ " + note
+        return {"role": "current", "playing": st == PLAYING, "paused": st == PAUSED, "note": note}
+    if fid and fid in (snap.get("q") or []):
+        return {"role": "queued", "playing": False, "paused": False, "note": "排队中"}
+    return {"role": "other", "playing": False, "paused": False, "note": None}
 
 
 #: 全进程一份（一个 bot 进程只连一个房间）。
