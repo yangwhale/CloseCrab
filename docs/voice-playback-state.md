@@ -244,3 +244,24 @@ Chris 的场景：Mac 和手机都是新 App、都有文件 → `local`，两台
 - 重播把当前段顶掉后不回来接着放（跟原来服务端重播一样）。
 - App 端接线（`CCPlaySyncDriver`、`CCPlaybackRemote` / `CCLocalReplyPlayer` 的改动）这台 Linux 编不了，只做了语法检查，要靠真机编译和试。
 - iOS 的 `outputLatency` 补偿没在真机上量过；Mac 不补。
+
+## 2026-12-15 13:27「手机点了 Mac 不跟」：查到的和改的
+
+Chris：「MacBook 那个 App 控制手机这个方向 OK，但手机点了以后，MacBook 那边的 App 上体现不出来……应该是对称的。」
+
+**证据**（jarvis bot.log ＋ tommy 拉的两台设备日志）：13:25–13:27 服务端收到的暂停 / 继续 / 重播全是 Mac 发的；
+iPhone 发起的只有 13:26:49–51 的两次 ±10 秒（RPC 带 remoteSeek），Mac 也收到了那几版。iPhone 日志 0 行「播放状态」、
+回复轮到的行都没有「跟服务端状态走」，它在 13:24:00–13:26:26 按的六下重播 / 暂停全走了 App 老路 `localPlay` / `localPause`
+—— 只动手机自己的播放器，一个 RPC 都没发。服务端这边一直是对称的。
+
+**根因在 App**（agent-starter-swift，详见 `CCPlaySyncDriver` 类注释）：
+1. 推送委托方法 `func room(_ room: Room, …)` 里的 `Room` 被同类里嵌套的 `struct Room` 遮住，不是 `RoomDelegate` 那条可选要求，
+   SDK 从不调用 —— **两台设备都收不到 `cc.playback.state` 推送**。Mac 靠聊天页每秒拉一次状态跟上（收到状态的延迟 0.1–1 秒不等、
+   tiemu 那段晚了 21 秒，都是轮询的样子）。
+2. iPhone 13:23:34 刚装好拉起，13:23:44 拉状态撞上 jarvis 重启失败，被当成「老服务端」并按 identity 锁死；bot 重启 App 不重连、
+   identity 不变，就再也没试过；推送又收不到 → 一直走老路。
+
+**服务端顺带改的**：
+- `BotVoiceClient.rpc` 每一下留一行 `播放控制 cc.playback.X {…} from=<identity> → ok 状态 vA→vB`（原来分不出 Mac 和 iPhone）。
+- 任何设备按继续都清整段的「停着」账（原来只有飞书清；Mac 停、iPhone 继续后 `local_paused` 一直为真）。
+- `test_voice_playback_symmetry.py`：同一串操作全 Mac / 全 iPhone / 交替发，状态与广播逐步一样。
