@@ -72,11 +72,17 @@ def test_每条turn路径收尾都要消费自重启marker(fname):
 
 def test_marker只有一个写入方():
     """写 marker 的只该是 scripts/self-restart.py。channel 里若也有人写，
-    消费顺序就没法推理了。"""
-    src = SRC.read_text()
-    assert '".self_restart"' in src          # 读取方在
-    assert 'write_text' not in src.split('".self_restart"')[1][:200], \
-        "channel 里出现了写 .self_restart 的代码"
+    消费顺序就没法推理了。
+
+    读取方 2026-12-15 从 feishu.py 挪到 core/self_restart.py（三个主通道共用）。"""
+    reader = (SRC.parent.parent / "core" / "self_restart.py").read_text()
+    assert '".self_restart"' in reader       # 读取方在
+    assert 'write_text' not in reader.split('".self_restart"')[1][:200], \
+        "读取方里出现了写 .self_restart 的代码"
+    for ch in SRC.parent.glob("*.py"):
+        src = ch.read_text()
+        assert '".self_restart"' not in src or 'write_text' not in src.split('".self_restart"')[1][:200], \
+            f"{ch.name} 里出现了写 .self_restart 的代码"
 
 
 # ── 行为层：读、删、冷却 ──────────────────────────────────────────────────

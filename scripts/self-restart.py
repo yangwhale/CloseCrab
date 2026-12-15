@@ -8,7 +8,9 @@
 
 机制:
   1. 这里只写 marker（含一句续接 note），不触发任何信号。
-  2. channel 的 _handle_message_async 在回复发出后检测 marker：
+  2. 本轮回复发出后检测 marker（逻辑在 closecrab/core/self_restart.py）。
+     所有轮次收尾都查：人类消息、inbox/watch/cron、后台汇报轮（task-notification）、
+     App 轮；另有空闲兜底每 15s 看一次（没有轮在跑且安静 ≥20s 才动手）：
      - 冷却锁（boot 后 <45s 拒绝，防无限循环）
      - 把 note + 当前 user_key/chat_id 写进 .restart_greet
      - _restart_requested=True + loop.stop() → sys.exit(42) → run.sh 重启

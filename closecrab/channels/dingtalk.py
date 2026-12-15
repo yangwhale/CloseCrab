@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -164,6 +165,7 @@ class DingTalkChannel(Channel):
         self._bot_name = bot_name
         self._stt = stt_engine or STTEngine()
         self._restart_requested = False
+        self._boot_time = time.time()  # self-restart 冷却基准
         self._ready = False
         self._allowed_staff_ids = allowed_staff_ids or set()
 
@@ -495,6 +497,9 @@ class DingTalkChannel(Channel):
             elif result:
                 await reply_fn(result)
 
+            # 回复已发出 → 消费模型本轮写下的 .self_restart marker（同飞书 _handle_message_async）
+            await self.check_self_restart(user_key, msg.conversation_id or "")
+
         except Exception as e:
             log.error(f"Error handling message: {e}", exc_info=True)
             try:
@@ -624,6 +629,39 @@ class DingTalkChannel(Channel):
     @property
     def restart_requested(self) -> bool:
         return self._restart_requested
+
+    async def check_self_restart(self, user_key: str = "", chat_id: str = "") -> None:
+        """消费模型写下的 .self_restart marker（逻辑本体 core/self_restart.consume_marker）。
+
+        钉钉只能借某位用户最后一条消息的 session_webhook 回话：给了 user_key 且有他的消息就发给他，
+        否则发给最近活跃的那位，都没有就只记日志。停法同 /restart：
+        `_restart_requested=True` + `loop.stop()` → exit 42。
+        钉钉 boot 时没有续接轮，所以不写 .restart_greet，留言直接写进提示里。
+        """
+        if getattr(self, "_restart_requested", False):
+            return
+        from ..core import self_restart as _sr
+        state_dir = getattr(self, "_state_dir", None) or getattr(getattr(self, "_core", None), "_state_dir", None)
+        if not _sr.pending(state_dir):
+            return
+        if not (user_key and user_key in self._user_last_msg) and self._user_last_msg:
+            user_key = next(reversed(self._user_last_msg))
+        target = user_key if user_key in self._user_last_msg else ""
+
+        async def _notify(text: str) -> None:
+            await self.send_message(target, text)
+
+        def _request() -> None:
+            self._restart_requested = True
+            if self._loop:
+                self._loop.stop()
+
+        await _sr.consume_marker(
+            state_dir, getattr(self, "_boot_time", _sr.PROCESS_START),
+            user_key=user_key or "", chat_id=chat_id or "",
+            notify=_notify if target else None,
+            request_restart=_request, write_greet=False,
+        )
 
     def run(self, core=None):
         """启动钉钉 channel（阻塞式）。"""
