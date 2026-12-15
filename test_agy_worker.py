@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from closecrab.workers.agy_acp import AgyACPWorker, _resolve_agy_bin  # noqa: E402
+from closecrab.workers.agy_acp import TOKEN_FILE, AgyACPWorker, _resolve_agy_bin  # noqa: E402
 from closecrab.workers.jetski_acp import JetskiACPWorker  # noqa: E402
 
 
@@ -26,8 +26,19 @@ def test_resolve_bin_order():
             assert _resolve_agy_bin() == str(Path.home() / ".local" / "bin" / "agy")
 
 
+def _home_logged_in(*app_dirs):
+    """假 HOME，在给定的 ~/.gemini/<dir>/ 下放一份登录凭据。"""
+    import tempfile
+    home = Path(tempfile.mkdtemp())
+    for d in app_dirs:
+        (home / ".gemini" / d).mkdir(parents=True)
+        (home / ".gemini" / d / TOKEN_FILE).write_text("x")
+    return home
+
+
 def test_build_cmd_default_app_data_dir():
-    with mock.patch.dict(os.environ, {}, clear=False):
+    with mock.patch.dict(os.environ, {}, clear=False), \
+            mock.patch("pathlib.Path.home", return_value=_home_logged_in("antigravity")):
         os.environ.pop("AGY_APP_DATA_DIR", None)
         os.environ.pop("JETSKI_INTERNAL", None)
         w = AgyACPWorker(agy_bin="/x/agy", bot_name="")
@@ -42,8 +53,18 @@ def test_build_cmd_never_internal():
         assert w._build_cmd() == ["/x/agy", "acp", "--dangerously-skip-permissions"]
 
 
+def test_app_data_dir_without_login_falls_back():
+    # 无头机器只在默认目录登录过：指向桌面版目录会 Authentication required
+    with mock.patch.dict(os.environ, {}, clear=False), \
+            mock.patch("pathlib.Path.home", return_value=_home_logged_in("antigravity-cli")):
+        os.environ.pop("AGY_APP_DATA_DIR", None)
+        w = AgyACPWorker(agy_bin="/x/agy", bot_name="")
+        assert w._build_cmd() == ["/x/agy", "acp", "--dangerously-skip-permissions"]
+
+
 def test_explicit_app_data_dir_wins():
-    with mock.patch.dict(os.environ, {"AGY_APP_DATA_DIR": "from-env"}):
+    with mock.patch.dict(os.environ, {"AGY_APP_DATA_DIR": "from-env"}), \
+            mock.patch("pathlib.Path.home", return_value=_home_logged_in("custom", "from-env")):
         w = AgyACPWorker(agy_bin="/x/agy", app_data_dir="custom", bot_name="")
         assert "--app_data_dir" in w._build_cmd()
         assert w._build_cmd()[w._build_cmd().index("--app_data_dir") + 1] == "custom"

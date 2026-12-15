@@ -40,6 +40,8 @@ from .jetski_acp import JetskiACPWorker
 log = logging.getLogger("closecrab.workers.agy_acp")
 
 DEFAULT_AGY_APP_DATA_DIR = "antigravity"
+# `agy login` 写下的 OAuth 凭据文件名（在 ~/.gemini/<app_data_dir>/ 下）。
+TOKEN_FILE = "antigravity-oauth-token-unified"
 
 
 def _resolve_agy_bin(explicit: str | None = None) -> str:
@@ -83,7 +85,14 @@ class AgyACPWorker(JetskiACPWorker):
 
     def _build_cmd(self) -> list[str]:
         cmd = [self._jetski_bin, "acp"]
-        if self._app_data_dir:
-            cmd += ["--app_data_dir", self._app_data_dir]
+        app_dir = self._app_data_dir
+        # 登录凭据是按 app_data_dir 分开存的。没装桌面版的机器（cc-tw 这种无头 VM）
+        # 只在 agy 默认目录里登录过，指过去就是 session/new「Authentication required」，
+        # 然后整个 bot 退回 dsh。那个目录里没有凭据时退回默认目录。
+        if app_dir and not (Path.home() / ".gemini" / app_dir / TOKEN_FILE).exists():
+            log.warning(f"agy: ~/.gemini/{app_dir} 里没登录过，改用 agy 默认目录")
+            app_dir = ""
+        if app_dir:
+            cmd += ["--app_data_dir", app_dir]
         cmd.append("--dangerously-skip-permissions")
         return cmd
