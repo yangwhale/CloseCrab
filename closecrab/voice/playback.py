@@ -401,6 +401,11 @@ def pause() -> bool:
     fid, st, _mode = STATE.current()
     if st == _ST_PLAYING and STATE.pause(pos=_player_pos(fid)):
         ok = True
+    if not ok and (st == _ST_PAUSED or get_player().is_paused):
+        # 已经停着（两台设备 / 飞书和 App 先后各按了一下暂停）：就是用户要的样子，回 True。
+        # 原来这一下会落进下面那支，把「下一段先停住」也记上 —— 12-15 11:48:46 的日志「暂停按在两段之间」就是这么来的
+        # （那段其实停着）。继续时会一并清掉，所以没有卡住，但状态里平白多了一位 hold、广播给每台设备。
+        return True
     if not ok and not _hold_next:
         _hold_next = True
         STATE.set_hold(True)

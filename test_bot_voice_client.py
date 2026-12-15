@@ -65,6 +65,17 @@ class FakePlayback:
     def seek(self, frac):
         self.calls.append(("seek", frac)); return self.ret
 
+    def seek_seconds(self, sec):
+        # 真的 `playback.seek_seconds`：有段在放 / 停着才挪（总长未知时按已落盘长度算）
+        self.calls.append(("seek_seconds", sec))
+        return self.ret and bool(self.prog and self.prog[2])
+
+    def clear_hold_next(self):
+        self.calls.append(("clear_hold_next",))
+
+    def state_only(self, action):
+        self.calls.append(("state_only", action)); return True
+
     def progress(self):
         return self.prog
 
@@ -287,7 +298,8 @@ def test_control_default_step_is_10_seconds():
     pb = FakePlayback(prog=(5.0, 50.0, True, "f"))
     c = client_with(pb)
     assert c.control("forward", "f") and c.control("rewind", "f")
-    assert pb.calls == [("seek", 0.2), ("seek", -0.2)]      # 10 秒 ÷ 总长 50 秒
+    # 12-15 起按秒交给 `seek_seconds`（跟新 App 的 `cc.playback.seek {sec}` 同一条），不再自己换比例
+    assert pb.calls == [("seek_seconds", 10.0), ("seek_seconds", -10.0)]
 
 
 def test_control_fid_mismatch_does_not_seek():
@@ -302,32 +314,33 @@ def test_control_seek_needs_something_playing_when_fid_given():
     assert pb.calls == []
 
 
-def test_control_seconds_converted_by_total():
+def test_control_seconds_go_to_seek_seconds():
     pb = FakePlayback(prog=(30.0, 200.0, True, "f"))
     c = client_with(pb)
     assert c.control("forward", "f", seconds=10)
     assert c.control("rewind", seconds=10)                 # 不点名 fid：当前段
     assert c.control("rewind", seconds=-10)                # 符号看 action，不看 seconds
-    assert pb.calls == [("seek", 0.05), ("seek", -0.05), ("seek", -0.05)]
+    assert pb.calls == [("seek_seconds", 10.0), ("seek_seconds", -10.0), ("seek_seconds", -10.0)]
 
 
-def test_control_seconds_total_unknown_does_not_seek():
-    """总长未知（还在生成的最开头）：跟 seek「总长 <= 0 不跳」同一个约定。"""
+def test_control_seconds_total_unknown_left_to_seek_seconds():
+    """总长未知（还在生成）：12-15 起交给 `seek_seconds` 按已落盘的长度算（跟 App 的 {sec} 一样），
+    原来这里直接回 False —— 飞书 ⏩ 不灵、App ⏩ 却灵，两边不一致。"""
     pb = FakePlayback(prog=(0.0, 0.0, True, "f"))
-    assert client_with(pb).control("forward", seconds=10) is False
-    assert pb.calls == []
+    assert client_with(pb).control("forward", seconds=10) is True
+    assert pb.calls == [("seek_seconds", 10.0)]
 
 
 def test_control_seconds_nothing_playing():
     pb = FakePlayback(prog=None)
     assert client_with(pb).control("forward", seconds=10) is False
-    assert pb.calls == []
+    assert pb.calls == [("seek_seconds", 10.0)]               # seek_seconds 自己回「没在放」
 
 
 def test_control_seconds_larger_than_total_is_left_to_seek_clamp():
     pb = FakePlayback(prog=(1.0, 5.0, True, "f"))
     assert client_with(pb).control("forward", seconds=10)
-    assert pb.calls == [("seek", 2.0)]                      # player.seek 自己夹到末尾
+    assert pb.calls == [("seek_seconds", 10.0)]             # 夹到末尾是 seek_seconds / 状态的事
 
 
 def test_control_frac_from_rpc():
@@ -341,12 +354,12 @@ def test_control_frac_from_rpc():
 def test_control_seconds_wins_over_frac():
     pb = FakePlayback(prog=(1.0, 100.0, True, "f"))
     assert client_with(pb).control("forward", seconds=10, frac=0.5)
-    assert pb.calls == [("seek", 0.1)]
+    assert pb.calls == [("seek_seconds", 10.0)]
 
 
 def test_control_unknown_action_raises():
     with pytest.raises(ValueError):
-        client_with(FakePlayback()).control("skip")
+        client_with(FakePlayback()).control("bogus")
 
 
 def test_progress_has_paused_and_tuple_order():

@@ -59,6 +59,21 @@ class FakePlayback:
         self.calls.append(("seek", frac))
         return self.state in ("playing", "paused")
 
+    def seek_seconds(self, sec):
+        self.calls.append(("seek_seconds", sec))
+        return self.state in ("playing", "paused")
+
+    def clear_hold_next(self):
+        pass
+
+    def state_only(self, action):
+        return True
+
+    def snap(self):
+        """服务端播放状态（`BotVoiceClient.intent` 换算用）跟这个假播放器对上。"""
+        st = {"playing": "playing", "paused": "paused"}.get(self.state, "idle")
+        return {"fid": self.fid, "st": st, "hold": False, "q": []}
+
 
 def _with(fake):
     """口令查状态读 pc._playback()，执行动作走 BotVoiceClient.control —— 两个口子都换成假货。"""
@@ -66,6 +81,7 @@ def _with(fake):
     pc._playback = lambda: fake
     client = BotVoiceClient("test")
     client._pb = lambda: fake
+    client._snap = fake.snap
     pc._client = lambda: client
     return fake
 
@@ -132,9 +148,9 @@ def test_voice_message_with_prefix_pauses():
 def test_inbox_voice_forward_back_replay_resume():
     fake = _with(FakePlayback("playing"))
     r = try_handle(INBOX_PREFIX + "前进")
-    assert r.ok and str(r) == "⏩ 前进 10 秒" and fake.calls[-1] == ("seek", 10 / 30)
+    assert r.ok and str(r) == "⏩ 前进 10 秒" and fake.calls[-1] == ("seek_seconds", 10.0)
     r = try_handle(INBOX_PREFIX + "倒回去")
-    assert r.ok and str(r) == "⏪ 后退 10 秒" and fake.calls[-1] == ("seek", -10 / 30)
+    assert r.ok and str(r) == "⏪ 后退 10 秒" and fake.calls[-1] == ("seek_seconds", -10.0)
     r = try_handle(INBOX_PREFIX + "再放一遍")
     assert r.ok and fake.calls[-1] == ("replay", "abc123") and r.fid == "abc123"
     fake.state = "paused"

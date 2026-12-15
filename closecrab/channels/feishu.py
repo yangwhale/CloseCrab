@@ -679,6 +679,17 @@ class FeishuChannel(Channel):
         self._open_ask_cards: dict = {}
         # 语音控制卡片: fid -> card message_id（重播进度条 patch 用）
         self._voice_cards: dict[str, str] = {}
+        # 跟着服务端播放状态刷新的卡片（2026-12-15）：fid -> (card_id, open_id, chat_id)；每张卡片一个刷新任务
+        self._voice_card_meta: dict[str, tuple] = {}
+        self._voice_card_tasks: dict[str, asyncio.Task] = {}
+        self._voice_card_wake: dict[str, asyncio.Event] = {}
+        self._voice_card_shown: dict[str, tuple] = {}
+        self._voice_card_cur = ""
+        try:
+            from ..voice.playstate import STATE as _PLAY_STATE
+            _PLAY_STATE.add_listener(self._on_play_state)
+        except Exception:
+            log.warning("语音卡片挂不上播放状态监听（卡片不会跟着 App 的操作刷新）", exc_info=True)
         # bot 自身的 open_id（on_ready 时获取）
         self._bot_open_id: str = ""
         self._ready = False  # on_channel_ready 之前为 False
@@ -2263,55 +2274,18 @@ class FeishuChannel(Channel):
                         {"toast": {"type": "info", "content": f"切换到 {target_sid[:8]}…"}}
                     )
 
-            elif action_type in ("voice_pause", "voice_resume"):
-                # 一个播放器管三路出口，不用再「先试 Discord 再 fallback Zello」。
-                # 那套阶梯是旧架构的产物 —— 每个出口一套播放器，所以得挨个试，
-                # 而 LiveKit 压根没有对应实现，这个按钮对它永远是聋的。
-                try:
-                    from ..voice.bot_voice_client import get_client
-                    ok = get_client().control(
-                        "pause" if action_type == "voice_pause" else "resume")
-                except Exception:
-                    log.error(f"Voice {action_type} failed", exc_info=True)
-                    ok = False
-                if action_type == "voice_pause":
-                    msg = "⏸ 已暂停推流" if ok else "当前没有正在推流的语音"
-                else:
-                    msg = "▶️ 已继续推流" if ok else "当前没有暂停中的语音"
-                return P2CardActionTriggerResponse(
-                    {"toast": {"type": "info" if ok else "warning", "content": msg}}
-                )
-
-            elif action_type in ("voice_replay", "voice_rewind", "voice_forward"):
-                # voice_replay: 从落盘 buffer 整段重播。
-                # voice_rewind / voice_forward: 从当前位置往回/往前跳 10 秒继续播（12-09 起统一 10 秒）。
-                # 三者都重置 active=True, 故都要重新拉起进度 updater (原 updater 可能已退出)。
-                # 位置只有一个，所以一次操作三路同时跳 —— 不用再按出口分支。
+            elif action_type in ("voice_toggle", "voice_pause", "voice_resume", "voice_replay",
+                                 "voice_rewind", "voice_forward", "voice_skip"):
+                # 2026-12-15（Chris 11:50「飞书那几个按钮做得跟 App 一样，用同样的 API 调同样的接口」）：
+                # 卡片是个不会读状态的哑终端 —— 按钮只说「意图 ＋ 这张卡片是哪段」，由 `BotVoiceClient.intent`
+                # 按 App 的同一套规则（`playstate.command_for` ＝ App 的 `CCPlaySync.command`）看服务端播放状态
+                # 换算成同一条 `cc.playback.*`，再进唯一执行入口 `rpc`。改的是服务端状态，状态一变就广播：
+                # 每台 App 跟着走，这张卡片（和别的卡片）也由状态监听刷新，不用这里再拉进度条。
+                # voice_pause / voice_resume 是老卡片上那两颗键（不带 fid），翻历史还点得到，照不点名处理。
                 fid = (decoded.get("metadata") or {}).get("fid", "") or ""
-                try:
-                    from ..voice.bot_voice_client import get_client
-                    _vc = get_client()
-                    # 不传 seconds = 10 秒（`DEFAULT_SEEK_SECONDS`，App / 手表 / 语音口令同一个口径）。
-                    if action_type == "voice_replay":
-                        ok = bool(fid) and _vc.control("replay", fid)
-                        msg = "🔁 开始重播" if ok else "重播失败 (buffer 不存在或未连语音)"
-                    elif action_type == "voice_rewind":
-                        ok = bool(fid) and _vc.control("rewind", fid)
-                        msg = "⏪ 已倒退 10 秒" if ok else "倒退失败 (当前没在播这一段)"
-                    else:
-                        ok = bool(fid) and _vc.control("forward", fid)
-                        msg = "⏩ 已前进 10 秒" if ok else "前进失败 (当前没在播这一段)"
-                except Exception as e:
-                    log.error(f"Voice {action_type} failed: {e}", exc_info=True)
-                    ok, msg = False, "操作失败"
-                if ok and self._loop:
-                    card_id = self._voice_cards.get(fid, "")
-                    if card_id:
-                        asyncio.run_coroutine_threadsafe(
-                            self._voice_progress_updater(
-                                fid, card_id, open_id, chat_id),
-                            self._loop,
-                        )
+                ok, msg = self._voice_card_press(action_type, fid)
+                if fid:
+                    self._kick_voice_card(fid)
                 return P2CardActionTriggerResponse(
                     {"toast": {"type": "info" if ok else "warning", "content": msg}}
                 )
@@ -5759,14 +5733,15 @@ class FeishuChannel(Channel):
         chat_id: str,
         fid: str = "",
         progress_note: str = "",
+        playing: bool = False,
     ) -> dict:
-        """构建 Discord 推流控制卡片 (暂停 / 继续 / 重播)。
+        """构建语音控制卡片：主键（⏸ / ▶️）、后退 10 秒、前进 10 秒、重播、跳过。
 
-        按钮控制的是服务器侧给 Discord 语音频道推帧的代码 (vc.pause/resume/replay),
-        不是飞书客户端的音频播放器。点暂停 → 停止推帧 (生成线程仍写 buffer, 不丢音);
-        点继续 → 从断点续推; 点重播 → 从落盘 buffer 整段回放。envelope 锁定发起人 +
-        会话, 防他人误操作。fid 标识这次播报的 buffer 文件, 重播按钮带它定位回放。
-        progress_note 非空时在底部显示进度条文本 (updater 周期 patch 进来)。
+        按钮操作的是**服务端播放状态**（`playstate.STATE`），跟 CloseCrab App 的气泡 / 播放条同一个东西：
+        按下去走 `BotVoiceClient.intent` → 同一条 `cc.playback.*` → 唯一执行入口 `rpc`（见 `_voice_card_press`）。
+        卡片的样子也只看状态（`playstate.card_view`）：`playing` ＝ 这段此刻在出声 → 主键画 ⏸，否则 ▶️；
+        `progress_note` 是底下那行进度（`_voice_card_loop` 跟着状态 patch 进来）。
+        envelope 锁定发起人 + 会话，防他人误操作。fid 标识这张卡片是哪段回复。
         """
         def _btn(action_name: str, label: str, style: str,
                  metadata: Optional[dict] = None) -> dict:
@@ -5786,12 +5761,14 @@ class FeishuChannel(Channel):
                 ),
             }
 
+        meta = {"fid": fid}
         actions = [
-            _btn("voice_pause", "⏸", "default"),
-            _btn("voice_resume", "▶️", "default"),
-            _btn("voice_rewind", "⏪", "default", metadata={"fid": fid}),
-            _btn("voice_forward", "⏩", "default", metadata={"fid": fid}),
-            _btn("voice_replay", "🔁", "default", metadata={"fid": fid}),
+            # 一颗主键跟 App 气泡一样：这段在放 → 暂停；停着 → 继续；别的段 / 放完了 → 从头放这段。
+            _btn("voice_toggle", "⏸" if playing else "▶️", "default", metadata=meta),
+            _btn("voice_rewind", "⏪", "default", metadata=meta),
+            _btn("voice_forward", "⏩", "default", metadata=meta),
+            _btn("voice_replay", "🔁", "default", metadata=meta),
+            _btn("voice_skip", "⏭", "default", metadata=meta),
         ]
         # layout=flow: 按钮横向流式排列, 到边界才折行。不加这个手机飞书会把每个
         # 按钮各占一整行 (PC 端正常, 移动端竖堆), 占满竖向空间。Chris 2026-06-01 要求。
@@ -5830,90 +5807,168 @@ class FeishuChannel(Channel):
         return f"{played:.0f}/{total:.0f}s"
 
     def _kick_voice_progress(self, reply, open_id: Optional[str], chat_id: str) -> None:
-        """播放口令生效后，把对应语音卡片的进度条重新拉起来。
-
-        跟卡片按钮（voice_replay / voice_rewind / voice_forward）同一个道理：
-        原来那个 updater 可能已经因为播完退出了，重播 / 跳转之后不会自己复活。
-        暂停不用拉 —— 暂停时 active 还是 True，updater 还在跑。
-        """
+        """播放口令生效后刷一下对应语音卡片（状态监听本来也会刷，这里只是不等那一拍）。"""
         try:
-            if not (reply.ok and reply.fid and self._loop):
-                return
-            if reply.action not in ("resume", "replay", "forward", "back"):
-                return
-            card_id = self._voice_cards.get(reply.fid, "")
-            if card_id:
-                asyncio.run_coroutine_threadsafe(
-                    self._voice_progress_updater(reply.fid, card_id, open_id, chat_id),
-                    self._loop,
-                )
+            if reply.ok and reply.fid:
+                self._kick_voice_card(reply.fid)
         except Exception:
-            log.debug("播放口令后拉起进度条失败", exc_info=True)
+            log.debug("播放口令后刷语音卡片失败", exc_info=True)
+
+    # ── 语音卡片 ⇄ 服务端播放状态（2026-12-15）──────────────────────────────
+    #
+    # 原来卡片的进度条读的是服务端播放器的进度（`get_playback_progress`），每次点按钮再起一个 updater：
+    #   · App 各自本地放的段（local，播放器不经手）卡片读不到，停在「排队等待」；在 App 上暂停，卡片不知道；
+    #   · 按一次重播起一个 updater、旧的不退，12-15 11:48 同一张卡片三个 updater 一起 patch（日志里每秒两三条）。
+    # 现在：卡片只看服务端播放状态（`playstate.card_view`，跟 App 气泡同一个来源）；状态一变（任何设备、
+    # 任何入口）由监听 `_on_play_state` 叫醒这张卡片的**唯一**刷新任务；patch 最快 1.5 秒一次（跟原来的节奏一样）。
+
+    _VOICE_CARD_TICK_S = 1.5
+    _VOICE_CARD_MIN_PATCH_S = 1.5
+
+    def _voice_card_press(self, action_type: str, fid: str) -> tuple[bool, str]:
+        """飞书卡片按钮 → 意图 → `BotVoiceClient.intent`（跟 App 同一套换算、同一个执行入口）。返回 (成没成, 提示语)。"""
+        from ..voice.bot_voice_client import get_client
+        from ..voice.playstate import STATE
+        f = fid or None
+        try:
+            vc = get_client()
+            if action_type == "voice_toggle":
+                snap = STATE.snapshot()
+                # 这段就是状态里的当前段、而且在放 / 停着：在放 → 停，停着 → 放（App 气泡同一颗键）；
+                # 别的段在管 / 这段放完了 / 还排着：▶️ ＝ 从头放这段（App 在旧气泡上点「播放」同理）。
+                mine = bool(f) and snap.get("fid") == f and snap.get("st") != "idle"
+                ok, method = vc.intent("toggle" if mine else "resume", f)
+            else:
+                intent = {"voice_pause": "pause", "voice_resume": "resume", "voice_replay": "replay",
+                          "voice_rewind": "rewind", "voice_forward": "forward",
+                          "voice_skip": "skip"}[action_type]
+                ok, method = vc.intent(intent, f)
+        except Exception as e:
+            log.error(f"Voice {action_type} failed: {e}", exc_info=True)
+            return False, "操作失败"
+        if ok:
+            return True, {"pause": "⏸ 已暂停", "resume": "▶️ 继续", "replay": "🔁 开始播放",
+                          "seek": "⏪ 已后退 10 秒" if action_type == "voice_rewind" else "⏩ 已前进 10 秒",
+                          "skip": "⏭ 已跳过", "stop": "⏹ 已停止"}.get(method, "好")
+        if method == "pause":
+            # 没有段在放（两段之间）：跟 App 一样记成「下一段先停住」（`playback.pause`）
+            return True, "⏸ 下一段回复开播时先停住"
+        if not method:
+            return False, {"voice_pause": "已经停着了", "voice_resume": "正在播",
+                           "voice_toggle": "正在播",
+                           "voice_rewind": "这段没在播", "voice_forward": "这段没在播",
+                           "voice_replay": "没有可重播的段", "voice_skip": "没有可跳过的段"}.get(
+                action_type, "没事可做")
+        return False, {"replay": "重播失败（这段的音频已经过期）", "skip": "这段已经不在队列里了",
+                       "seek": "这段没在播"}.get(method, "当前没有在播的语音")
+
+    def _on_play_state(self, snap: dict) -> None:
+        """【任意线程】服务端播放状态变了（`playstate.STATE` 的旁听者）：叫醒相关卡片的刷新任务。"""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        fid = snap.get("fid") or ""
+        prev = getattr(self, "_voice_card_cur", "")
+        self._voice_card_cur = fid
+        for f in {fid, prev}:
+            if f and f in self._voice_card_meta:
+                try:
+                    loop.call_soon_threadsafe(self._ensure_voice_card_task, f)
+                except RuntimeError:
+                    return
+
+    def _kick_voice_card(self, fid: str) -> None:
+        """【任意线程】刷一下 `fid` 那张卡片（没发过卡片的段不管）。"""
+        loop = self._loop
+        if not fid or fid not in self._voice_card_meta or loop is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(self._ensure_voice_card_task, fid)
+        except RuntimeError:
+            pass
+
+    def _ensure_voice_card_task(self, fid: str) -> None:
+        """【飞书 loop 内】一张卡片只有一个刷新任务：在跑就叫醒它，没在跑就起一个。"""
+        if fid not in self._voice_card_meta:
+            return
+        t = self._voice_card_tasks.get(fid)
+        if t is not None and not t.done():
+            ev = self._voice_card_wake.get(fid)
+            if ev is not None:
+                ev.set()
+            return
+        self._voice_card_wake[fid] = asyncio.Event()
+        self._voice_card_tasks[fid] = asyncio.ensure_future(self._voice_card_loop(fid))
+
+    async def _voice_card_loop(self, fid: str) -> None:
+        """跟着服务端播放状态刷 `fid` 那张卡片，直到这段不在出声（停着 / 排着 / 别的段在放 / 放完）。
+
+        退出以后状态再变（有人按了继续、轮到它了），`_on_play_state` 会再起一个。
+        只在画面真变了时 patch（主键图标 ＋ 那行进度），两次 patch 至少隔 1.5 秒。
+        """
+        from ..voice.playstate import STATE, card_view
+        import time as _time
+        card_id, open_id, chat_id = self._voice_card_meta[fid]
+        # (note, playing)。刚发出去的卡片就是「没有进度、主键 ▶️」，跟它一样就不 patch。
+        last = self._voice_card_shown.get(fid, ("", False))
+        last_patch = 0.0
+        quiet = 0
+        try:
+            for _ in range(7200):                        # 1.5 秒一拍，最多 3 小时
+                gap = _time.monotonic() - last_patch
+                if gap < self._VOICE_CARD_MIN_PATCH_S:
+                    await asyncio.sleep(self._VOICE_CARD_MIN_PATCH_S - gap)
+                v = card_view(fid, STATE.snapshot())
+                note = v["note"] if v["note"] is not None else (last[0] if last else "")
+                view = (note, bool(v["playing"]))
+                if view != last:
+                    card = self._build_voice_control_card(open_id, chat_id, fid=fid,
+                                                          progress_note=note, playing=view[1])
+                    try:
+                        ok = await self._async_update_card(card_id, card)
+                        log.info(f"[voice-progress] patch fid={fid} note='{note}' "
+                                 f"{'⏸' if view[1] else '▶️'} ok={ok}")
+                    except Exception as e:
+                        log.warning(f"[voice-progress] patch 异常: {type(e).__name__}: {e}")
+                    last_patch = _time.monotonic()
+                    last = view
+                    self._voice_card_shown[fid] = view
+                if v["playing"]:
+                    quiet = 0
+                else:
+                    quiet += 1
+                    if quiet >= 2:
+                        break
+                ev = self._voice_card_wake.get(fid)
+                if ev is None:
+                    break
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=self._VOICE_CARD_TICK_S)
+                except asyncio.TimeoutError:
+                    pass
+                ev.clear()
+        finally:
+            if self._voice_card_tasks.get(fid) is asyncio.current_task():
+                self._voice_card_tasks.pop(fid, None)
 
     async def _voice_progress_updater(
         self, fid: str, card_id: str, open_id: Optional[str], chat_id: str,
     ) -> None:
-        """周期读 sidecar 进度, patch 控制卡片底部 note 显示进度条。
+        """登记一张语音控制卡片（发出去以后调一次），交给状态驱动的刷新任务。
 
-        ~1.5s 一次, 直到播放结束 (active=False 且 played≈total) 或超时 (~5min)。
-        重播会重置 active=True, updater 已退出则不会复活 — 由 voice_replay 分支
-        重新拉起一个 updater。**完全**读不到进度 (sidecar 没连 / 播放器空着)
-        连续 4 次才退出；读得到但在放别的 fid 属于「排队等」，要一直等下去 ——
-        这两种情况早先没分开，导致上一条语音没念完时，这一条的卡片必然停更。
+        名字沿用原来那个轮询 updater（语音线程 `_notify_feishu_voice_card` 和 `on_bot_speech` 都这么调）；
+        重复调同一段不会多起任务。
         """
-        try:
-            from ..voice.discord_voice_sidecar import get_playback_progress
-        except Exception:
+        if not fid or not card_id or card_id == "pending":
             return
-        last_note = ""
-        idle = 0
-        waiting = 0
-        log.info(f"[voice-progress] updater 启动 fid={fid} card_id={card_id}")
-        for _ in range(200):  # 200 * 1.5s = 5min 总上限
-            await asyncio.sleep(1.5)
-            try:
-                prog = get_playback_progress()
-            except Exception:
-                prog = None
-            # prog: (played_s, total_s, active, cur_fid)
-            if not prog:
-                # 完全读不到进度 = sidecar 没连 / 播放器空着 → 这才是真 idle
-                idle += 1
-                log.info(f"[voice-progress] idle={idle} (待 fid={fid})")
-                if idle >= 4:      # ~6s 完全没有播放状态 → 认为不会播了, 退出
-                    log.info(f"[voice-progress] idle 退出 fid={fid}")
-                    break
-                continue
-            if prog[3] != fid:
-                # 播放器活着，只是在放**别的**（通常是上一条还没念完）。
-                # 这是「还没轮到我」，不是「我这条不会播」——
-                # 原来这一支也累加 idle，6 秒就放弃，于是只要上一条语音没播完，
-                # 这一条的进度卡片就永远停在初始状态，再也不动。
-                # 实测 2026-08-10 当天：idle 提前退出 196 次，正常播完退出仅 2 次，
-                # 也就是九成九的语音卡片根本没更新过。回复越长越必然撞上 ——
-                # 一条三分钟的语音，后面那条的 updater 只等 6 秒就走了。
-                # 这里不设独立上限，靠外层 5 分钟总上限兜底（轮不到就自然退场）。
-                waiting += 1
-                if waiting % 20 == 1:      # 每 30s 记一条，别刷屏
-                    log.info(f"[voice-progress] 排队等待 {waiting * 1.5:.0f}s "
-                             f"(在播 fid={prog[3]}, 待 fid={fid})")
-                continue
-            idle = 0
-            waiting = 0
-            played, total, active, _ = prog
-            note = self._fmt_progress_note(played, total, active)
-            if note != last_note:
-                last_note = note
-                card = self._build_voice_control_card(
-                    open_id, chat_id, fid=fid, progress_note=note)
-                try:
-                    ok = await self._async_update_card(card_id, card)
-                    log.info(f"[voice-progress] patch note='{note}' ok={ok}")
-                except Exception as e:
-                    log.warning(f"[voice-progress] patch 异常: {type(e).__name__}: {e}")
-            if not active and total > 0 and played >= total - 0.05:
-                log.info(f"[voice-progress] 播放结束退出 fid={fid} {played}/{total}")
-                break
+        self._voice_card_meta[fid] = (card_id, open_id, chat_id)
+        # 只留最近 200 张卡片的账（往上翻再老的卡片照样能点，只是不再跟着状态刷新）
+        while len(self._voice_card_meta) > 200:
+            old = next(iter(self._voice_card_meta))
+            self._voice_card_meta.pop(old, None)
+            self._voice_card_shown.pop(old, None)
+        log.info(f"[voice-progress] 卡片登记 fid={fid} card_id={card_id}")
+        self._ensure_voice_card_task(fid)
 
     def _build_ask_question_card(
         self,

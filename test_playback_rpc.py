@@ -77,6 +77,15 @@ class FakePlayback:
     def seek(self, frac):
         self.calls.append(("seek", frac)); return self.ret
 
+    def seek_seconds(self, sec):
+        self.calls.append(("seek_seconds", sec)); return self.ret
+
+    def clear_hold_next(self):
+        self.holds_cleared += 1
+
+    def state_only(self, action):
+        self.calls.append(("state_only", action)); return True
+
     def progress(self):
         self.calls.append("progress"); return self.prog
 
@@ -112,6 +121,10 @@ def build():
     sc.pending_reply_count = lambda: sc.queued
     pb.sc = sc
     pb.holds_cleared = 0
+    # 12-15 起判断都在 `BotVoiceClient.rpc`（唯一执行入口）里：语音线程模块和「App 停着」的账从 client 的口子换
+    client._sidecar = lambda: sc
+    client._note_pause = lambda fid, who, paused: pb.notes.append((fid, who, paused))
+    client._clear_pause = lambda fid: None
     ns["_sidecar"] = lambda: sc
     ns["_sidecar_attr"] = lambda name, default=None: getattr(sc, name, default)
 

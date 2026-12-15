@@ -1,7 +1,7 @@
 """播放控制口令直通播放器，不进模型。
 
 用户（打字、说话、或者语音助手转过来的）只说了一句「暂停」「后退」这类口令时，
-直接调 `BotVoiceClient.control`（跟飞书按钮、App 同一个入口），回一句很短的确认，
+直接调 `BotVoiceClient.intent`（跟飞书按钮、App 同一套换算、同一个执行入口 `rpc`），回一句很短的确认，
 **不进 worker**。查状态（在不在播、是不是暂停着）仍直接读 `closecrab.voice.playback`。
 效果跟飞书卡片上那五个按钮完全一样：暂停 / 继续（从断点）/ 重播当前段 /
 前进 10 秒 / 后退 10 秒。
@@ -48,7 +48,7 @@ import re
 
 log = logging.getLogger("closecrab.core.playback_commands")
 
-# 前进/后退：不带 seconds 调 `control("forward"/"rewind")`，即 10 秒，跟飞书卡片按钮、
+# 前进/后退：`intent("forward"/"rewind")` 不带 seconds，即 10 秒，跟飞书卡片按钮、
 # App、手表同一个口径（`bot_voice_client.DEFAULT_SEEK_SECONDS`，Chris 12-09 13:03 统一）。回执文案「前进 10 秒」
 # 跟着它走，改步长要一起改。
 
@@ -182,25 +182,25 @@ def _client():
     return get_client()
 
 
+#: 口令动作 → 意图（`BotVoiceClient.intent`）。跟飞书卡片按钮、App 上的同名键是同一个意图。
+_INTENT = {PAUSE: "pause", RESUME: "resume", REPLAY: "replay", FORWARD: "forward", BACK: "rewind"}
+
+
 def _do(pb, action: str) -> tuple[bool, str]:
-    """执行动作，返回 (成功与否, fid)。跟飞书按钮那五个分支一一对应，走同一个 `control`。"""
+    """执行动作，返回 (成功与否, fid)。
+
+    2026-12-15 起走 `BotVoiceClient.intent`：按 App 的规则（`playstate.command_for` ＝ App 的 `CCPlaySync.command`）
+    看服务端播放状态换算成同一条 `cc.playback.*`，再进唯一执行入口 `rpc` —— 跟飞书卡片按钮、App 一字不差。
+    """
     if not _player_started(pb):
         return False, ""
     pr = _progress(pb)
     fid = pr[3] if pr else ""
-    vc = _client()
-    if action == PAUSE:
-        return vc.control("pause"), fid
-    if action == RESUME:
-        return vc.control("resume"), fid
-    if action == REPLAY:
-        # 重播「当前这段」：播完了也还记着是哪段（播放器保留 fid），跟按钮一样能重播。
-        return (bool(fid) and vc.control("replay", fid)), fid
-    if action == FORWARD:
-        return vc.control("forward", fid), fid
-    if action == BACK:
-        return vc.control("rewind", fid), fid
-    return False, fid
+    intent = _INTENT.get(action)
+    if intent is None:
+        return False, fid
+    ok, _method = _client().intent(intent)
+    return ok, fid
 
 
 def try_handle(text: str) -> ControlReply | None:
