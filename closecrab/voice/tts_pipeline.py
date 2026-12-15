@@ -135,7 +135,7 @@ class SynthJob:
         self.done_nbytes = 0
         self.missing_text = ""    # 没合成出来、轮到时要接着合成的文字（空＝没缺或不知道缺哪）
         self.missing_from = 0     # missing_text 从（切批后的）第几个字开始
-        self.incomplete = False   # 被截断了，但合成函数没报切批，不知道缺哪 —— 只能标「不完整」
+        self.incomplete = False   # 被截断了，但合成函数没报切批，不知道缺哪 —— 补不了，这段不推 App
 
     # ── 写（合成任务那边） ──
     def _add(self, pcm: bytes) -> None:
