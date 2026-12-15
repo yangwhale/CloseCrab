@@ -218,6 +218,7 @@ def test_busy_bot_voice_stop_interrupts():
         core = BotCore.__new__(BotCore)
         core._user_task_locks = {}
         core._user_task_timeout = 3600
+        core._interrupted_turns = set()
         worker = SlowWorker()
         core._workers = {"ou_user": worker}
 

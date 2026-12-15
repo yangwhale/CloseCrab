@@ -60,6 +60,25 @@ def pure_user_text(text: str) -> str:
     return _USER_TAG_RE.sub("", text or "").strip()
 
 
+#: 开头连着的一串通道标记（只认开头，正文里出现的 `[from: …]` 不动）。
+_LEADING_TAGS_RE = re.compile(r"^(?:\s*\[(?:channel|当前时间|from|来自)[^\]]*\])+\s*")
+
+
+def split_channel_header(text: str) -> tuple[str, str]:
+    """`(开头那串通道标记, 正文)`。没有标记就是 `("", 去掉首尾空白的原文)`。
+
+    急停词 / `/命令` / 退出词按「正文第一个词 / 整句」判，判之前要先拿掉这串头 ——
+    App 打字（`[channel: text][当前时间: …][from: CloseCrab App]`）和按住说话
+    （`[channel: voice]…`）交过来时都带着它，不剥的话第一个词是 `[channel:`，一个都认不出。
+    规则跟 `pure_user_text` 同一套标记，但只剥开头：`header + 正文` 能原样拼回去。
+    """
+    t = text or ""
+    m = _LEADING_TAGS_RE.match(t)
+    if not m:
+        return "", t.strip()
+    return m.group(0), t[m.end():].strip()
+
+
 def omit_marker(n: int) -> str:
     """中间被省掉的那一行。App / Control Board 认这个格式画成灰字分隔条。"""
     return f"⋯ 省略 {n} 行 ⋯"

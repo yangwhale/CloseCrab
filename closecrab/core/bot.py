@@ -293,8 +293,40 @@ class BotCore:
             # 没有通道接、BotCore 自己跑的这一轮也要消费 `.self_restart`（通道收尾碰不到它）
             await self.after_turn(msg.user_id)
 
+    async def _try_app_stop(self, msg: UnifiedMessage):
+        """没有通道接、BotCore 自己跑的 App 那一轮（主通道是 Discord / 钉钉，或飞书还没私聊过）：
+        急停词和 `/stop` 在这里拦，**拿 per-user lock 之前** —— 不然 bot 干长活时它排在 lock 后面，
+        活干完才轮到它，停了等于没停。
+
+        跟飞书 `_handle_message_async` 同一套语义：先剥 `[channel: …][当前时间: …][from: …]` 头，
+        整句急停词 → 中断，没在忙就照常交给模型（飞书打字「停」也是这样）；`/stop` → 中断，
+        没在忙回「当前没有正在执行的操作」。别的 `/命令` 是各通道自己的，这里不管。
+        """
+        from .playback_commands import ControlReply
+        from .step_format import split_channel_header
+        from . import stop_commands
+        _, body = split_channel_header(msg.content)
+        is_cmd = body.lower() == "/stop"
+        if not is_cmd and stop_commands.match(body) is None:
+            return None
+        try:
+            interrupted = bool(await self.interrupt_worker(msg.user_id))
+        except Exception as e:  # noqa: BLE001
+            log.error("App 急停：interrupt_worker 失败: %s", e, exc_info=True)
+            return ControlReply(f"⚠️ 急停失败：{e}", action=stop_commands.STOP, ok=False)
+        log.info("App 急停「%s」 interrupted=%s", body[:10], interrupted)
+        if interrupted:
+            return ControlReply(stop_commands.REPLY_STOPPED, action=stop_commands.STOP, ok=True)
+        if is_cmd:
+            return ControlReply(stop_commands.REPLY_IDLE, action=stop_commands.STOP, ok=False)
+        return None
+
     async def _run_app_turn(self, msg: UnifiedMessage, source: "Channel") -> None:
-        result = await self.handle_message(msg)
+        result = None
+        if msg.channel_type != "web" and not msg.metadata.get("is_team_task"):
+            result = await self._try_app_stop(msg)
+        if result is None:
+            result = await self.handle_message(msg)
         if not result:
             return
         from .playback_commands import is_control_reply

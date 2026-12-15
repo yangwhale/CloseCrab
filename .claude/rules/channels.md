@@ -48,6 +48,10 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 - inbox 急停：语音助手（sender `<bot>-voice`）经 inbox 发来的整句急停词，在 inbox 入口、
   派任务之前调 `core/stop_commands.try_handle()`（feishu `_try_inbox_stop`、discord `_on_inbox_message`）。
   **只认本 bot 的 `-voice` 和真人**，别的 bot 发「停止」不触发。词表跟 `~/lk-gemini-agent/agent.py` 对拍。
+- App（LiveKit 通道）进来的消息开头带 `[channel: …][当前时间: …][from: …]` 头。判急停 / `/命令` / 退出词
+  **先 `core/step_format.split_channel_header()` 剥头再看正文**（飞书 `_handle_message_async`）；
+  没有通道接、BotCore 自己跑 App 那一轮时，急停词和 `/stop` 由 `BotCore._try_app_stop` 在拿 lock 前拦
+  （`test_app_typed_control.py`）。
 
 ## 语音消息
 语音在 Channel 层完成 STT 转换（调用 `closecrab/utils/stt.py` 的 `STTEngine`），转成文字后再构造 `UnifiedMessage`。BotCore 不处理音频。
