@@ -80,7 +80,7 @@ def rig(monkeypatch, tmp_path):
                             ("turn", fid, mode) + (("paused",) if paused else ())))
     monkeypatch.setattr(M, "publish_reply_stop", lambda seq: ev.append(("stop_app",)))
     monkeypatch.setattr(M, "publish_reply_audio_pcm",
-                        lambda fid, pcm, seq: ev.append(("push", fid)) or True)
+                        lambda fid, pcm, seq, **kw: ev.append(("push", fid)) or True)
     monkeypatch.setattr(M, "is_connected", lambda: True)
     ready = set()
     monkeypatch.setattr(M, "local_ready", lambda fid: fid in ready)
