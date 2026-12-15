@@ -18,3 +18,17 @@ def _no_real_title_model(monkeypatch):
         return None
     monkeypatch.setattr(turn_title, "_default_client", _none)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _fresh_play_state():
+    """服务端播放状态是全进程一份（`voice/playstate.STATE`）：每个测试从空白开始，别让上一个测试留下的「在放」
+    把下一个测试的暂停判成「停住当前段」而不是「下一段先停住」。"""
+    try:
+        from closecrab.voice import playstate
+    except Exception:  # noqa: BLE001
+        yield
+        return
+    playstate.STATE.reset()
+    yield
+    playstate.STATE.reset()

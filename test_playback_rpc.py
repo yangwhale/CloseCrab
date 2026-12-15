@@ -132,9 +132,9 @@ def call(methods, name, payload=None, who="voice_assistant_user_x"):
 
 print("\n── 七个方法都注册上了 ──")
 methods, pb = build()
-want = {"pause", "resume", "stop", "replay", "seek", "progress", "skip"}
+want = {"pause", "resume", "stop", "replay", "seek", "progress", "skip", "state"}
 got = {n[len(RPC_PREFIX):] for n in methods}
-check("七个方法齐全（12-14 22:49 加了 skip）", got == want, f"缺 {want - got}，多 {got - want}")
+check("八个方法齐全（12-14 22:49 加了 skip，12-15 加了 state）", got == want, f"缺 {want - got}，多 {got - want}")
 check("⭐ 方法名带 cc. 前缀（别跟 LiveKit 自己的 lk.* 撞）",
       all(n.startswith("cc.") for n in methods), sorted(methods))
 

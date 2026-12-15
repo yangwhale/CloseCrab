@@ -46,7 +46,7 @@ import tempfile
 import threading
 import time
 
-from . import app_audio, app_chat_shadow, avatar_link, livekit_registry
+from . import app_audio, app_chat_shadow, avatar_link, livekit_registry, playstate
 
 log = logging.getLogger("closecrab.voice.livekit_out")
 #: 同一个 logger 的别名 —— `publish_reply_text` 的参数 `log`（日志 id）把模块名 `log` 遮住了。
@@ -550,8 +550,10 @@ def _still_playing() -> bool:
     """
     try:
         from . import playback
-        p = playback.progress()
-        return bool(p and p[2]) and not playback.is_paused()
+        # 只看播放器本身（2026-12-15）：`playback.progress()` / `is_paused()` 现在会把 App 本地播的段
+        # （服务端状态里在放、播放器不经手）也算进去，拿它判会让这条音轨在没声音时一直开着白发包。
+        p = playback.player_progress()
+        return bool(p and p[2]) and not playback.get_player().is_paused
     except Exception:
         log.debug("问播放器状态失败，按不在播处理", exc_info=True)
         return False
@@ -733,6 +735,9 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         if not fid:
             return _reply(client.control(action))
         note_local_pause(fid, who, action == "pause")
+        # 2026-12-15 起暂停 / 继续改的是**服务端播放状态**（`playstate.STATE`），所有设备跟着它走：
+        # `progress()` 对每台 App 本地播的段（local，播放器不经手）也报这段，所以 local / live 都走第一支，
+        # `control` → `playback.pause/resume` 同时动播放器和状态，状态一变就广播。
         pr = client.progress()
         if pr and pr[3] == fid:
             client.control(action)
@@ -741,6 +746,9 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
             # 用户要的是「停 / 接着放」，照不点名处理 —— 正放着别的段就停它，没在放就让下一段先停住
             # （2026-12-14 22:49：暂停 ＝ 整个队列一起停）。
             client.control(action)
+        else:
+            # 当前段是它、播放器却在放别的（不该出现）：不碰播放器，只改状态。
+            getattr(_playback_mod(), "state_only", lambda _a: False)(action)
         if action == "resume":
             _playback_mod().clear_hold_next()
         return _reply(True)
@@ -777,9 +785,27 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
             fid = pr.fid if pr else ""
         if not fid:
             return _reply(False, error="没有可重播的段")
+        # 2026-12-15：重播改的是服务端播放状态 —— 排进播放队列最前面、当前段让路，房间里每台设备一起放
+        # （每台都有文件就各自本地放，否则服务端推直播流）。语音栈没起来才退回只动播放器的老路。
+        m = _sidecar()
+        if m is not None and getattr(m, "replay_supported", lambda: False)():
+            return _reply(bool(m.request_replay(fid)))
         return _reply(client.control("replay", fid))
 
     async def _seek(data) -> str:       # noqa: ANN001
+        # 新 App（2026-12-15）直接给秒数 `{sec}`：服务端状态按秒挪，不用 App 先猜总长再换比例。
+        try:
+            body = _json.loads(data.payload or "{}") or {}
+        except Exception:
+            body = {}
+        if "sec" in body:
+            try:
+                sec = float(body.get("sec"))
+            except Exception:
+                return _reply(False, error="sec 不是数字")
+            if not -3600 <= sec <= 3600:
+                return _reply(False, error="sec 超出范围")
+            return _reply(_playback_mod().seek_seconds(sec))
         try:
             frac = float((_json.loads(data.payload or "{}") or {}).get("delta", 0))
         except Exception:
@@ -813,9 +839,20 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
                       total=(round(total, 2) if total > 0 else None), fid=fid,
                       queued=queued)
 
+    async def _state(data) -> str:      # noqa: ANN001
+        """拉一次服务端播放状态（2026-12-15）。新 App 连上 / 重连 / 发现版本号断了时调；也是校时样本：
+        App 记下发出和收到的时刻，回包里的 `now` 落在两者中点附近（见 docs/voice-playback-state.md「校时」）。
+        调过的 App 记为「认服务端状态」，`choose_mode` 才敢让多台设备各自本地播。"""
+        who = str(getattr(data, "caller_identity", "") or "")
+        if _app_sender_ok(who):
+            note_sync_app(who)
+        snap = playstate.STATE.snapshot()
+        return _reply(True, state=snap, now=snap["now"])
+
     handlers = {
         "pause": _pause, "resume": _resume, "stop": _stop,
         "replay": _replay, "seek": _seek, "progress": _progress, "skip": _skip,
+        "state": _state,
     }
     for name, fn in handlers.items():
         try:
@@ -1200,6 +1237,7 @@ def forget_reply_acks() -> None:
         _got.clear()
         _done.clear()
         _paused.clear()
+        _sync_apps.clear()
 
 
 def _current_apps() -> list[str]:
@@ -1209,23 +1247,46 @@ def _current_apps() -> list[str]:
     return _app_identities(room)
 
 
+#: 认服务端播放状态的 App（调过 `cc.playback.state`，或 got 带 `sync`）。identity 每次连接都是新的，旧的留着无害。
+_sync_apps: set[str] = set()
+_SYNC_KEEP = 200
+
+
+def note_sync_app(who: str) -> None:
+    if not who:
+        return
+    with _ack_lock:
+        _sync_apps.add(who)
+        while len(_sync_apps) > _SYNC_KEEP:
+            _sync_apps.pop()
+
+
+def all_apps_sync() -> bool:
+    """房间里的 App 全都认服务端状态（且至少有一台）。"""
+    apps = _current_apps()
+    with _ack_lock:
+        return bool(apps) and all(a in _sync_apps for a in apps)
+
+
 def local_ready(fid: str) -> bool:
-    """这段能交给 App 本地播吗：连着、没挂数字人、房间里有 App、**每个** App 都回过 got。
+    """这段能交给 App 本地播吗（规则在 `playstate.choose_mode`）：连着、没挂数字人、房间里有 App、
+    **每个** App 都回过 got，而且（2026-12-15 起）每台都认服务端状态、或者房间里只有一台。
 
     有一个老 App（不会回 got）或者还没写完盘的，就是 False —— 照旧推流，谁都不落下。
+    两台以上有一台不认服务端状态（老 App）也是 False：它本地播的段别的设备停不了、它也跟不上别人的暂停 / 重播。
     """
-    if not fid or not _connected or _sink is not None:
+    if not fid or not _connected:
         return False
     apps = _current_apps()
-    if not apps:
-        return False
     with _ack_lock:
         got = set(_got.get(fid, ()))
-    return all(a in got for a in apps)
+        sync = set(_sync_apps)
+    return playstate.choose_mode(complete=True, apps=apps, got=got, sync=sync,
+                                 avatar=_sink is not None) == playstate.LOCAL
 
 
 async def wait_local_done(fid: str, timeout: float, *, poll: float = 0.1,
-                          cancelled=lambda: False) -> str:  # noqa: ANN001
+                          cancelled=lambda: False, follow_state: bool = False) -> str:  # noqa: ANN001
     """【任意 loop】等 App 把 `fid` 本地播完。返回结束原因：done / no_app / timeout / cancelled。
 
     房间里的 App 全回了 done、或者一个 App 都不在了（断线 / 走了，没人可等）就返回。
@@ -1246,13 +1307,40 @@ async def wait_local_done(fid: str, timeout: float, *, poll: float = 0.1,
             done = set(_done.get(fid, ()))
         if all(a in done for a in apps):
             return "done"
+        # 2026-12-15：服务端播放状态是钟。别的段顶上来（重播 / 停止）就不等了；
+        # 房间里全是认状态的新 App 时按服务端的钟判放完（新 App 不回 done，暂停时钟是停的）。
+        # `follow_state`：调用方（`_play_job`）在服务端状态里开了这段。
+        if follow_state:
+            s_fid, s_st, _m = playstate.STATE.current()
+            if s_fid != fid:
+                return "replaced"
+            if s_st == playstate.IDLE:
+                return "stopped"
+            if playstate.STATE.end_due(fid, _LOCAL_CLOCK_GRACE_S) and all_apps_sync():
+                return "clock"
         now = time.monotonic()
-        if local_paused(fid):
+        if local_paused(fid) or playstate.STATE.is_paused(fid):
             paused_s += now - last
         last = now
         if now - t0 - paused_s >= timeout:
             return "timeout"
         await asyncio.sleep(poll)
+
+
+#: 按服务端的钟判「放完了」时多等的余量：设备起播比服务端晚一点点（读文件、补延迟），别把最后半个字切掉。
+_LOCAL_CLOCK_GRACE_S = 0.5
+
+
+# ── 服务端播放状态广播（2026-12-15，设计见 docs/voice-playback-state.md）────────────
+PLAY_STATE_TOPIC = "cc.playback.state"
+
+
+def publish_play_state(snap: dict) -> bool:
+    """【任意线程】把服务端播放状态发给房间里所有人（reliable）。`playstate.STATE` 每变一次调一次。"""
+    return _publish_reliable(PLAY_STATE_TOPIC, snap)
+
+
+playstate.STATE.listener = publish_play_state
 
 
 def reply_turn_payload(fid: str, seq: int, mode: str, paused: bool = False) -> dict:
@@ -1402,11 +1490,21 @@ def _register_reply_rpc(room) -> None:  # noqa: ANN001
         return fid if _REPLY_AUDIO_FID_RE.match(fid) else ""
 
     async def _got_rpc(data) -> str:  # noqa: ANN001
+        """`{fid}`（老的）或 `{fids:[…], sync:true}`（新 App 连上时报一遍本地有哪些段，2026-12-15 ——
+        identity 每次连接都换，不报的话重连后旧段永远判成「有设备没文件」、重播只能走直播流）。"""
         fid = _fid_of(data)
         who = str(getattr(data, "caller_identity", "") or "")
-        if not fid or not _app_sender_ok(who):
+        try:
+            body = _json.loads(data.payload or "{}") or {}
+        except Exception:  # noqa: BLE001
+            body = {}
+        fids = [f for f in (body.get("fids") or []) if isinstance(f, str) and _REPLY_AUDIO_FID_RE.match(f)]
+        if not _app_sender_ok(who) or not (fid or fids):
             return _json.dumps({"ok": False, "error": "bad_request"})
-        note_reply_got(fid, who)
+        if body.get("sync"):
+            note_sync_app(who)
+        for f in ([fid] if fid else []) + fids[:100]:
+            note_reply_got(f, who)
         return _json.dumps({"ok": True})
 
     async def _done_rpc(data) -> str:  # noqa: ANN001
@@ -1460,6 +1558,12 @@ async def _session(cfg: dict, identity: str) -> None:
     app_audio.register_audio_rpc(room)
     # 回复语音本地按序播放：App 回 got / done（见 `_register_reply_rpc`）。
     _register_reply_rpc(room)
+
+    # 有人进房间：把服务端播放状态重发一遍（新设备 / 断线重连的立刻对齐，不用等下一次变化）。
+    @room.on("participant_connected")
+    def _on_join(participant):  # noqa: ANN001
+        if _app_sender_ok(getattr(participant, "identity", None)):
+            publish_play_state(playstate.STATE.touch())
     # App → bot 那一半（`lk.chat` / `cc.voice`）由 LiveKit 通道挂进来，见 `add_room_handler`。
     _run_room_handlers(room)
     # 数字人：读客户端开关 → 要开就派一个进来，并把 TTS 音频改道给它。
@@ -1491,6 +1595,8 @@ async def _session(cfg: dict, identity: str) -> None:
     # 启动时那份空闲状态也多半是在连上之前记下的（见 `publish_status`）。
     if _last_status_text:
         _spawn_publish_status(_last_status_text)
+    # 服务端播放状态也补发一次：bot 重连 / 重启时 App 早在房间里，收不到「有人进房间」那一包。
+    publish_play_state(playstate.STATE.touch())
     # 一连上先静音 —— 这时候没东西可说，不该往外发包。见 `_gate`。
     _gate(False, "刚连上，还没有要说的")
     log.info("LiveKit 输出已连上房间 %s (identity=%s)", room.name, identity)
