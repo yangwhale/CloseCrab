@@ -49,6 +49,7 @@ try:
 except ImportError:
     pass
 
+from . import playstate  # noqa: E402  服务端播放状态（所有设备跟它走，2026-12-15）
 from . import tts_pipeline  # noqa: E402  合成函数往流水线报进展 / 切批 / 断点（beat / plan / piece_done）
 
 log = logging.getLogger("closecrab.discord_voice_sidecar")
@@ -305,6 +306,8 @@ class _SpeakItem:
     # 2026-12-14：正式回复一入队就交给合成流水线（`tts_pipeline`），这里挂着它的合成任务。
     # 轮到它播时直接读任务里的块：还在合成就边读边播（首字延迟不变），合成完了就一口气喂。
     job: object = None
+    # 2026-12-15：重播某一段（任何设备点的）＝ 服务端播放状态换成这段。排在队列最前面，轮到时 `_play_replay`。
+    replay: bool = False
 
 _speak_queue: "asyncio.Queue[_SpeakItem] | None" = None
 _speak_consumer_task: "asyncio.Task | None" = None
@@ -2512,6 +2515,10 @@ async def _play_job(job) -> None:  # noqa: ANN001
     # 暂停按在两段之间（`playback.pause` 时没在放）：这一段装好先停在 0 秒，等继续 / 跳过 / 新消息。
     held = playback.take_hold_next()
     _current_reply_fid = fid
+    # 服务端播放状态（2026-12-15，所有设备跟它走）：当前段换成这段。总长：合成完了就知道，还在合成 ＝ 未知。
+    _refresh_state_queue()
+    playstate.STATE.start(fid, job.seq, mode, job.duration if (job.finished and job.complete) else None,
+                          paused=held)
     if held:
         livekit_out.publish_reply_turn(fid, job.seq, mode, paused=True)
         if local:
@@ -2564,6 +2571,10 @@ async def _play_job(job) -> None:  # noqa: ANN001
                 if _tts_interrupted:
                     playback.stop()
                 _tts_active = False
+                # 直播段合成完：总长定下来（播放器落盘了多少就是多少），设备上的进度条有了分母。
+                pr = playback.player_progress()
+                if pr and pr[3] == fid and pr[1] > 0:
+                    playstate.STATE.set_dur(fid, pr[1])
             if job.finished and not job.ok and wrote == 0:
                 livekit_out.publish_reply_turn(fid, job.seq, "none")
             if wrote > 0 and not _tts_interrupted and not _skipping(fid):
@@ -2578,7 +2589,7 @@ async def _play_job(job) -> None:  # noqa: ANN001
         if local and not _tts_interrupted and not _skipping(fid):
             why = await livekit_out.wait_local_done(
                 fid, job.duration + _LOCAL_DONE_GRACE_S,
-                cancelled=lambda: _tts_interrupted or _skipping(fid))
+                cancelled=lambda: _tts_interrupted or _skipping(fid), follow_state=True)
             if why == "cancelled" and _skipping(fid):
                 why = "skipped"
             log.info("TTS App 本地播 fid=%s seq=%d 结束: %s (%.1fs 音频, 等了 %.1fs)",
@@ -2599,7 +2610,169 @@ async def _play_job(job) -> None:  # noqa: ANN001
         _skip_fids.pop(fid, None)
         if _current_reply_fid == fid:
             _current_reply_fid = ""
+        playstate.STATE.end(fid)
         _forget_job(job)
+
+
+async def _play_replay(fid: str) -> None:  # noqa: C901
+    """【consumer】重播某一段（2026-12-15，Chris 11:07：「MacBook 上点个重播，手机上就能听见声音」）。
+
+    任何设备点重播 → `request_replay` 把它排到队列最前面、当前段让路 → 轮到这里：服务端播放状态换成这段，
+    房间里每台设备跟着放。怎么出声跟正常轮到一段一样（`livekit_out.local_ready` → `playstate.choose_mode`）：
+    每台 App 都有这段的文件、都认服务端状态 → local（各自本地放，LiveKit 这一路不推）；否则 → live（服务端从
+    重播缓存推直播流，所有设备听流 —— 手机没文件也听得到）。Discord / Zello 照旧由播放器实时放。
+    放完 / 跳过 / 停止 / 新消息：同正常段。
+    """
+    import time as _time
+    global _current_reply_fid, _tts_interrupted, _reply_seq
+    from . import livekit_out, playback
+
+    path = _buf_path(fid)
+    try:
+        dur = os.path.getsize(path) / _PCM_BYTES_PER_SEC if path else 0.0
+    except OSError:
+        dur = 0.0
+    if dur <= 0:
+        # 总长要靠服务端这份缓存：没有总长，local 段按钟判不了放完。
+        log.info("重播 fid=%s：服务端重播缓存没了，放不了", fid)
+        return
+    local = bool(livekit_out.local_ready(fid))
+    _reply_seq += 1
+    seq = _reply_seq
+    mode = "local" if local else "live"
+    playback.clear_hold_next()
+    _tts_interrupted = False
+    _current_reply_fid = fid
+    t0 = _time.monotonic()
+    # 老 App（单台、会本地播的那版）靠 turn 知道要本地放；新 App 看状态。
+    livekit_out.publish_reply_turn(fid, seq, mode)
+    _refresh_state_queue()
+    playstate.STATE.start(fid, seq, mode, dur)
+    log.info("TTS 重播 fid=%s seq=%d → %s（%.1fs）", fid, seq, mode, dur)
+    _get_persistent_source()
+    playback.suppress_livekit(local)
+    try:
+        outs = playback.outlets()
+        if any(outs.values()) and playback.replay(fid):
+            _tts_active_set(True)
+            try:
+                await playback.wait_playout(dur + 10.0, skip=lambda: _skipping(fid))
+            finally:
+                _tts_active_set(False)
+        if local and not _tts_interrupted and not _skipping(fid):
+            why = await livekit_out.wait_local_done(
+                fid, dur + _LOCAL_DONE_GRACE_S,
+                cancelled=lambda: _tts_interrupted or _skipping(fid), follow_state=True)
+            log.info("TTS 重播 fid=%s App 本地放结束: %s（等了 %.1fs）", fid, why, _time.monotonic() - t0)
+        if _skipping(fid):
+            log.info("TTS 重播 fid=%s 让路（%s）", fid, _skip_fids.get(fid, ""))
+            livekit_out.publish_reply_turn(fid, seq, "skip")
+            pr = playback.player_progress()
+            if pr and pr[3] == fid:
+                playback.stop()
+    finally:
+        playback.suppress_livekit(False)
+        _skip_fids.pop(fid, None)
+        if _current_reply_fid == fid:
+            _current_reply_fid = ""
+        playstate.STATE.end(fid)
+
+
+def _tts_active_set(on: bool) -> None:
+    global _tts_active
+    _tts_active = on
+
+
+def _queued_reply_fids() -> list[str]:
+    """排着还没轮到的正式回复（按顺序；不含要跳过的、用户发新消息之前的）。"""
+    q = _speak_queue
+    if q is None:
+        return []
+    try:
+        items = list(q._queue)  # noqa: SLF001
+    except Exception:
+        return []
+    db = _drop_before
+    return [it.fid for it in items if it.is_reply and it.fid and it.fid not in _skip_fids
+            and not (db is not None and it.enqueue_time <= db)]
+
+
+def _refresh_state_queue() -> None:
+    try:
+        playstate.STATE.set_queue(_queued_reply_fids())
+    except Exception:
+        log.debug("更新播放状态的队列失败", exc_info=True)
+
+
+def replay_supported() -> bool:
+    """重播能不能走「排进播放队列」这条路（语音线程的 loop 和队列都在）。"""
+    loop = _sidecar_loop
+    return _speak_queue is not None and loop is not None and not loop.is_closed()
+
+
+def request_replay(fid: str) -> bool:
+    """【任意线程】重播 `fid`（2026-12-15）：服务端播放状态换成这段，房间里每台设备一起放。
+
+    - 就是当前段（放着 / 停着）：倒回 0 秒接着放（直播段只倒读句柄，合成不受影响）。
+    - 排着还没轮到的段：挪到最前面，当前段让路。
+    - 旧段：服务端有重播缓存（7 天）→ 排到最前面，当前段让路；没有回 False（App 退回本机自己放 /
+      `cc.audio` 取回来放）。总长靠这份缓存：没有总长，各自本地放的段按钟判不了放完。
+    暂停着点也一样：重播 ＝ 要听，「下一段先停住」一并取消。当前段让路后**不回来**（跟原来服务端重播一样），
+    它的整段音频照样在 App 上可重播。
+    """
+    from . import playback
+    if not fid or not _FID_RE.match(fid):
+        return False
+    cur = _current_reply_fid
+    if fid == cur:
+        _skip_fids.pop(fid, None)
+        playback.clear_hold_next()
+        if playback._player is not None and playback.player_progress() and \
+                playback.player_progress()[3] == fid:  # noqa: SLF001
+            playback.replay(fid)
+        playstate.STATE.seek_to(0)
+        playstate.STATE.resume(0)
+        log.info("重播当前段 fid=%s：倒回 0 秒", fid)
+        return True
+    loop = _sidecar_loop
+    if not replay_supported():
+        return False
+    queued = False
+    try:
+        queued = any(it.fid == fid for it in list(_speak_queue._queue))  # noqa: SLF001
+    except Exception:
+        queued = False
+    if not queued:
+        path = _buf_path(fid)
+        if not (path and os.path.exists(path)):
+            return False
+
+    def _go() -> None:
+        import time as _time
+        q = _speak_queue
+        if q is None:
+            return
+        playback.clear_hold_next()
+        dq = q._queue  # noqa: SLF001
+        item = next((it for it in dq if it.fid == fid), None)
+        if item is not None:
+            dq.remove(item)
+            dq.appendleft(item)
+        else:
+            q.put_nowait(_SpeakItem(text="", fid=fid, is_reply=True, enqueue_time=_time.monotonic(),
+                                    replay=True))
+            dq.rotate(1)          # put_nowait 加在队尾：挪到最前面
+        _skip_fids.pop(fid, None)
+        c = _current_reply_fid
+        if c and c != fid:
+            _skip_fids[c] = "重播别的段"
+        _refresh_state_queue()
+        log.info("重播 fid=%s：排到最前面%s", fid, f"，当前段 {c} 让路" if c and c != fid else "")
+    try:
+        loop.call_soon_threadsafe(_go)
+    except RuntimeError:
+        return False
+    return True
 
 
 #: 轮到一段而它缺字时，最多从断点重来几轮（每轮都是新的合成，前台看门狗）。第二轮只在第一轮有进展时才跑。
@@ -2740,6 +2913,7 @@ def request_skip(fid: str = "") -> bool:
     if fid != cur and not queued:
         return False
     _skip_fids[fid] = "跳过本段"
+    _refresh_state_queue()
     log.info("跳过本段 fid=%s（%s）", fid, "当前段" if fid == cur else "排着的")
     return True
 
@@ -2790,6 +2964,7 @@ def user_returned(reason: str = "") -> bool:
         livekit_out.publish_reply_stop(_reply_seq)    # App 停掉本地停着的那段、丢掉排着的
     except Exception:
         log.debug("通知 App 失败", exc_info=True)
+    _refresh_state_queue()
     log.info("用户发了新消息（%s）：解除暂停，停着的 %s 和之前排着的段不再播", reason or "?", cur or "-")
     return True
 
@@ -2850,6 +3025,7 @@ def _drop_item(item) -> bool:  # noqa: ANN001
         log.debug("通知 App 失败", exc_info=True)
     if job is not None:
         _complete_buf_later(job)
+    _refresh_state_queue()
     return True
 
 
@@ -2897,7 +3073,10 @@ async def _speak_consumer():
         try:
             _current_speak_task = asyncio.current_task()
             _reply_in_flight = item.is_reply
-            await _do_speak(item.text, item.fid, backend=item.backend)
+            if item.replay:
+                await _play_replay(item.fid)
+            else:
+                await _do_speak(item.text, item.fid, backend=item.backend)
         except asyncio.CancelledError:
             log.info("TTS _do_speak 被 cancel (barge-in): %s", item.text[:30])
         except Exception:
@@ -2987,6 +3166,8 @@ async def _enqueue_speak(text: str, fid: str = "", backend: str = ""):
     _speak_queue.put_nowait(_SpeakItem(text=text, fid=fid, is_reply=is_reply,
                                        enqueue_time=_time.monotonic(), backend=backend,
                                        job=job))
+    if is_reply:
+        _refresh_state_queue()
     tag = "reply" if is_reply else "hint"
     log.debug("TTS 入队 (%s, qsize=%d): %s", tag, _speak_queue.qsize(), text[:30])
 
@@ -3263,6 +3444,7 @@ def _drain_speak_queue(reason: str = "") -> None:
             except asyncio.QueueEmpty:
                 break
     cancelled = _cancel_reply_jobs(reason or "barge-in")
+    _refresh_state_queue()
     log.info("barge-in(%s): 停播 + 丢弃队列 %d 条 + 取消合成 %d 段", reason or "?", dropped, cancelled)
 
 
@@ -3288,8 +3470,10 @@ def resume_stream() -> bool:
 
 
 def replay_file(fid: str) -> bool:
-    """【飞书线程调用】从头重播指定 fid 的整段音频。三路一起。"""
+    """【飞书线程调用】从头重播指定 fid 的整段音频。三路一起；App 跟着服务端状态一起放（2026-12-15）。"""
     from . import playback
+    if replay_supported():
+        return request_replay(fid)
     return playback.replay(fid)
 
 

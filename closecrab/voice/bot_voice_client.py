@@ -344,6 +344,13 @@ class BotVoiceClient:
                 fid = pr[3] if pr else ""
                 if not fid:
                     return False
+            # 2026-12-15：重播改服务端播放状态（排进队列最前面，房间里每台设备一起放），语音栈没起才退回老路。
+            try:
+                m = _dvs()
+                if m.replay_supported():
+                    return bool(m.request_replay(fid))
+            except Exception:
+                log.debug("走播放队列重播失败，退回直接重播", exc_info=True)
             return bool(pb.replay(fid))
 
         # rewind / forward

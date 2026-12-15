@@ -46,10 +46,12 @@ import logging
 import threading
 
 from .player import Sink, UnifiedPlayer
+from .playstate import IDLE as _ST_IDLE, LIVE as _MODE_LIVE, PAUSED as _ST_PAUSED, PLAYING as _ST_PLAYING, STATE
 
 log = logging.getLogger("closecrab.voice.playback")
 
 _FRAME_BYTES = 3840
+_BYTES_PER_SEC = 48000 * 2 * 2
 _SILENCE_FRAME = b"\x00" * _FRAME_BYTES
 
 # 5 帧 = 100ms。够吸收进程调度抖动，又不至于让口型对不上。
@@ -210,6 +212,14 @@ def _on_progress(fid: str, pos: int, total: int, active: bool) -> None:
         _dvs()._set_progress(fid, played=pos, total=total, active=active)
     except Exception:
         log.debug("写进度失败", exc_info=True)
+    # 服务端播放状态（`playstate.STATE`）：直播段的钟按真实出声的位置对表。合成跟不上、播放器欠载等了一下，
+    # 设备上进度条照钟走就会超前；差出 0.5 秒才重发一包，平时一包都不多发。
+    try:
+        s_fid, s_st, s_mode = STATE.current()
+        if active and fid and fid == s_fid and s_st == _ST_PLAYING and s_mode == _MODE_LIVE:
+            STATE.reanchor(pos / _BYTES_PER_SEC)
+    except Exception:
+        log.debug("对表失败", exc_info=True)
     if _last_active and not active:
         z = _zsv()
         if z is not None:
@@ -371,12 +381,29 @@ async def wait_playout(timeout: float, *, skip=None) -> str:  # noqa: ANN001
 _hold_next = False
 
 
+def _player_pos(fid: str) -> float | None:
+    """播放器此刻正咬着 `fid`（在放 / 停着）就返回它的真实位置（秒），否则 None。"""
+    if _player is None or not fid:
+        return None
+    pr = _player.progress()
+    if pr and pr[2] and pr[3] == fid:
+        return pr[0]
+    return None
+
+
 def pause() -> bool:
-    """暂停。正在放 → 停播放器；没在放 → 记下「下一段先停住」（见上）。返回播放器停没停。"""
+    """暂停。正在放 → 停播放器 ＋ 服务端状态记成停着；没在放 → 记下「下一段先停住」（见上）。
+
+    2026-12-15 起服务端状态（`playstate.STATE`）是所有设备的唯一来源：App 本地播的段（local，服务端播放器
+    不经手 LiveKit）也在这里停 —— 状态一变就广播，每台设备一起停在同一个位置。返回停没停。"""
     global _hold_next
     ok = get_player().pause()
+    fid, st, _mode = STATE.current()
+    if st == _ST_PLAYING and STATE.pause(pos=_player_pos(fid)):
+        ok = True
     if not ok and not _hold_next:
         _hold_next = True
+        STATE.set_hold(True)
         log.info("暂停按在两段之间：下一段回复开播时先停住")
     return ok
 
@@ -386,8 +413,18 @@ def resume() -> bool:
     if _hold_next:
         _hold_next = False
         log.info("继续：取消「下一段先停住」")
+    STATE.set_hold(False)
     ensure_discord_playing()
-    return get_player().resume()
+    ok = get_player().resume()
+    fid, st, _mode = STATE.current()
+    if st == _ST_PAUSED and STATE.resume(pos=_player_pos(fid)):
+        ok = True
+    return ok
+
+
+def state_only(action: str) -> bool:
+    """只改服务端播放状态、不碰播放器（RPC 点名的是当前段、播放器却咬着别的段时用）。"""
+    return STATE.pause() if action == "pause" else STATE.resume()
 
 
 def hold_next_pending() -> bool:
@@ -399,12 +436,15 @@ def take_hold_next() -> bool:
     """下一段轮到了：取走「先停住」这一笔（取一次就清）。"""
     global _hold_next
     h, _hold_next = _hold_next, False
+    if h:
+        STATE.set_hold(False)
     return h
 
 
 def clear_hold_next() -> None:
     global _hold_next
     _hold_next = False
+    STATE.set_hold(False)
 
 
 def replay(fid: str) -> bool:
@@ -419,19 +459,64 @@ def seek(delta_frac: float) -> bool:
     if ok:
         _discord_clear()
         _livekit_clear()
+    fid, st, _mode = STATE.current()
+    if st != _ST_IDLE:
+        pos = _player_pos(fid)
+        if pos is not None:
+            STATE.seek_to(pos)
+        elif STATE.dur:
+            # App 本地播的段、播放器不经手：按服务端状态的总长换算
+            ok = STATE.seek_by(delta_frac * STATE.dur) or ok
     return ok
 
 
+def seek_seconds(seconds: float) -> bool:
+    """按秒前后跳（新 App 的 `cc.playback.seek {sec}`，2026-12-15）。播放器咬着当前段就让它跳（三路一起），
+    否则（App 本地播的段）只动服务端状态。"""
+    fid, st, _mode = STATE.current()
+    pr = get_player().progress()
+    if pr and pr[2] and pr[1] > 0 and (not fid or pr[3] == fid):
+        return seek(seconds / pr[1])
+    if pr and pr[2] and (not fid or pr[3] == fid):
+        # 还在合成、总长未知：按「目前落盘了多少」算（同 `UnifiedPlayer.seek`）
+        p = get_player()
+        total = p._disk_size(p._track.path) / _BYTES_PER_SEC if p._track.path else 0  # noqa: SLF001
+        if total > 0:
+            return seek(seconds / total)
+        return False
+    if st != _ST_IDLE:
+        return STATE.seek_by(seconds)
+    return False
+
+
 def stop() -> bool:
-    """barge-in：用户开口了，三路一起闭嘴。「下一段先停住」也一并作废（人回来了）。"""
+    """barge-in：用户开口了，三路一起闭嘴。「下一段先停住」也一并作废（人回来了）。
+    服务端状态回到空闲（App 本地播的段由状态广播停掉）。"""
     clear_hold_next()
-    return get_player().stop_playback()
+    ok = get_player().stop_playback()
+    if STATE.end():
+        ok = True
+    return ok
 
 
-def progress():
+def player_progress():
+    """只看播放器（LiveKit 音轨开关用：播放器里有没有声音要出去）。"""
     return get_player().progress()
 
 
+def progress():
+    """(已播秒, 总秒, 是否在播, fid)。播放器咬着当前段（或服务端状态没有段）就是播放器的；
+    App 本地播、播放器不经手的段按服务端状态的钟算（2026-12-15）。"""
+    pr = get_player().progress()
+    fid, st, _mode = STATE.current()
+    if pr and (pr[2] or not fid or pr[3] == fid):
+        return pr
+    if fid:
+        return (STATE.position(), STATE.dur or 0.0, st != _ST_IDLE, fid)
+    return pr
+
+
 def is_paused() -> bool:
-    """跟 `progress()` 第三项**不是一回事**，见 `UnifiedPlayer.is_paused`。"""
-    return get_player().is_paused
+    """跟 `progress()` 第三项**不是一回事**，见 `UnifiedPlayer.is_paused`。
+    App 本地播的段停着（服务端状态 paused）也算。"""
+    return get_player().is_paused or STATE.is_paused()

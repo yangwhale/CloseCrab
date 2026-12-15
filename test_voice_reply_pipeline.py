@@ -426,6 +426,10 @@ def test_local_ready_rules(lk):
     _join(lk, APP2)                            # 第二台（老 App，不会回 got）
     assert not M.local_ready("f"), "有一台没回 got 就推流，谁都不落下"
     M.note_reply_got("f", APP2)
+    # 2026-12-15：两台以上要每台都认服务端播放状态（`cc.playback.state`）才各自本地播，否则推流（两台照样同步）
+    assert not M.local_ready("f"), "两台都有文件但不认服务端状态：推流"
+    M.note_sync_app(APP1)
+    M.note_sync_app(APP2)
     assert M.local_ready("f")
     _join(lk, "jarvis-speaker")                # 机器参与者不算 App
     _join(lk, "agent-AJ_x")

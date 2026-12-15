@@ -26,12 +26,13 @@
 | `cc.playback.resume` | `{fid?}` 同上，记「放开了」；12-14 22:49 起一律取消「下一段先停住」 | `{ok}`（带 fid 恒 true） | ✅ |
 | `cc.playback.stop` | — | `{ok}` | ✅ |
 | `cc.playback.skip` | `{fid?}` 不传＝当前段（**2026-12-14 22:49 加**）。这段结束（可重播），队列里的下一段立刻开播；暂停着按 ＝ 跳过＋继续；两段之间暂停着按 ＝ 取消「下一段先停住」 | `{ok}`（没有可跳的段 false） | ✅ |
-| `cc.playback.replay` | `{fid?}` 不传＝当前段 | `{ok}` | ✅ |
-| `cc.playback.seek` | `{delta}` **比例** −1…1 | `{ok}` | ✅ |
+| `cc.playback.replay` | `{fid?}` 不传＝当前段。**2026-12-15 起改服务端播放状态**：这段排到播放队列最前面、当前段让路，房间里每台设备一起放（见 `docs/voice-playback-state.md`）；是当前段就倒回 0 秒。服务端重播缓存（7 天）没了 → `ok:false` | `{ok}` | ✅ |
+| `cc.playback.seek` | `{delta}` **比例** −1…1；或 `{sec}` 秒数（**2026-12-15 加**，±3600 以内，新 App 用） | `{ok}` | ✅ |
+| `cc.playback.state` | `{}`（**2026-12-15 加**）。拉一次服务端播放状态；调过的 App 记为「认服务端状态」（`choose_mode` 才敢让多台各自本地放）。也是校时样本：回包 `now` 当成落在发出 / 收到的中点 | `{ok, state, now}`，`state` 同数据包 `cc.playback.state` | ✅（`CCPlaySyncDriver`）|
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?, queued}`（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；App 的 ⏭ 据此置灰） | ✅ |
 | `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
 | `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10）|
-| `cc.reply.got` | `{fid}` | `{ok}`；fid 不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue`，2026-12-14）|
+| `cc.reply.got` | `{fid}`；或 `{fids:[…≤100], sync:true}`（**2026-12-15 加**：新 App 每次连上报一遍本机有哪些段，`sync` ＝ 认服务端状态） | `{ok}`；fid 都不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue` / `CCPlaySyncDriver`）|
 | `cc.reply.done` | `{fid}` | 同上 | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `title` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
 | `cc.turn.step.detail` | `{log, n, r?, off?}` | `{ok, log, n, line, src, full, has_out, cmd_len, out_len, off, next, more, cmd_part, out_part}` ＋ 可选 `tool` / `pending` / `lines` / `omitted` / `err` / `note`；找不到 `error:"not_found"`；`n` 越界 `"bad_index"`；那一行不是工具调用 / 结果 `"not_tool"`；没给 log 或 n `"bad_request"` | ✅（步骤页点一行展开，2026-12-15）|
@@ -76,6 +77,10 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 
 `cc.post` / `cc.file.get`（App 收发图片和文件，详见下面 **§5c**）：`cc.post` 是「这几个附件 ＋ 这段字是一条消息」的提交点 ——
 附件先各自走字节流 `cc.file.up` 传上来，再调它；服务端**最多等 30 秒**附件到齐（App 侧 RPC 超时设 40 秒），合成**一条**交给 BotCore。已经明确失败的附件（ack 回过 `too_big` / `failed`）不等满、直接回 `missing`。**同一个 cid 重试是幂等的**：成功过的原样回 ok、不交第二遍；`missing` 不记账，App 补传后用同一个 cid 再发。`cc.file.get` 照 `cc.audio`：RPC **只回执**，内容随后用字节流 `cc.file` 只发给调用方，**可能比回执先到**。
+
+⚠️ **2026-12-15 起服务端维护播放状态**（`cc.playback.state`，设计见 `docs/voice-playback-state.md`）：上面这些 `cc.playback.*`
+改的都是那份状态，状态一变就广播，房间里每台设备跟着对齐 —— Mac 上点重播，戴着耳机的手机一起响。新 App 跟状态走时只发 RPC、本地
+不先动；老服务端（拉 `cc.playback.state` 回 1400）照下面 12-14 的规则。
 
 `cc.reply.got` / `cc.reply.done`（回复语音本地按序播放，2026-12-14，设计见 `docs/voice-reply-pipeline.md`）：
 App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘回 `got`；服务端轮到这段时，房间里**每台** App 都回过 got
@@ -137,6 +142,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。**子 agent 的包 `log` 是派它的那一轮**，不一定是正在跑的这一轮：后台子 agent 在那一轮结束后、或下一轮里接着发的步骤，`log` 仍指派它的那一轮、`n` 接着那一轮往下数（2026-12-14 晚起；以前这些步骤一律丢掉）。字段表见 `bot-state-protocol.md` |
 | `cc.reply.meta` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，紧挨在那条 `lk.transcription` **之前**发，reliable，发给所有人） | 客户端（`CCBotStatus` → `CCReplyMeta`） | 一条 bot 回复（`ccr-<fid>`）的附加信息：`{"v":1, "fid", "queued", "log"?}`。`log` ＝ 这条回复属于哪一轮（日志 id，同 `cc.bot.state.log`）；**`""` ＝ 明说不属于任何一轮**（后台子 agent 跑完的回报、提示），**缺键 ＝ 服务端不知道**（老调用方）。`queued: true` ＝ 声音还在播放器里排队。App 拿 `log` 把回复挂到那一轮的「步骤」图标上（不再按到达先后猜），拿 `queued` 先画「待播」。另发一包是因为 App 的 SDK 读不到 `lk.transcription` 的 attributes（2026-12-14 加，见下面 ⚠️ 文字不等语音） |
 | `cc.reply.turn` | `<房间名>-speaker`（`livekit_out.publish_reply_turn`，`discord_voice_sidecar._play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）；`skip` ＝ 这段不播了（用户跳过、或暂停着发了新消息，12-14 22:49 加）：App 撤掉「待播」、本地放着 / 停着的就是它就停掉，整段音频还在可重播。另可带 `"paused": true` ＝ 用户暂停着，这段装好先停在 0 秒。老 App 不认 `skip` / `paused`，忽略。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
+| `cc.playback.state` | `<房间名>-speaker`（`livekit_out.publish_play_state`，`playstate.STATE` 每变一次发一次；有 App 进房间、bot 连上房间时各补发一次；reliable，发给所有人） | 客户端（`CCPlaySyncDriver` → `CCPlaySync`） | **服务端播放状态，所有设备跟它走**（2026-12-15，Chris 11:10，设计见 `docs/voice-playback-state.md`）：`{"v":1, "ver", "now", "fid", "seq", "st":"playing"\|"paused"\|"idle", "pos", "at", "dur"\|null, "mode":"local"\|"live"\|"", "hold", "q":[fid…≤20], "queued"}`。位置 ＝ `pos` ＋（服务端现在 − `at`）（在放时），`now` / `at` 是服务端毫秒时间；`ver` 只增不减（起点是启动时的毫秒时间），只收更大的。`mode=local` ＝ 每台 App 播本地文件（服务端这一路不推流），`live` ＝ 听服务端直播流。老 App 不认，忽略 |
 | `cc.reply.stop` | `<房间名>-speaker`（`livekit_out.publish_reply_stop`，打断 / 「停」时，`discord_voice_sidecar._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 | `cc.file.ack` | `<房间名>-speaker`（`LiveKitChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |
