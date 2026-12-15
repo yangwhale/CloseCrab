@@ -49,6 +49,8 @@ try:
 except ImportError:
     pass
 
+from . import tts_pipeline  # noqa: E402  合成函数往流水线报进展 / 切批 / 断点（beat / plan / piece_done）
+
 log = logging.getLogger("closecrab.discord_voice_sidecar")
 
 # 收音链路的故障是**静默**的: py-cord 在 voice/receive/reader.py 里把 DAVE 解密
@@ -1466,6 +1468,7 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
             _t_api = _t_mod.monotonic()
             log.info("TTS API 调用 (prefetch): 批 #%d/%d, %dc, attempt %d",
                      idx, total, len(batch), attempt + 1)
+            tts_pipeline.beat(f"批 #{idx}/{total} {len(batch)}c 调 API（第 {attempt + 1} 次, depth {depth}）")
             stream = await client.aio.models.generate_content_stream(
                 model=model, contents=batch,
                 config=config_for_text(config, batch, model),
@@ -1485,6 +1488,9 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
                                 log.info("TTS API 首帧 (prefetch): 批 #%d/%d, TTFB=%.0fms, %dc",
                                          idx, total, (_t_first_chunk - _t_api) * 1000, len(batch))
                             chunks_24k.append(bytes(inline.data))
+                            # 预取批的音频要整批合成完才交出去（劈开时两半都完才交），这期间
+                            # 「收到 API 数据」就是进展 —— 12-15 两次误判卡死都是因为看门狗只认交出去的音频。
+                            tts_pipeline.beat()
             # ⛔⛔ 2026-09-15 定位到的老 bug：这里原来只判「有没有拿到字节」，
             #   拿到一点就 break。可 Gemini TTS 会**中途放弃**：
             #   返回 finish_reason=OTHER ＋ 一段**残缺**的音频，而不是报错。
@@ -1516,6 +1522,7 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
                     log.warning("TTS 批 #%d/%d 劈开重合成: %dc → %dc + %dc (depth %d→%d)",
                                 idx, total, len(batch), len(halves[0]), len(halves[1]),
                                 depth, depth + 1)
+                    tts_pipeline.beat(f"批 #{idx}/{total} 截断后劈开重合成 {len(halves[0])}c + {len(halves[1])}c")
                     out, all_ok = b"", True
                     for half in halves:
                         pcm_h, fin_h = await _generate_batch_pcm(
@@ -1551,6 +1558,7 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
                 log.warning("TTS 批 #%d/%d 失败(%.0fms, retry %d/%d): %s",
                             idx, total, (_t_mod.monotonic() - _t_api) * 1000,
                             attempt + 1, max_retries, exc)
+                tts_pipeline.beat(f"批 #{idx}/{total} 出错重试")
                 await asyncio.sleep(1 + attempt)
             else:
                 log.error("TTS 批 #%d/%d Gemini 最终失败 (%.0fms), fallback Qwen3 (%dc)",
@@ -1558,8 +1566,10 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
     if not chunks_24k:
         try:
             log.info("TTS 批 #%d/%d fallback → Qwen3 (%dc)", idx, total, len(batch))
+            tts_pipeline.beat(f"批 #{idx}/{total} 回退 Qwen3")
             async for pcm_chunk in _qwen3_tts_stream(batch):
                 chunks_24k.append(pcm_chunk)
+                tts_pipeline.beat()
             last_finish = "Qwen3-fallback"
         except Exception as qe:
             log.error("TTS 批 #%d/%d Qwen3 fallback 也失败: %s", idx, total, qe)
@@ -1638,6 +1648,11 @@ async def _gemini_tts_stream(text: str):
     n = len(batches)
     log.info("TTS 分批: %dc → %d 批 (首批 %dc)", len(cleaned), n,
              len(batches[0]) if batches else 0)
+    # 告诉合成流水线切成了哪几批：截断时它据此知道「从第几个字起没合成」，轮到播时接着合成（12-15）。
+    tts_pipeline.plan(batches)
+    # 在流水线里时，某批彻底合成不出来（Gemini 三次 ＋ Qwen3 都空）就停下、把断点交给流水线，
+    # 不再像原来那样跳过它接着念后面的 —— 那等于悄悄丢掉中间一段。不在流水线里（工具提示音）照旧跳过。
+    stop_on_hole = tts_pipeline.tracking()
 
     current_prefetch = None  # asyncio.Task for the batch we're about to yield
 
@@ -1682,9 +1697,16 @@ async def _gemini_tts_stream(text: str):
             pcm, _ = await current_prefetch
             current_prefetch = None
             if pcm:
+                # 先报再交：交出去这一块就是这一批的全部（流水线收下它时就算这批完了，
+                # 不用等生成器下次被唤醒 —— 截断恰好落在这两步之间也不会把这批算成没念完）。
+                # _acc 必须紧挨着 yield（test_tts_batching 的欠载记账检查按 AST 认）。
+                tts_pipeline.piece_done(idx, pending=len(pcm))
                 _acc(len(pcm))
                 yield pcm
                 _log_lead(idx, len(batch))
+            elif stop_on_hole:
+                log.error("TTS 批 #%d/%d 合成不出来，停在这里（从这一批起交给流水线兜底）", idx + 1, n)
+                return
             # Prefetch NEXT batch AFTER current finishes (avoids concurrent API calls)
             if idx + 1 < n:
                 await asyncio.sleep(0.05)
@@ -1698,6 +1720,7 @@ async def _gemini_tts_stream(text: str):
             if cached is not None:
                 log.info("TTS 批 #%d/%d: cache hit (%dc → %.1fs)",
                          idx + 1, n, len(batch), len(cached) / 4 / 48000)
+                tts_pipeline.piece_done(idx, pending=len(cached))
                 _acc(len(cached))
                 yield cached
             else:
@@ -1710,6 +1733,7 @@ async def _gemini_tts_stream(text: str):
                         _t_api = _t_mod.monotonic()
                         log.info("TTS API 调用: 批 #%d/%d, %dc, attempt %d",
                                  idx + 1, n, len(batch), attempt + 1)
+                        tts_pipeline.beat(f"批 #{idx + 1}/{n} {len(batch)}c 调 API（第 {attempt + 1} 次）")
                         stream = await client.aio.models.generate_content_stream(
                             model=model, contents=batch,
                             config=config_for_text(config, batch, model),
@@ -1749,12 +1773,14 @@ async def _gemini_tts_stream(text: str):
                             log.warning("TTS 批 #%d/%d 失败(%.0fms, retry %d): %s",
                                         idx + 1, n, (_t_mod.monotonic() - _t_api) * 1000,
                                         attempt + 1, exc)
+                            tts_pipeline.beat(f"批 #{idx + 1}/{n} 出错重试")
                             await asyncio.sleep(1 + attempt)
                         else:
                             log.error("TTS 批 #%d/%d Gemini 最终失败 (%.0fms)",
                                       idx + 1, n, (_t_mod.monotonic() - _t_api) * 1000)
                 if not pcm_accum:
                     _cv_state2 = None
+                    tts_pipeline.beat(f"批 #{idx + 1}/{n} 回退 Qwen3")
                     try:
                         async for pcm24 in _qwen3_tts_stream(batch):
                             pcm48, _cv_state2 = audioop.ratecv(pcm24, 2, 1, 24000, 48000, _cv_state2)
@@ -1770,6 +1796,11 @@ async def _gemini_tts_stream(text: str):
                 log.info("TTS 批 #%d/%d: %dc → %.1fs finish=%s",
                          idx + 1, n, len(batch),
                          len(full_stereo) / 4 / 48000 if full_stereo else 0, last_finish)
+                if full_stereo:
+                    tts_pipeline.piece_done(idx)
+                elif stop_on_hole:
+                    log.error("TTS 批 #%d/%d 合成不出来，停在这里（从这一批起交给流水线兜底）", idx + 1, n)
+                    return
             _log_lead(idx, len(batch))
             # First batch done, start prefetch for next (sequential, no concurrent API)
             if idx + 1 < n:
@@ -2362,14 +2393,19 @@ async def _tts_pcm_stream(text: str, backend: str = ""):
     tts_backend = (backend or _tts_backend_override()
                    or os.environ.get("DISCORD_TTS_BACKEND", "gemini"))
     if tts_backend == "qwen3":
-        for instruct, seg_text in _split_by_emotion(text):
+        segs = _split_by_emotion(text)
+        tts_pipeline.plan([t for _, t in segs])     # 断点按情绪段算（续上时丢了情绪标签，不碍事）
+        for k, (instruct, seg_text) in enumerate(segs):
             state = None
             async for pcm24 in _qwen3_tts_stream(seg_text, instructions=instruct):
                 pcm48, state = audioop.ratecv(pcm24, 2, 1, 24000, 48000, state)
                 yield audioop.tostereo(pcm48, 2, 1, 1)
+            tts_pipeline.piece_done(k)
     elif tts_backend == "cloud_tts":
+        tts_pipeline.plan([text])                     # 一整段：断了就整段重来
         async for stereo in _cloud_tts_stream(text):
             yield stereo
+        tts_pipeline.piece_done(0)
     else:
         async for stereo in _gemini_tts_stream(text):
             yield stereo
@@ -2381,15 +2417,26 @@ def _synth_job_stream(job):  # noqa: ANN001
 
 
 async def _on_synth_done(job) -> None:  # noqa: ANN001
-    """一段合成完（或失败）：有音频就马上推给 App 本地存着，不等轮到它播。"""
+    """一段合成完（或失败）：完整的就马上推给 App 本地存着，不等轮到它播。
+
+    直播段（正在播、边合成边推流的那段）也走这里：合成完立刻推整段，App 收到就给按钮加框，之后重播 / ±10 秒
+    走本地。**缺字的（被截断、`job.complete` 为假）不推**：推了 App 就会回 got、加框，下次还可能本地播这半截 ——
+    等轮到它播、从断点补完以后由 `_play_job` 推完整版；补也补不全才推一份标了「不完整」的（12-15）。"""
     if not job.ok:
         return
+    if not job.complete:
+        log.info("回复音频先不推 App fid=%s：合成缺了后半截（从第 %d 字起），等轮到它播时补完再推",
+                 job.fid, job.missing_from)
+        return
+    what = "直播段整段推" if (job.readers > 0 or _current_reply_fid == job.fid) else "提前推"
     try:
         from . import livekit_out
         if livekit_out.is_connected():
-            livekit_out.publish_reply_audio_pcm(job.fid, job.pcm(), job.seq)
+            livekit_out.publish_reply_audio_pcm(job.fid, job.pcm(), job.seq, what=what)
+        else:
+            log.info("回复音频没推 App fid=%s（%s）：LiveKit 没连上", job.fid, what)
     except Exception:
-        log.warning("提前推回复音频调度失败 fid=%s", job.fid, exc_info=True)
+        log.warning("推回复音频调度失败 fid=%s", job.fid, exc_info=True)
 
 
 def _get_pipeline():
@@ -2454,12 +2501,13 @@ async def _play_job(job) -> None:  # noqa: ANN001
     fid = job.fid
     t_start = _time.monotonic()
     _tts_interrupted = False
-    if job.finished and not job.ok:
+    if job.finished and not job.ok and not job.missing_text:
         log.warning("TTS 跳过 fid=%s seq=%d：合成失败（%s），这段无语音", fid, job.seq, job.reason)
         livekit_out.publish_reply_turn(fid, job.seq, "none")
         _forget_job(job)
         return
-    local = bool(job.finished and job.ok and livekit_out.local_ready(fid))
+    # 缺字的段（被截断）不本地播：App 手上就算有文件也只是半截，要走直播流从断点接着合成（12-15）。
+    local = bool(job.finished and job.complete and livekit_out.local_ready(fid))
     mode = "local" if local else "live"
     # 暂停按在两段之间（`playback.pause` 时没在放）：这一段装好先停在 0 秒，等继续 / 跳过 / 新消息。
     held = playback.take_hold_next()
@@ -2505,6 +2553,10 @@ async def _play_job(job) -> None:  # noqa: ANN001
                         _get_persistent_source()
                     playback.feed(pcm)
                     wrote += len(pcm)
+                # 合成被截断、缺了后半截：接着直播，从断点合成到最后一个字（12-15）。
+                if job.finished and not _tts_interrupted and not _skipping(fid) \
+                        and (job.missing_text or job.incomplete):
+                    wrote += await _finish_missing(job)
             finally:
                 playback.end()
                 if _tts_interrupted:
@@ -2542,6 +2594,69 @@ async def _play_job(job) -> None:  # noqa: ANN001
         if _current_reply_fid == fid:
             _current_reply_fid = ""
         _forget_job(job)
+
+
+#: 轮到一段而它缺字时，最多从断点重来几轮（每轮都是新的合成，前台看门狗）。第二轮只在第一轮有进展时才跑。
+_RESUME_ROUNDS = 2
+
+
+async def _finish_missing(job) -> int:  # noqa: ANN001
+    """【`_play_job` 内，播放器开着】这段合成被截断了：从断点接着合成、直接喂播放器，念到最后一个字。
+
+    补完了把**完整音频**（原来那截 ＋ 补的）推给 App（加框，之后重播 / seek 走本地）；补不全推一份标了
+    `incomplete` 的，App 在气泡上标「音频不完整」。返回补上的字节数。"""
+    from . import livekit_out, playback
+    fid = job.fid
+    extra: list[bytes] = []
+    text, start = job.missing_text, job.missing_from
+    complete = False
+    if not text:
+        # 合成函数没报切批、断点不明（只有非 Gemini 的自定义后端会这样）：补不了，只能标不完整。
+        log.error("TTS 兜底 fid=%s：合成截断但断点不明，补不了 —— App 标音频不完整", fid)
+    for rnd in range(1, _RESUME_ROUNDS + 1):
+        if not text:
+            break
+        log.warning("TTS 兜底 fid=%s seq=%d 第 %d 轮：从第 %d 字开始走直播流接着合成（%d 字，「%s…」）",
+                    fid, job.seq, rnd, start, len(text), text[:20].replace("\n", " "))
+        cont = tts_pipeline.SynthJob(f"{fid}-c{rnd}", text, job.seq, job.backend)
+        _get_pipeline().run_now(cont)
+        try:
+            async for pcm in cont.chunks():
+                if _tts_interrupted or _skipping(fid):
+                    break
+                playback.feed(pcm)
+                extra.append(pcm)
+        finally:
+            if not cont.finished and cont.task is not None:
+                cont.task.cancel()          # 打断 / 跳过：补的那段也别再合成了
+        if _tts_interrupted or _skipping(fid):
+            return sum(len(x) for x in extra)
+        await cont.wait()
+        if cont.complete:
+            complete = True
+            log.info("TTS 兜底 fid=%s：从第 %d 字起补完了（%.1fs 音频）", fid, start, cont.duration)
+            break
+        progressed = cont.done_pieces > 0
+        if cont.missing_text:
+            start, text = start + cont.missing_from, cont.missing_text
+        else:
+            text = ""                       # 补的那段断点不明：没法再续
+        if not progressed:
+            break
+    added = sum(len(x) for x in extra)
+    full = job.pcm() + b"".join(extra)
+    if not complete:
+        log.error("TTS 兜底失败 fid=%s seq=%d：从第 %d 字起仍没念出来（「%s…」）—— App 标音频不完整",
+                  fid, job.seq, start, (text or "?")[:20].replace("\n", " "))
+    if full:
+        try:
+            if livekit_out.is_connected():
+                livekit_out.publish_reply_audio_pcm(fid, full, job.seq,
+                                                    what="补完后推" if complete else "补不全推",
+                                                    incomplete=not complete)
+        except Exception:
+            log.warning("推补完的回复音频失败 fid=%s", fid, exc_info=True)
+    return added
 
 
 def _forget_job(job) -> None:  # noqa: ANN001

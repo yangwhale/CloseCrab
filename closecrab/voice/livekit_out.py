@@ -1298,13 +1298,16 @@ def publish_reply_stop(seq: int) -> bool:
 
 
 def reply_audio_attributes(fid: str, duration: float, seq: int | None = None,
-                           pre: bool = False) -> dict[str, str]:
-    """`cc.reply-audio` 的 attributes：老的 fid / duration ＋ 新的 seq / pre（提前推）。"""
+                           pre: bool = False, incomplete: bool = False) -> dict[str, str]:
+    """`cc.reply-audio` 的 attributes：老的 fid / duration ＋ 新的 seq / pre（提前推）
+    ＋ incomplete（2026-12-15：合成截断、补也没补全，这份音频**缺了后半截**，App 在气泡上标出来）。"""
     a = _reply_audio_attributes(fid, duration)
     if seq is not None:
         a["seq"] = str(int(seq))
     if pre:
         a["pre"] = "1"
+    if incomplete:
+        a["incomplete"] = "1"
     return a
 
 
@@ -1327,12 +1330,15 @@ def _encode_reply_m4a_bytes(pcm: bytes) -> bytes | None:
             pass
 
 
-async def _send_reply_audio_pcm(fid: str, pcm: bytes, seq: int) -> bool:
+async def _send_reply_audio_pcm(fid: str, pcm: bytes, seq: int, what: str = "提前推",
+                                incomplete: bool = False) -> bool:
     room = _room
     if room is None or not _connected:
+        log.info("回复音频没推 App fid=%s（%s）：LiveKit 没连上", fid, what)
         return False
     if not _app_identities(room):
-        log.debug("房间里没有 app，提前推的回复音频不发 fid=%s", fid)
+        # 12-15 00:44 那段（1a27727c598）就是在这类分支里没留痕迹，查不出为什么没推 —— 改成 INFO。
+        log.info("回复音频没推 App fid=%s（%s）：房间里此刻没有 App", fid, what)
         return False
     duration = len(pcm) / _REPLY_AUDIO_SRC_BPS
     data = await asyncio.get_running_loop().run_in_executor(None, _encode_reply_m4a_bytes, pcm)
@@ -1350,29 +1356,36 @@ async def _send_reply_audio_pcm(fid: str, pcm: bytes, seq: int) -> bool:
     try:
         writer = await room.local_participant.stream_bytes(
             f"{fid}.m4a", total_size=len(data), mime_type="audio/mp4",
-            attributes=reply_audio_attributes(fid, duration, seq, pre=True),
+            attributes=reply_audio_attributes(fid, duration, seq, pre=True, incomplete=incomplete),
             destination_identities=dests, topic=_REPLY_AUDIO_TOPIC)
         await writer.write(data)
         await writer.aclose()
     except Exception as e:  # noqa: BLE001
-        log.warning("提前推回复音频失败 fid=%s: %s", fid, e)
+        log.warning("推回复音频失败 fid=%s（%s）: %s", fid, what, e)
         return False
-    log.info("回复音频已提前推 App fid=%s seq=%d: %.1fs → %d KB, %d 个接收方",
-             fid, seq, duration, len(data) // 1024, len(dests))
+    log.info("回复音频已%s App fid=%s seq=%d: %.1fs → %d KB, %d 个接收方%s",
+             what, fid, seq, duration, len(data) // 1024, len(dests),
+             "（标了不完整）" if incomplete else "")
     return True
 
 
-def publish_reply_audio_pcm(fid: str, pcm: bytes, seq: int) -> bool:
-    """【任意线程】合成完的一段（内存里的 48k/立体声/s16 PCM）编成 m4a 推给 App。fire-and-forget。"""
+def publish_reply_audio_pcm(fid: str, pcm: bytes, seq: int, what: str = "提前推",
+                            incomplete: bool = False) -> bool:
+    """【任意线程】合成完的一段（内存里的 48k/立体声/s16 PCM）编成 m4a 推给 App。fire-and-forget。
+
+    `what` 只进日志（「提前推」＝还没轮到播 /「直播段整段推」＝正在直播的那段合成完了 /「补完后推」）。
+    `incomplete`：这份缺了后半截（截断后补也没补全），App 标出来。attributes 一律带 `pre=1`：
+    App 收到就回 `cc.reply.got`、加框，跟原来一样。"""
     if not fid or not _REPLY_AUDIO_FID_RE.match(fid) or not pcm:
         return False
     if not _connected or _loop is None or _loop.is_closed():
+        log.info("回复音频没推 App fid=%s（%s）：LiveKit 没连上", fid, what)
         return False
 
     def _spawn() -> None:
         if _room is None or _loop is None:
             return
-        task = _loop.create_task(_send_reply_audio_pcm(fid, pcm, seq))
+        task = _loop.create_task(_send_reply_audio_pcm(fid, pcm, seq, what, incomplete))
         _reply_audio_tasks.add(task)
         task.add_done_callback(_reply_audio_tasks.discard)
 

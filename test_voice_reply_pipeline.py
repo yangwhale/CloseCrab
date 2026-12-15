@@ -206,7 +206,7 @@ def side(monkeypatch, tmp_path):
                             ("turn", fid, mode) + (("paused",) if paused else ())))
     monkeypatch.setattr(M, "publish_reply_stop", lambda seq: ev.append(("stop_app", seq)))
     monkeypatch.setattr(M, "publish_reply_audio_pcm",
-                        lambda fid, pcm, seq: ev.append(("push", fid, len(pcm))) or True)
+                        lambda fid, pcm, seq, **kw: ev.append(("push", fid, len(pcm))) or True)
     monkeypatch.setattr(M, "is_connected", lambda: True)
     ready = set()
     monkeypatch.setattr(M, "local_ready", lambda fid: fid in ready)
