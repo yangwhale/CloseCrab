@@ -109,7 +109,8 @@ _VOICE_SENDER_SUFFIX = "-voice"
 # self-restart 冷却锁（秒）：boot 后这段时间内拒绝模型自重启，防无限循环。
 # 因为重启后的续接 turn 也是真 LLM turn，若它又写 marker 而无冷却就会自杀式
 # 循环；exit 42 不算 crash，run.sh 的 ">10 次连崩" 保护拦不住它。
-_SELF_RESTART_COOLDOWN = 45.0
+# 数值住在 core/self_restart.py（三个主通道共用一份）。
+from ..core.self_restart import COOLDOWN_S as _SELF_RESTART_COOLDOWN
 
 # Opus 4.6 配 ANTHROPIC_BETAS=context-1m-2025-08-07 解锁 1M ctx
 _MODEL_ALIASES: dict[str, tuple[str, str]] = {
@@ -4484,95 +4485,62 @@ class FeishuChannel(Channel):
     async def _check_self_restart(self, user_key: str, chat_id: str):
         """turn 结束 + 回复已发出后调用：检测模型写下的 .self_restart marker。
 
-        模型想自重启时（如改完自己代码要生效）写一个 marker
-        （见 scripts/self-restart.py），里面带一句续接 note。检测到就：
-          1. 冷却判断：boot 后 _SELF_RESTART_COOLDOWN 秒内拒绝，防无限重启循环。
-          2. 把 note + 当前 user_key/chat_id 写进 .restart_greet，让重启后第一轮
-             initiative 接着干（不只是打招呼）。
-          3. 走和 /restart 完全一样的干净通道：_restart_requested=True + loop.stop()
-             → exit 42 → run.sh 重启。绝不 kill 自己（kill = 子进程自杀 + 137 不重启）。
+        逻辑本体在 `core/self_restart.consume_marker`（三个主通道共用）：读完即删、
+        冷却锁（boot 后 _SELF_RESTART_COOLDOWN 秒内拒绝并说出来）、note 写进
+        .restart_greet 供重启后续接、等语音播完、再走和 /restart 一样的干净通道
+        （_restart_requested=True + loop.stop() → exit 42）。绝不 kill 自己。
+        这里只交代两件飞书自己的事：提示发到哪个 chat、怎么停。
         """
-        if not self._state_path:
+        from ..core import self_restart as _sr
+
+        async def _notify(text: str) -> None:
+            if chat_id:
+                await self._async_send_text(chat_id, text)
+
+        def _request() -> None:
+            self._restart_requested = True
+            if self._loop:
+                self._loop.stop()
+
+        await _sr.consume_marker(
+            self._state_path, self._boot_time,
+            user_key=user_key, chat_id=chat_id,
+            notify=_notify if chat_id else None,
+            request_restart=_request,
+            cooldown=_SELF_RESTART_COOLDOWN,
+        )
+
+    def _self_restart_target(self, user_key: str = "", chat_id: str = "") -> tuple[str, str]:
+        """后台汇报轮 / 空闲兜底这类拿不到本轮 chat 的地方，补一个续接目标。
+
+        顺序：给了 chat_id 就用；给了 user_key 用他跟 bot 的私聊；都没有就用会话主人
+        （allowed_open_ids 第一个，否则最近活跃那位，`session_owner`）的私聊；再不行
+        用最近活跃的那个私聊。一个都没有 ⇒ ("", "")：照样重启，只是提示和续接发不出去
+        （`_post_restart_greet` boot 时会再按同样顺序补一次）。
+        """
+        uk = user_key or ""
+        cid = chat_id or ""
+        if not cid and uk:
+            cid = self._owner_chat(uk)
+        if not cid:
+            owner = self.session_owner()
+            if owner and self._owner_chat(owner):
+                uk, cid = owner, self._owner_chat(owner)
+        if not cid and self._user_chats:
+            uk, cid = next(reversed(self._user_chats.items()))
+        if cid and not uk:
+            uk = next((oid for oid, c in (self._user_chats or {}).items() if c == cid), "")
+        return uk, cid
+
+    async def check_self_restart(self, user_key: str = "", chat_id: str = "") -> None:
+        """BotCore 在后台汇报轮 / App 轮收尾、以及空闲兜底时调（见 `BotCore.after_turn`）。"""
+        if getattr(self, "_restart_requested", False):
             return
-        marker = self._state_path / ".self_restart"
-        if not marker.exists():
+        from ..core import self_restart as _sr
+        if not _sr.pending(getattr(self, "_state_path", None)):
             return
-        # 先读再删，避免中途崩溃下次 boot 重复消费
-        try:
-            info = json.loads(marker.read_text())
-        except Exception:
-            info = {}
-        try:
-            marker.unlink()
-        except Exception:
-            pass
-
-        note = (info.get("note") or "").strip()
-        elapsed = time.time() - self._boot_time
-        if elapsed < _SELF_RESTART_COOLDOWN:
-            log.warning(
-                f"Self-restart refused: cooldown ({elapsed:.0f}s < "
-                f"{_SELF_RESTART_COOLDOWN}s since boot)"
-            )
-            try:
-                await self._async_send_text(
-                    chat_id,
-                    f"⚠️ 自重启被冷却锁拦下（boot 后仅 {elapsed:.0f}s，"
-                    f"需 ≥{int(_SELF_RESTART_COOLDOWN)}s）。防无限重启循环，已忽略。",
-                )
-            except Exception:
-                pass
-            return
-
-        # 写续接 marker，让重启后第一轮 initiative 接着干
-        if note and self._state_path:
-            try:
-                (self._state_path / ".restart_greet").write_text(
-                    json.dumps({
-                        "user_key": user_key,
-                        "chat_id": chat_id,
-                        "note": note,
-                        "ts": time.time(),
-                    })
-                )
-            except Exception as e:
-                log.warning(f"Failed to write .restart_greet for self-restart: {e}")
-
-        log.info(f"Self-restart triggered by model (note={note[:80]!r})")
-        try:
-            await self._async_send_text(
-                chat_id, "🔄 自重启中…（留言已存，重启后续接任务）",
-            )
-        except Exception:
-            pass
-
-        # ⚠️ **必须等语音播完再退出。**
-        #
-        # 发语音那条路（`stream_speak_text`）是 fire-and-forget，文字一发完就
-        # 返回，声音在后台慢慢念。平时没问题，进程要退出时就致命：
-        #
-        #   2026-09-17 实测 —— `Self-restart triggered` 打在 04:55:17,929，
-        #   `TTS 分批: 561c → 5 批` 打在 04:55:17,933，**相隔 4 毫秒**，
-        #   随即 loop.stop()。那条播报连第一批都没生成完。
-        #
-        # 而「重启前那条回复」恰恰是最长的一类（要交代改了什么、为什么重启）——
-        # **最需要被听完的那一条，是最必然被切掉的那一条。**
-        #
-        # 用户看到的现象跟 TTS 分批欠载一模一样（「只播出第一句」），
-        # 所以这个 bug 一直藏在那个 bug 后面。
-        #
-        # 超时上限 180s：宁可切掉尾巴也不能让进程永远退不掉。
-        try:
-            from ..voice.bot_voice_client import get_client
-            waited = await get_client().wait_idle(timeout=180.0)
-            if waited > 1.0:
-                log.info("自重启前等语音播完: %.1fs", waited)
-        except Exception:
-            log.debug("等语音播完失败，直接重启", exc_info=True)
-
-        self._restart_requested = True
-        if self._loop:
-            self._loop.stop()
+        uk, cid = self._self_restart_target(user_key, chat_id)
+        await self._check_self_restart(uk, cid)
 
     async def _post_restart_greet(self):
         """boot 时消费 .restart_greet marker：跑一个真 LLM turn 报到。
@@ -4606,9 +4574,14 @@ class FeishuChannel(Channel):
         except Exception:
             pass
 
-        user_key = info.get("user_key")
-        chat_id = info.get("chat_id")
+        user_key = info.get("user_key") or ""
+        chat_id = info.get("chat_id") or ""
         if not user_key or not chat_id:
+            # 后台汇报轮 / 空闲兜底触发的自重启，写 marker 时可能拿不到 chat：
+            # boot 时按同样的回退顺序再补一次，补不到才放弃（续接留言只记日志）。
+            user_key, chat_id = self._self_restart_target(user_key, chat_id)
+        if not user_key or not chat_id:
+            log.warning(f"Post-restart greet: 找不到续接目标，留言丢弃: {str(info.get('note') or '')[:80]!r}")
             return
 
         note = (info.get("note") or "").strip()

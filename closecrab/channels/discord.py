@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -227,6 +228,7 @@ class DiscordChannel(Channel):
         self._auto_respond_channels = auto_respond_channels or set()
         self._stt = stt_engine or STTEngine()
         self._restart_requested = False
+        self._boot_time = time.time()  # self-restart 冷却基准
         self._ready = False  # on_ready 之前为 False，收到消息时回"启动中"
         self._user_channels: dict[str, object] = {}  # user_id -> last active channel object
         # 交互式工具回复等待队列: user_id -> asyncio.Future[str]
@@ -732,6 +734,8 @@ class DiscordChannel(Channel):
                     except Exception as e:
                         log.warning(f"Receipt log failed: {e}")
             self._inbox_processing.discard(doc_id)
+            if target_channel and user_key:
+                await self.check_self_restart(user_key, str(getattr(target_channel, "id", "") or ""))
             return
 
         # Find a DM channel: prefer cached, fallback to fetching first allowed user
@@ -845,10 +849,51 @@ class DiscordChannel(Channel):
 
         log.info(f"Inbox task completed: {instruction[:60]}")
         self._inbox_processing.discard(doc_id)
+        # inbox / watch-task / cron 触发的轮次收尾：消费自重启 marker（同飞书 _execute_task）
+        await self.check_self_restart(user_key, str(getattr(target_channel, "id", "") or ""))
 
     @property
     def restart_requested(self) -> bool:
         return self._restart_requested
+
+    async def check_self_restart(self, user_key: str = "", chat_id: str = "") -> None:
+        """消费模型写下的 .self_restart marker（逻辑本体 core/self_restart.consume_marker）。
+
+        提示发到哪：给了 chat_id 用那个频道，否则这位用户最近活跃的频道，再否则最近活跃的
+        任何一个。停法同 /restart：`_restart_requested=True` + `bot.close()` → exit 42。
+        Discord boot 时没有续接轮，所以不写 .restart_greet，留言直接写进提示里。
+        """
+        if getattr(self, "_restart_requested", False):
+            return
+        from ..core import self_restart as _sr
+        state_dir = getattr(getattr(self, "_core", None), "_state_dir", None)
+        if not _sr.pending(state_dir):
+            return
+        target = None
+        if chat_id:
+            try:
+                target = self._bot.get_channel(int(chat_id))
+            except (TypeError, ValueError):
+                target = None
+        chans = getattr(self, "_user_channels", None) or {}
+        if target is None and user_key:
+            target = chans.get(user_key)
+        if target is None and chans:
+            user_key, target = next(reversed(chans.items()))
+
+        async def _notify(text: str) -> None:
+            await target.send(text[:2000])
+
+        async def _request() -> None:
+            self._restart_requested = True
+            await self._bot.close()
+
+        await _sr.consume_marker(
+            state_dir, getattr(self, "_boot_time", _sr.PROCESS_START),
+            user_key=user_key or "", chat_id=str(getattr(target, "id", "") or ""),
+            notify=_notify if target is not None else None,
+            request_restart=_request, write_greet=False,
+        )
 
     async def _replay_missed_dms(self):
         """on_ready 后回扫重启窗口期遗漏的 DM 消息。
@@ -1270,6 +1315,9 @@ class DiscordChannel(Channel):
                 await _log.send_now(
                     f"✅ 回复完成 ({chars} chars, {elapsed:.1f}s){reply_preview}"
                 )
+
+            # 回复已发出 → 消费模型本轮写下的 .self_restart marker（同飞书 _handle_message_async）
+            await self.check_self_restart(user_key, str(message.channel.id))
 
         except Exception as e:
             log.error(f"Error handling message from {message.author}: {e}", exc_info=True)

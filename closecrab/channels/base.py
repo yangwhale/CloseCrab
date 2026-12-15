@@ -116,3 +116,13 @@ class Channel(ABC):
         `msg` 是这一轮的消息（没有就是 None，例如提示音）。默认什么都不做。
         """
         return None
+
+    async def check_self_restart(self, user_key: str = "", chat_id: str = "") -> None:
+        """主通道：有模型写下的 `.self_restart` marker 就消费它并走 exit 42 重启。
+
+        BotCore 在**每一种**轮次收尾（后台汇报轮、App 轮）和空闲兜底时调
+        （`BotCore.after_turn` / `_self_restart_idle_loop`）。`user_key` / `chat_id`
+        可能是空的（后台汇报轮拿不到 chat），通道自己找个合理的地方发提示。
+        逻辑本体在 `core/self_restart.consume_marker`。默认（副通道、网页）什么都不做。
+        """
+        return None

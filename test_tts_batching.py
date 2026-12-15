@@ -405,23 +405,30 @@ if _m:
     check("超时一定返回（不挂死）", 0.18 <= t < 1.0, f"{t:.2f}s")
 
 # 调用点也要钉住 —— 函数还在但没人调等于没修
+# 2026-12-15 起自重启逻辑收进 core/self_restart.py（三个主通道共用）：
+# 飞书 _check_self_restart → consume_marker → _wait_voice_idle → get_client().wait_idle。
 fsrc2 = io.open("closecrab/channels/feishu.py", encoding="utf-8").read()
+ssrc = io.open("closecrab/core/self_restart.py", encoding="utf-8").read()
 _m = re.search(r"def _check_self_restart\(.*?\n(?=    (?:async )?def )", fsrc2, re.S)
+check("⭐ _check_self_restart 交给 consume_marker",
+      _m is not None and re.search(r"await\s+_sr\.consume_marker\s*\(", _m.group(0)),
+      "飞书收尾没接上共用的消费逻辑")
+_w = re.search(r"async def _wait_voice_idle\(.*?\n(?=(?:async )?def )", ssrc, re.S)
 # ⚠️ 必须断言**真的 await 了**，不能只看名字出现过 ——
-# 把 `waited = await wait_voice_idle(...)` 换成 `waited = 0.0`
-# 之后 import 行还在，只查名字的断言会照样绿。
-# 2026-12-09 起经 BotVoiceClient：`await get_client().wait_idle(...)`（内部转调 wait_voice_idle）。
-check("⭐ _check_self_restart 里真的 await 了 wait_idle",
-      _m is not None and re.search(r"await\s+get_client\(\)\.wait_idle\s*\(", _m.group(0)),
+# 把 `waited = await ...wait_idle(...)` 换成 `waited = 0.0` 之后 import 行还在，
+# 只查名字的断言会照样绿。
+check("⭐ _wait_voice_idle 里真的 await 了 wait_idle",
+      _w is not None and re.search(r"await\s+get_client\(\)\.wait_idle\s*\(", _w.group(0)),
       "加了函数但没接上，等于没修")
-if _m:
-    body = _m.group(0)
-    # ⚠️ 用 rindex 不用 index：这个方法的 docstring 里就写着
-    # 「_restart_requested=True + loop.stop() → exit 42」，naive 的 index()
-    # 会命中那句说明而不是真调用，于是顺序判反。
-    # 两边都取**最后一次出现** —— 真正的 await 和真正的 stop 都在方法末尾。
-    check("⭐ 等待发生在 loop.stop() 之前",
-          body.rindex("wait_idle(") < body.rindex("loop.stop()"),
+_c = re.search(r"async def consume_marker\(.*", ssrc, re.S)
+check("⭐ consume_marker 里真的 await 了 _wait_voice_idle",
+      _c is not None and re.search(r"await\s+_wait_voice_idle\s*\(", _c.group(0)),
+      "加了函数但没接上，等于没修")
+if _c and re.search(r"await\s+_wait_voice_idle\s*\(", _c.group(0)):
+    body = _c.group(0)
+    # 两边都取**最后一次出现** —— docstring 里也提到了这两个名字。
+    check("⭐ 等待发生在 request_restart() 之前",
+          body.rindex("await _wait_voice_idle(") < body.rindex("request_restart()"),
           "顺序反了 = 没等到")
 
 

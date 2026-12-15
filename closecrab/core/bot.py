@@ -22,6 +22,7 @@ import asyncio
 import logging
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
@@ -126,6 +127,10 @@ class BotCore:
         #: 这一轮被打断了的 user_key（`interrupt_worker` / 锁超时驱逐时记，收尾时取走）。
         #: worker 自己的 `_interrupted` 标志在 send() 返回前就清了，BotCore 只能自己记。
         self._interrupted_turns: set[str] = set()
+        #: 最近一次「有轮次在动」的时刻（monotonic）：handle_message 收尾、后台回复送达、
+        #: 空闲轮询看到忙都会刷新。空闲兜底要安静够 `IDLE_GRACE_S` 才动 `.self_restart`。
+        self._last_turn_activity: float = time.monotonic()
+        self._self_restart_task: Optional[asyncio.Task] = None
 
     async def on_channel_ready(self, channel: "Channel"):
         """Channel 就绪时的回调。"""
@@ -133,7 +138,84 @@ class BotCore:
         if channel not in self._channels:
             self._channels.insert(0, channel)
         self._loop = asyncio.get_running_loop()
+        # 空闲兜底：没有轮在跑时定期看一眼 `.self_restart`。Discord 断线重连会再调一次
+        # on_channel_ready，已经在跑就不再起第二个。
+        if self._self_restart_task is None or self._self_restart_task.done():
+            self._self_restart_task = asyncio.ensure_future(self._self_restart_idle_loop())
         log.info("BotCore: channel ready")
+
+    # ── 自重启 marker：所有轮次收尾 + 空闲兜底（逻辑本体 core/self_restart.py） ──
+    #
+    # 通道自己的收尾（飞书人类消息 / inbox、Discord、钉钉）各自调主通道的
+    # `check_self_restart`；不经通道收尾的轮次由这里补：
+    #   - 后台汇报轮（task-notification 触发、`_deliver_bg_result` 送出）
+    #   - App（LiveKit）进来、没有通道肯接、BotCore 自己跑的轮（`submit_from_channel`）
+    # 再加 `_self_restart_idle_loop` 兜底：以后再有新的轮次类型漏检，最多晚几十秒。
+    # 2026-12-14 23:20 / 12-15 12:2x 两次：marker 写在后台汇报轮里，一直躺到下一条人类消息。
+
+    def _turn_running(self) -> bool:
+        """有没有轮次在跑：任何 per-user 锁被占着、任何 worker 在 send、或 CLI 两轮之间自己开的那一轮还没出 result。"""
+        if any(lk.locked() for lk in (getattr(self, "_user_task_locks", None) or {}).values()):
+            return True
+        for w in list((getattr(self, "_workers", None) or {}).values()):
+            try:
+                busy = w.is_busy
+                if callable(busy):
+                    busy = busy()
+                if busy:
+                    return True
+                bg_open = getattr(w, "_bg_turn_open", None)
+                if callable(bg_open) and bg_open():
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
+    async def after_turn(self, user_key: str = "", chat_id: str = "") -> None:
+        """一轮跑完（回复已发出）后调：主通道消费 `.self_restart`。永远不抛。
+
+        还有别的轮在跑就不动 —— marker 可能是那一轮写的，它自己收尾时会读；
+        这时候重启会把它的回复切掉。空闲兜底会再兜一次。
+        """
+        self._last_turn_activity = time.monotonic()
+        ch = getattr(self, "_channel", None)
+        if ch is None or self._turn_running():
+            return
+        try:
+            await ch.check_self_restart(user_key, chat_id)
+        except Exception:  # noqa: BLE001
+            log.warning("轮次收尾检查自重启 marker 失败", exc_info=True)
+
+    async def _self_restart_idle_loop(self) -> None:
+        """空闲兜底：每 `IDLE_POLL_S` 秒看一次，没有轮在跑且安静够 `IDLE_GRACE_S` 才让主通道消费 marker。
+
+        安静期是让给正常收尾的：锁一放，通道还要发回复、再自己读 marker，这几秒不能抢。
+        续接目标拿不到（没有本轮 chat）由通道回退（飞书：会话主人 / 最近活跃的私聊）。
+        """
+        from . import self_restart as _sr
+        while True:
+            try:
+                await asyncio.sleep(_sr.IDLE_POLL_S)
+                await self._self_restart_idle_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.warning("空闲检查自重启 marker 失败", exc_info=True)
+
+    async def _self_restart_idle_tick(self) -> bool:
+        """空闲兜底的一拍。返回这一拍有没有交给通道去消费。"""
+        from . import self_restart as _sr
+        ch = getattr(self, "_channel", None)
+        if ch is None or not _sr.pending(getattr(self, "_state_dir", None)):
+            return False
+        if self._turn_running():
+            self._last_turn_activity = time.monotonic()
+            return False
+        if time.monotonic() - self._last_turn_activity < _sr.IDLE_GRACE_S:
+            return False
+        log.info("空闲兜底发现未消费的 .self_restart，交给主通道")
+        await ch.check_self_restart("", "")
+        return True
 
     # ── 一个会话（人 × bot）挂多个通道（2026-12-09 App 解耦，设计文档第 2 步） ──
     #
@@ -205,6 +287,13 @@ class BotCore:
                     return
             except Exception:
                 log.warning("通道接这一轮失败，换下一个: %s", type(ch).__name__, exc_info=True)
+        try:
+            await self._run_app_turn(msg, source)
+        finally:
+            # 没有通道接、BotCore 自己跑的这一轮也要消费 `.self_restart`（通道收尾碰不到它）
+            await self.after_turn(msg.user_id)
+
+    async def _run_app_turn(self, msg: UnifiedMessage, source: "Channel") -> None:
         result = await self.handle_message(msg)
         if not result:
             return
@@ -510,6 +599,7 @@ class BotCore:
                 msg, user_key, on_progress, on_tui_step,
             )
         finally:
+            self._last_turn_activity = time.monotonic()
             try:
                 lock.release()
             except RuntimeError:
@@ -1304,6 +1394,17 @@ class BotCore:
         return f"✅ 已发起重连 MCP server `{name}`，用 /mcp 查最新状态。"
 
     async def _deliver_bg_result(self, user_key: str, text: str) -> None:
+        """后台回复的出口：送出去，再消费这一轮可能写下的 `.self_restart`。
+
+        后台汇报轮不经任何通道的收尾，原来这里不查 marker —— 写在这种轮里的自重启
+        要等下一条人类消息才执行（2026-12-14 23:20 → 23:50）。
+        """
+        try:
+            await self._send_bg_result(user_key, text)
+        finally:
+            await self.after_turn(user_key)
+
+    async def _send_bg_result(self, user_key: str, text: str) -> None:
         """后台回复（task-notification 触发、不经 handle_message）的出口。
 
         跟主路径一样剥掉举手标记；举了手就发一份「等你回话」的状态。
