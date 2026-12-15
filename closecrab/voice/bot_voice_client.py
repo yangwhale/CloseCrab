@@ -364,6 +364,27 @@ class BotVoiceClient:
         if method not in RPC_METHODS:
             raise ValueError(f"未知播放控制: {method}")
         body = payload if isinstance(payload, dict) else {}
+        # 每一次都留一行：谁发的、发了什么、状态版本号从几到几（2026-12-15 13:27：Chris 说手机上点了 Mac 不跟，
+        # 当时日志里分不出哪下是 Mac、哪下是 iPhone，也看不出版本号涨没涨 —— 只能去设备上捞 App 日志）。
+        # 「谁」只用来记账（`_note_pause`），**不参与任何判断**：同一条 RPC 不管谁发，改出来的状态一样。
+        before = self._ver()
+        try:
+            ok = self._rpc(method, body, who)
+        except Exception:
+            log.exception("播放控制 cc.playback.%s %s from=%s 出错", method, body, who or "-")
+            raise
+        after = self._ver()
+        log.info("播放控制 cc.playback.%s %s from=%s → ok=%s 状态 v%s→v%s%s", method, body, who or "-", ok,
+                 before, after, "" if after != before else "（没变，不广播）")
+        return ok
+
+    def _ver(self):
+        try:
+            return self._snap().get("ver")
+        except Exception:  # noqa: BLE001  只为记日志
+            return None
+
+    def _rpc(self, method: str, body: dict, who: str) -> bool:
         fid = str(body.get("fid", "") or "")
         pb = self._pb()
 
@@ -448,8 +469,10 @@ class BotVoiceClient:
             pb.state_only(action)
         if action == "resume":
             pb.clear_hold_next()
-            if not who:
-                self._clear_pause(fid)
+            # 谁按的继续都清整段的「停着」账（2026-12-15 13:27）：原来只有不带身份的入口（飞书）才清，
+            # App 按继续只撤掉自己那一笔 —— Mac 停、iPhone 继续以后服务端还以为 Mac 停着（`local_paused` 为真），
+            # 等本地播完时停着的时间不算、迟迟不往下轮。播放状态只有一份，停 / 放对所有设备一样，不分是谁按的。
+            self._clear_pause(fid)
         return True
 
     def intent(self, intent: str, fid: str | None = None,
