@@ -644,8 +644,9 @@ class BotCore:
         if app_line and not _app_queue.start(app_line):
             lock.release()
             log.info("[handle_message] 排队中被取消，不交给 bot: %s", app_line)
-            from closecrab.core.playback_commands import ControlReply
-            return ControlReply("（已取消一条排队中的消息）", action="cancel", ok=True)
+            # 完全静默（jarvis 12-17 01:3x 定）：空串 ⇒ App 那条路不回复、飞书那条路删掉进度卡不发消息；
+            # App 气泡上已经写着「已取消」。
+            return ""
         if app_line:
             _app_queue_state(app_line, "submitted")
         try:
