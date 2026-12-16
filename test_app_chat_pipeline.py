@@ -164,3 +164,149 @@ def test_guard_no_millisecond_only_ids():
     allowed = {"closecrab/voice/app_chat_shadow.py"}
     hits = [h for h in hits if h.split(":")[0] not in allowed]
     assert not hits, hits
+
+
+def test_turn_stop_rpc():
+    """cc.turn.stop：走 interrupt_worker（会话主人那把 key），回包 stopped；非 App 调用拒绝；投递不出去 not_ready。"""
+    import asyncio
+    import types
+    from closecrab.channels import livekit as L
+
+    calls = []
+
+    class Core:
+        def __init__(self, loop):
+            self.loop = loop
+
+        def session_key(self):
+            return "ou_chris"
+
+        async def interrupt_worker(self, key):
+            calls.append(key)
+            return True
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        ch = L.LiveKitChannel(Core(loop))
+        ch._core_loop = lambda: loop
+        ok = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"))
+        bad = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="someone"))
+        ch._core_loop = lambda: None
+        nr = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"))
+        return ok, bad, nr
+
+    ok, bad, nr = asyncio.run(run())
+    import json
+    assert json.loads(ok) == {"ok": True, "stopped": True} and calls == ["ou_chris"]
+    assert json.loads(bad)["error"] == "bad_request"
+    assert json.loads(nr)["error"] == "not_ready"
+
+
+def test_app_queue_state_machine_and_race():
+    """排队取消：queued→cancel 成功、start 见到取消返回 False；running / done 不能取消；并发 cancel 与 start 只有一个赢。"""
+    import threading
+    from closecrab.core import app_queue as Q
+    Q.reset()
+    Q.enqueue("cca-1")
+    assert Q.cancel("cca-1") == "cancelled" and Q.cancel("cca-1") == "cancelled"
+    assert Q.start("cca-1") is False
+    Q.enqueue("cca-2")
+    assert Q.start("cca-2") is True and Q.cancel("cca-2") == "running"
+    Q.finish("cca-2")
+    assert Q.cancel("cca-2") == "done"
+    assert Q.cancel("cca-x") == "unknown" and Q.start("cca-x") is True   # 没登记的放行
+    # 竞态：200 次，cancel 和 start 同时抢，结果必须自洽
+    for k in range(200):
+        i = f"cca-r{k}"
+        Q.enqueue(i)
+        out = {}
+        t1 = threading.Thread(target=lambda: out.__setitem__("c", Q.cancel(i)))
+        t2 = threading.Thread(target=lambda: out.__setitem__("s", Q.start(i)))
+        t1.start(); t2.start(); t1.join(); t2.join()
+        assert (out["c"] == "cancelled" and out["s"] is False) or (out["c"] == "running" and out["s"] is True), out
+
+
+def test_handle_message_skips_cancelled_line():
+    """BotCore.handle_message：带 app_line 的消息拿到锁时已被取消 ⇒ 不进 worker，回 ControlReply。"""
+    import asyncio
+    import types
+    from closecrab.core import app_queue as Q
+    from closecrab.core.bot import BotCore
+    from closecrab.core.playback_commands import is_control_reply
+    Q.reset()
+    Q.enqueue("cca-k")
+    Q.cancel("cca-k")
+    core = BotCore.__new__(BotCore)
+
+    class _L:
+        def release(self):
+            pass
+
+    async def _acq(_k):
+        return _L()
+
+    async def _locked(*a, **k):
+        raise AssertionError("不该交给 worker")
+
+    core._acquire_user_task_lock = _acq
+    core._handle_message_locked = _locked
+    msg = types.SimpleNamespace(user_id="u", channel_type="app", content="hi", metadata={"app_line": "cca-k", "is_team_task": True})
+    r = asyncio.run(BotCore.handle_message(core, msg))
+    assert r == "" and not is_control_reply(r)   # 完全静默：不回任何话
+
+
+def test_cancelled_line_is_silent_on_app_path():
+    """BotCore 自己跑 App 那一轮（没有通道接）：被取消的那条既不回文字也不念。"""
+    import asyncio
+    import types
+    from closecrab.core import app_queue as Q
+    from closecrab.core.bot import BotCore
+    Q.reset()
+    Q.enqueue("cca-s")
+    Q.cancel("cca-s")
+    core = BotCore.__new__(BotCore)
+
+    class _L:
+        def release(self):
+            pass
+
+    async def _acq(_k):
+        return _L()
+
+    async def _never(*a, **k):
+        raise AssertionError("被取消的那条不该开口")
+
+    core._acquire_user_task_lock = _acq
+    core._handle_message_locked = _never
+    core.speak_reply = _never
+    replies = []
+
+    async def _reply(t):
+        replies.append(t)
+
+    msg = types.SimpleNamespace(user_id="u", channel_type="web", content="hi",
+                                metadata={"app_line": "cca-s", "is_team_task": True}, reply=_reply)
+    asyncio.run(BotCore._run_app_turn(core, msg, None))
+    assert replies == []
+
+
+def test_guard_every_app_line_carries_cc_attrs():
+    """所有发往 App 的 `lk.transcription` 行都要带影子的 cc.* 属性（oseq / trev / ts …），否则新 App 只能按时间猜位置。
+    静态扫：每个出现 "lk.segment_id" 的 attributes 字面量，同一语句里必须合并 cc.* 属性。"""
+    import re as _re
+    ok_markers = ("**extra", "attrs_for(", "line_attrs(", "extra or {}")
+    hits = []
+    for root, _d, files in os.walk(os.path.join(HERE, "closecrab")):
+        for f in files:
+            if not f.endswith(".py"):
+                continue
+            path = os.path.join(root, f)
+            src = open(path, encoding="utf-8").read()
+            for m in _re.finditer(r'"lk\.segment_id"', src):
+                window = src[m.start(): m.start() + 260]
+                before = src[max(0, m.start() - 400): m.start()]
+                if not any(k in window for k in ok_markers) and "attrs.update(app_chat_shadow.line_attrs" not in src[m.start(): m.start() + 400] \
+                        and not ("attrs = {" in before[-120:] and "line_attrs(" in src[m.start(): m.start() + 400]):
+                    line = src[: m.start()].count("\n") + 1
+                    hits.append(f"{os.path.relpath(path, HERE)}:{line}")
+    assert not hits, hits
