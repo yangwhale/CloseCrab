@@ -9,6 +9,8 @@
 > ⚠️ **「做好了但没人用」在日志里是隐形的** —— 服务端永远不会打印
 > 「没人调我」。缺的不是代码，是**一处两边都会看到的清单**。
 
+> **App 聊天页消息流重写（2026-12-16 起，`feat/chat-pipeline`）**：消息编号、`cc.post` 回执、影子 `oseq` / `trev` / `rrev` / `state`、`cc.line.get`、`lk.transcription` 的 `cc.*` 属性等改动的设计与服务端改动清单见 [`app-chat-pipeline-design.md`](app-chat-pipeline-design.md)（§0.1、§5.1）。落地后回来改这张表。
+
 相关仓库：服务端 `closecrab/voice/livekit_out.py`（房间连接、bot → App）、`closecrab/channels/livekit.py`（App → bot）；
 语音助手 agent（独立仓库）；客户端 `agent-starter-swift`。
 
