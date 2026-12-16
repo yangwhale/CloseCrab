@@ -396,12 +396,19 @@ LINE_CANCEL_RPC = "cc.line.cancel"
 QUEUED_AFTER = 1.0
 
 
-def _mark_queued(seg: str) -> None:
-    """【livekit loop】收下一条 App 消息：登记进排队表；`QUEUED_AFTER` 秒后还没开跑就把影子状态改成 queued 并推给 App。"""
+def _mark_queued(seg: str, core=None) -> None:  # noqa: ANN001
+    """【livekit loop】收下一条 App 消息：登记进排队表；`QUEUED_AFTER` 秒后还没开跑、**而且 bot 确实在忙**，
+    才把影子状态改成 queued 并推给 App（不在忙却没开跑的，是急停词 / 命令这类不进锁的消息，不该挂「排队中」）。"""
     app_queue.enqueue(seg)
 
+    def _busy() -> bool:
+        try:
+            return any(getattr(w, "is_busy", False) for w in list(getattr(core, "_workers", {}).values()))
+        except Exception:  # noqa: BLE001
+            return False
+
     def _later() -> None:
-        if app_queue.state(seg) == app_queue.QUEUED:
+        if app_queue.state(seg) == app_queue.QUEUED and _busy():
             row = app_chat_shadow.set_state(seg, "queued")
             if row:
                 livekit_out.publish_line_state(row)
@@ -914,7 +921,7 @@ class LiveKitChannel(Channel):
         # 是 SDK 起的 UUID，对不上，App 补拉时按 source=app ＋ 文字去重（CCChatSync）。段 id 先定好交给这一轮：
         # bot 回点表情（`<react/>`）按它找到这一行（这一轮跑完才挂，影子早记上了）。
         seg = f"cca-{sid or _seg_id('x')}"
-        _mark_queued(seg)
+        _mark_queued(seg, self._core)
         if self._post(self._submit_text(text, seg), "App 文字消息") is None:
             if sid:
                 self._chat_seen.forget(sid)
@@ -994,7 +1001,7 @@ class LiveKitChannel(Channel):
             seg = f"ccv-{clip_id or _seg_id('x')}"
             qblock, qprev = self._quote_parts(quote, text)
             app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id, quote=qprev)
-            _mark_queued(seg)
+            _mark_queued(seg, self._core)
             # 原件按 clip id 存一份（30 天 / 2000 段 / 1 GiB），别的设备补拉到这行时用 `cc.audio` 取。
             if clip_id:
                 try:
@@ -1254,7 +1261,7 @@ class LiveKitChannel(Channel):
         # 先记影子、再交 bot（S8 第①步的内存那一半）：回包要带这一行的 oseq / trev / ts（S2）。
         # 影子的 text 只放正文（不拼引用）：引用丢了只是少一块显示，正文里不会混进 `>`（设计 §6）
         row = app_chat_shadow.record(seg, "user", "app", display, atts=atts, quote=qprev, state="received")
-        _mark_queued(seg)
+        _mark_queued(seg, self._core)
         if self._post(self._submit_post(content, display, atts, qprev, seg), "App 消息") is None:
             app_chat_shadow.set_state(seg, "failed")
             return app_files.dumps({"ok": False, "error": "not_ready"})
@@ -1271,9 +1278,8 @@ class LiveKitChannel(Channel):
         if quote:
             msg.metadata["quote"] = quote     # 结构化引用（预览，无路径）：飞书回显那行「「引用 …」」用
         await self._core.submit_from_channel(msg, self)
-        # S8 的简化版：交给 BotCore 了就标 submitted（完整版要等拿到每用户锁、进 worker 之前，见设计稿 S8）
-        if seg:
-            app_chat_shadow.set_state(seg, "submitted")
+        # 「已交给 bot」由 BotCore 拿到每用户锁、开跑那一刻标（`core/app_queue` ＋ `_app_queue_state`）；
+        # 这里不再补标 —— 排队时被取消的那条，跑完这一句会把 cancelled 冲成 submitted（12-17 jarvis-lab 实测）。
 
     def _publish_post_to_others(self, line: str, seg: str, atts: list, sender: str,
                                 quote: Optional[dict] = None) -> None:
