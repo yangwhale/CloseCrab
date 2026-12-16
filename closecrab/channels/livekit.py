@@ -585,7 +585,7 @@ class LiveKitChannel(Channel):
             log.info("cc.react %s %s → %s", req["id"], req["emoji"], err)
             return _json.dumps({"ok": False, "id": req["id"], "error": err})
         reactions = row.get("reactions") or {}
-        payload = app_react.line_payload(req["id"], reactions)
+        payload = app_react.line_payload(req["id"], reactions, rrev=row.get("rrev"))
 
         async def _do(room) -> None:  # noqa: ANN001
             dest = _app_identities(room)
@@ -601,7 +601,7 @@ class LiveKitChannel(Channel):
         log.info("cc.react %s %s %s (from=…%s) → %s", req["id"], req["emoji"], "on" if req["on"] else "off",
                  caller[-8:], "".join(reactions))
         self._react_clicked(req["id"], req["emoji"], req["on"])
-        return _json.dumps({"ok": True, "id": req["id"], "reactions": reactions}, ensure_ascii=False)
+        return _json.dumps({"ok": True, "id": req["id"], "reactions": reactions, "rrev": row.get("rrev", 0)}, ensure_ascii=False)
 
     # ── 表情 → bot 开一轮（第二期） ───────────────────────────────────────────
 
@@ -661,7 +661,8 @@ class LiveKitChannel(Channel):
         if row is None:
             log.info("<react> %s → %s 没挂上: %s", emoji, line_id, err)
             return False
-        payload = app_react.line_payload(line_id, row.get("reactions") or {}, by_bot=True, hint=row.get("text", ""))
+        payload = app_react.line_payload(line_id, row.get("reactions") or {}, by_bot=True, hint=row.get("text", ""),
+                                         rrev=row.get("rrev"))
 
         async def _do(room) -> None:  # noqa: ANN001
             dest = _app_identities(room)

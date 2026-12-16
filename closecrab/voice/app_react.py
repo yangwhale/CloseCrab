@@ -99,9 +99,13 @@ DEBOUNCE_SEC = 2.0
 HINT_CHARS = 40
 
 
-def line_payload(line_id: str, reactions: dict, *, by_bot: bool = False, hint: str = "") -> bytes:
-    """`cc.line.react`。`by_bot`：bot 给用户那行点的（第二期），带 `by:"bot"`，user 行再带 `hint`（正文开头）。"""
+def line_payload(line_id: str, reactions: dict, *, by_bot: bool = False, hint: str = "",
+                 rrev: int | None = None) -> bytes:
+    """`cc.line.react`。`by_bot`：bot 给用户那行点的（第二期），带 `by:"bot"`，user 行再带 `hint`（正文开头）。
+    `rrev`：表情版本（S4，影子行的 rrev），新 App 按它判新旧；老 App 忽略。"""
     obj: dict = {"v": 1, "id": line_id, "reactions": clean(reactions)}
+    if isinstance(rrev, int):
+        obj["rrev"] = rrev
     if by_bot:
         obj["by"] = "bot"
         h = (hint or "").strip()[:HINT_CHARS]
