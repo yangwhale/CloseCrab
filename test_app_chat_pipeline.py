@@ -252,7 +252,42 @@ def test_handle_message_skips_cancelled_line():
     core._handle_message_locked = _locked
     msg = types.SimpleNamespace(user_id="u", channel_type="app", content="hi", metadata={"app_line": "cca-k", "is_team_task": True})
     r = asyncio.run(BotCore.handle_message(core, msg))
-    assert is_control_reply(r)
+    assert r == "" and not is_control_reply(r)   # 完全静默：不回任何话
+
+
+def test_cancelled_line_is_silent_on_app_path():
+    """BotCore 自己跑 App 那一轮（没有通道接）：被取消的那条既不回文字也不念。"""
+    import asyncio
+    import types
+    from closecrab.core import app_queue as Q
+    from closecrab.core.bot import BotCore
+    Q.reset()
+    Q.enqueue("cca-s")
+    Q.cancel("cca-s")
+    core = BotCore.__new__(BotCore)
+
+    class _L:
+        def release(self):
+            pass
+
+    async def _acq(_k):
+        return _L()
+
+    async def _never(*a, **k):
+        raise AssertionError("被取消的那条不该开口")
+
+    core._acquire_user_task_lock = _acq
+    core._handle_message_locked = _never
+    core.speak_reply = _never
+    replies = []
+
+    async def _reply(t):
+        replies.append(t)
+
+    msg = types.SimpleNamespace(user_id="u", channel_type="web", content="hi",
+                                metadata={"app_line": "cca-s", "is_team_task": True}, reply=_reply)
+    asyncio.run(BotCore._run_app_turn(core, msg, None))
+    assert replies == []
 
 
 def test_guard_every_app_line_carries_cc_attrs():
