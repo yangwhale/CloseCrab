@@ -982,6 +982,8 @@ iPhone 跑全部；iPad 跑 U1、U5、U11–U14（外接键盘用 `typeText("\n"
 | 12-16 晚 | 拍板 | — | Chris 20:01：列表改 UIKit 集合视图（2）、起测试 bot（9）、老记录只保留不合并（7），其余（8、10–13）按推荐 | — |
 | 12-16 晚 | 测试 bot | CloseCrab `feat/chat-pipeline` ad871e7（配置里没有 inbox 的 bot 不注入 Inbox 说明）；worktree `~/CloseCrab-lab` | `jarvis-lab` 在 cc-tw 跑起来：主通道 web（127.0.0.1:8811）＋ LiveKit 房间 `jarvis-lab`，claude-sonnet-5，work_dir `~/jarvis-lab-work`（项目级 settings 禁 inbox-send），自称 jarvis-lab 已核对；cron-daemon 仍只有一个；Firestore 只新增 `bots/jarvis-lab`（`channels.discord` 里只放了 TTS 音色、无令牌——TTS 代码只从那里读音色） | 停：`pkill -TERM -f "closecrab --bot jarvis-lab"`（只停它） |
 | 12-16 晚 | 第 0 步 | App `feat/chat-pipeline` da6de40；worktree `~/agent-starter-swift-pipeline` | 原型代码交 tommy：`CCChatListRules`（38 条离线测试过）＋ `Chat/Spike/`（UIKit 列表、探针、「自检」12 项）；启动参数 `-ccSpike YES` | 等 tommy：编译、iPhone 自检 ×3、iPad 自检、录屏、真机 XCUITest 能否跑。还欠：探针在 73eb623 上的校准（需要给旧代码写注入适配）、Mac 的接仓库原型 |
+| 12-16 21:5x | 第 0 步 | App 93ef9be | **通过**（判定见下文「第 0 步判定」） | 进第 1 步 |
+| 12-16 22:xx | 第 1 步 | App eab980b | 守护测试 R15 `Tests/CCChatGuardTests.swift` 写下（测试先行）：扫 `VoiceAgent/`（`Spike/` 与注释除外），在现有代码上 7 条全失败——`appEchoWindow`（CCChatSyncRules）、`resolveMine`（CCReactionRules / CCBotReactionBook）、`botReactionsOnMine`（CCChatSync / CCChatSyncRules）、`matchPrefix`（CCQuoteRules）、`replyGrace`（CCTurnSteps）、`isRemoteVoice`（CCHistoryAudioRules / ChatView）、挂在 `rows.count` 上的整区动画（ChatView）；第 4 步删完 G1–G9 必须 7/7。已要 tommy 把临时 UI 测试工程 `/tmp/SpikeUITest` 传到 `step1/uitest/`（不含签名材料） | 收到后入库成正式 UI 测试工程（只 iPhone、Mac 两项）；真 `CCChatStore` 的假服务端夹具随第 3 步一起来；旧代码对照不再每版跑（Chris 21:52） |
 
 ### 第 0 步收敛记录（iPhone 真机，App 内探针「自检」，每版 3 轮）
 
