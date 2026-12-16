@@ -571,7 +571,8 @@ class _CloseCrabStream(llm.LLMStream):
             # 直接走 sidecar 的 TTS 路径（Qwen3 200ms / Gemini 2s / Cloud TTS 200ms）
             from .bot_voice_client import get_client
             import time as _t
-            _fid = f"{int(_t.time() * 1000):x}"
+            from .app_chat_shadow import new_line_body
+            _fid = new_line_body()
             # 统一播放器没收下就退 Zello（say 里那条 zello_fallback）
             get_client().say(speech_text, fid=_fid, backend="qwen3")
             # 推空 chunk 给 LiveKit 做 turn 管理（不触发 TTS）

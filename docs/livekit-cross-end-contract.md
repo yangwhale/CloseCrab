@@ -9,7 +9,7 @@
 > ⚠️ **「做好了但没人用」在日志里是隐形的** —— 服务端永远不会打印
 > 「没人调我」。缺的不是代码，是**一处两边都会看到的清单**。
 
-> **App 聊天页消息流重写（2026-12-16 起，`feat/chat-pipeline`）**：消息编号、`cc.post` 回执、影子 `oseq` / `trev` / `rrev` / `state`、`cc.line.get`、`lk.transcription` 的 `cc.*` 属性等改动的设计与服务端改动清单见 [`app-chat-pipeline-design.md`](app-chat-pipeline-design.md)（§0.1、§5.1）。落地后回来改这张表。
+> **App 聊天页消息流重写（2026-12-16 起，`feat/chat-pipeline`）**：消息编号、`cc.post` 回执、影子 `oseq` / `trev` / `rrev` / `state`、`cc.line.get`、`lk.transcription` 的 `cc.*` 属性等改动的设计与服务端改动清单见 [`app-chat-pipeline-design.md`](app-chat-pipeline-design.md)（§0.1、§5.1）。服务端第一批已落地（`pipeline2`）：`lk.transcription` 每行带属性 `cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log?` / `cc.state?`（字符串）；影子行字段 `oseq`（第一次记下时的 seq，之后不变，**排序用它**）、`trev`（正文 / 状态版本）、`rrev`（表情版本，没点过 0）、`state`（用户行：received / submitted / failed …）；`seq` 仍是同步游标。服务端起的 id 主体统一成 `<毫秒 hex>-<8 位随机 hex>`。
 
 相关仓库：服务端 `closecrab/voice/livekit_out.py`（房间连接、bot → App）、`closecrab/channels/livekit.py`（App → bot）；
 语音助手 agent（独立仓库）；客户端 `agent-starter-swift`。
@@ -32,14 +32,15 @@
 | `cc.playback.seek` | `{delta}` **比例** −1…1；或 `{sec}` 秒数（**2026-12-15 加**，±3600 以内，新 App 用） | `{ok}` | ✅ |
 | `cc.playback.state` | `{}`（**2026-12-15 加**）。拉一次服务端播放状态；调过的 App 记为「认服务端状态」（`choose_mode` 才敢让多台各自本地放）。也是校时样本：回包 `now` 当成落在发出 / 收到的中点 | `{ok, state, now}`，`state` 同数据包 `cc.playback.state` | ✅（`CCPlaySyncDriver`）|
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?, queued}`（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；App 的 ⏭ 据此置灰） | ✅ |
-| `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
+| `cc.history` | `{since_seq?, limit?}`；或 `{mode:"latest", limit?, before_oseq?, before_id?}`（`pipeline2`，按 `oseq` 从新往旧翻页） | `{ok, lines[], more, last_seq, head_seq}`；latest：`{ok, lines[]（页内升序）, more, head_seq, oldest_oseq?, oldest_id?}`，下一页带 `before_oseq=oldest_oseq, before_id=oldest_id`，翻完从 `head_seq` 起 `since_seq` 增量。行多出 `oseq` / `trev` / `rrev` / `state?`（见 §5） | ✅（`CCChatSync`，2026-12-10）；latest 待新 App |
+| `cc.line.get` | `{id}` | `{ok, status:"pending"}`（`cc.post` 还在处理）/ `{ok, status:"line", line}` / `{ok, status:"unknown"}`（影子没加载完）/ `{ok, status:"gone"}` | 待新 App（`pipeline2`，2026-12-16 晚加）|
 | `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；**这段回复从来没合成成功** `{ok:false, kind:"reply", ref, error:"not_synthesized", can_regen}`（2026-12-16，老 App 当「没取到」）；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10；`not_synthesized` 2026-12-16）|
 | `cc.audio.regen` | `{kind: "reply", ref}` | 让服务端拿记下的原文现合成一次：`{ok:true, kind, ref, pending:true}`，合成完整后用字节流 `cc.audio` 发给调用方（同 `cc.audio`），合成不全不发；重播缓存本来就在 → 等同 `cc.audio`；不知道原文 `error:"expired"`；`kind` 不是 reply `bad_request` | ✅（`CCHistoryAudio.regenerate`，2026-12-16）|
 | `cc.reply.got` | `{fid}`；或 `{fids:[…≤100], sync:true}`（**2026-12-15 加**：新 App 每次连上报一遍本机有哪些段，`sync` ＝ 认服务端状态） | `{ok}`；fid 都不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue` / `CCPlaySyncDriver`）|
 | `cc.reply.done` | `{fid}` | 同上 | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `title` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
 | `cc.turn.step.detail` | `{log, n, r?, off?}` | `{ok, log, n, line, src, full, has_out, cmd_len, out_len, off, next, more, cmd_part, out_part}` ＋ 可选 `tool` / `pending` / `lines` / `omitted` / `err` / `note`；找不到 `error:"not_found"`；`n` 越界 `"bad_index"`；那一行不是工具调用 / 结果 `"not_tool"`；没给 log 或 n `"bad_request"` | ✅（步骤页点一行展开，2026-12-15）|
-| `cc.post` | `{cid, text?, atts:[att id…], quote?}`（atts ≤ 9，text ≤ 2000 字；text / atts 两样至少有一样；`quote` 见 **§5d**，2026-12-15 加，不合法只忽略引用、正文照发） | `{ok:true, id:"cca-<cid>"}`；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14；带引用的纯文字也走它，App 引用第一期 2026-12-15）|
+| `cc.post` | `{cid, text?, atts:[att id…], quote?}`（atts ≤ 9，text ≤ 2000 字；text / atts 两样至少有一样；`quote` 见 **§5d**，2026-12-15 加，不合法只忽略引用、正文照发） | `{ok:true, id:"cca-<cid>", oseq, trev, ts, state}`（`oseq` / `trev` / `ts` / `state` 2026-12-16 晚加，`pipeline2`；老 App 只读 ok / id）；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14；带引用的纯文字也走它，App 引用第一期 2026-12-15）|
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
 | `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 
@@ -139,7 +140,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`）；`title` ＝这一轮的概括式短标题（Haiku 后台生成，晚到 1 秒左右、可能没有；空串 / 缺键 App 用截断兜底，2026-12-14 晚加） |
 | `cc.status` | `<房间名>-speaker` | 客户端（聊天页底部那行小灰字） | 跟飞书进度卡片底部那行同一份信息，JSON `{"busy": bool, "started_at": epoch秒\|null, "ctx_pct": int, "turns": int, "worker": "CC", "model": "Opus 5.5"}`。**谁写什么时候写**：LiveKit 通道挂上时一份空闲的（没连上先记下，连上补发）；BotCore 每一轮开始写 `busy=true` ＋ `started_at`，过程中 ctx / 轮次变了再写（3 秒限频），结束（含异常 / 打断）写 `busy=false`、`started_at=null`。**耗时不发**，客户端拿 `started_at` 本地每秒算。`worker` / `model` 是服务端缩好的简称（`shorten_worker_name` / `shorten_model_name`）。老服务端没有这个键，客户端整行不显示（2026-12-13 加） |
-| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote","react"]`（`react` 2026-12-16 加：有它 App 才出「表情回应」入口）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
+| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote","react","pipeline2"]`（`react` 2026-12-16 加：有它 App 才出「表情回应」入口；`pipeline2` 同日晚加：行带 `oseq`/`trev`/`rrev`、`cc.history` latest、`cc.line.get`、`cc.post` 回执带序号、`lk.transcription` 带 `cc.*` 属性，新 App 见不到它就只读）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
 | `lk.agent.state` | 语音助手 agent | 客户端 | `listening` / `thinking` / `speaking` |
 
 ## 3. 数据消息（**单向广播**，不要回执）
