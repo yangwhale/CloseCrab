@@ -1005,6 +1005,30 @@ def _encode_reply_m4a(src_pcm: str) -> bytes | None:
             pass
 
 
+#: App 一行的状态变了（排队中 / 已交给 bot / 已取消，`core/app_queue`）。老 App 没有这个 topic 的处理器，直接丢。
+LINE_STATE_TOPIC = "cc.line.state"
+
+
+def publish_line_state(row: dict) -> None:
+    """【任意线程】数据包 `cc.line.state {v, id, state, trev}` 发给房间里所有 App（reliable）。"""
+    if not row or not row.get("id"):
+        return
+    payload = _json.dumps({"v": 1, "id": row["id"], "state": row.get("state"), "trev": row.get("trev")},
+                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    async def _do(room) -> None:  # noqa: ANN001
+        dest = _app_identities(room)
+        if not dest:
+            return
+        try:
+            await room.local_participant.publish_data(payload, reliable=True, topic=LINE_STATE_TOPIC,
+                                                      destination_identities=dest)
+        except Exception as e:  # noqa: BLE001
+            _log.warning("cc.line.state 发送失败 %s: %s", row.get("id"), e)
+
+    run_in_room(_do)
+
+
 def _app_identities(room) -> list[str]:  # noqa: ANN001
     """房间里所有 app 用户的 identity（`_app_sender_ok` 那条规则）。"""
     try:
