@@ -90,6 +90,7 @@ from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
 from ..voice import app_audio, app_chat_shadow, app_files, app_quote, app_react, livekit_out
+from ..core import app_queue
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
 if TYPE_CHECKING:
@@ -284,9 +285,11 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
         # 走 LiveKit 的 lk.transcription 文本流 —— 老版 App 的聊天框（session.messages）本来就收它。
         line = _echo_line(status, text)
         try:
+            seg = f"ccv-{clip_id or app_chat_shadow.new_line_body()}"
             await room.local_participant.send_text(
                 line, topic="lk.transcription", destination_identities=[sender],
-                attributes={"lk.transcription_final": "true", "lk.segment_id": f"ccv-{clip_id or app_chat_shadow.new_line_body()}"})
+                attributes={"lk.transcription_final": "true", "lk.segment_id": seg,
+                            **app_chat_shadow.attrs_for(seg)})
         except Exception as e:  # noqa: BLE001
             log.warning("回显到 App 聊天框失败: %s", e)
 
@@ -387,6 +390,37 @@ async def _publish_line_quote(room, segment_id: str, quote: dict, dest: list) ->
 
 #: S5：按 id 取一行。
 LINE_GET_RPC = "cc.line.get"
+#: 取消一条还在排队的 App 消息（Chris 12-17 01:00，`core/app_queue`）。
+LINE_CANCEL_RPC = "cc.line.cancel"
+#: 收下多久还没开跑就算「排队中」（推一次状态给 App；马上就开跑的不闪一下「排队中」）。
+QUEUED_AFTER = 1.0
+
+
+def _mark_queued(seg: str, core=None) -> None:  # noqa: ANN001
+    """【livekit loop】收下一条 App 消息：登记进排队表；`QUEUED_AFTER` 秒后还没开跑、**而且 bot 确实在忙**，
+    才把影子状态改成 queued 并推给 App（不在忙却没开跑的，是急停词 / 命令这类不进锁的消息，不该挂「排队中」）。"""
+    app_queue.enqueue(seg)
+
+    def _busy() -> bool:
+        try:
+            return any(getattr(w, "is_busy", False) for w in list(getattr(core, "_workers", {}).values()))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _later() -> None:
+        if app_queue.state(seg) == app_queue.QUEUED and _busy():
+            row = app_chat_shadow.set_state(seg, "queued")
+            if row:
+                livekit_out.publish_line_state(row)
+    try:
+        asyncio.get_running_loop().call_later(QUEUED_AFTER, _later)
+    except RuntimeError:
+        pass   # 不在事件循环里（测试直接调）
+
+
+#: 停掉当前前台这一轮（App 长按「处理中」卡片，Chris 12-17 00:58）。后台任务不动。
+TURN_STOP_RPC = "cc.turn.stop"
+TURN_STOP_TIMEOUT = 10.0
 
 
 def post_ack(seg: str, row: Optional[dict]) -> dict:
@@ -528,6 +562,16 @@ class LiveKitChannel(Channel):
         except Exception:
             log.exception("注册附件处理器失败")
         try:
+            room.local_participant.register_rpc_method(LINE_CANCEL_RPC, self._rpc_line_cancel)
+            log.info("取消排队消息 RPC 已注册: %s", LINE_CANCEL_RPC)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", LINE_CANCEL_RPC)
+        try:
+            room.local_participant.register_rpc_method(TURN_STOP_RPC, self._rpc_turn_stop)
+            log.info("停止这一轮 RPC 已注册: %s", TURN_STOP_RPC)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", TURN_STOP_RPC)
+        try:
             room.local_participant.register_rpc_method(LINE_GET_RPC, self._rpc_line_get)
             log.info("按 id 取一行 RPC 已注册: %s", LINE_GET_RPC)
         except Exception:
@@ -544,6 +588,51 @@ class LiveKitChannel(Channel):
             log.debug("不在事件循环里（测试直接调），cc.caps 不写")
         else:
             self._spawn(self._publish_caps(room))
+
+    async def _rpc_line_cancel(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.line.cancel {id}`：取消一条还在排队的 App 消息（按行 id，不按文字）。
+
+        回包 `{ok:true, status:"cancelled"|"running"|"done"|"unknown"}`：cancelled ＝ 摘掉了、不会交给 bot（影子状态改
+        cancelled 并推 `cc.line.state`）；running ＝ 正在处理（App 提示「长按处理中卡片停止」）；done ＝ 已处理完；
+        unknown ＝ 不是这次进程收下的（太老 / 服务端重启过）。`{ok:false, error:"bad_request"}`。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        try:
+            req = _json.loads(getattr(data, "payload", "") or "{}") or {}
+        except Exception:  # noqa: BLE001
+            req = {}
+        line_id = req.get("id") if isinstance(req, dict) else None
+        if not _app_sender_ok(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        status = app_queue.cancel(line_id)
+        if status == app_queue.CANCELLED:
+            row = app_chat_shadow.set_state(line_id, "cancelled")
+            if row:
+                livekit_out.publish_line_state(row)
+        log.info("cc.line.cancel %s (from=…%s) → %s", line_id, caller[-8:], status)
+        return _json.dumps({"ok": True, "status": status})
+
+    async def _rpc_turn_stop(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.turn.stop {log?}`：停掉当前前台这一轮（App 长按「处理中」卡片）。
+
+        走跟打字急停同一个出口 `BotCore.interrupt_worker`（worker 软中断，默认放过后台子 agent / 后台任务，3ae9e07），
+        但**不往聊天里写一行「停」**。回包 `{ok:true, stopped:bool}`（false ＝ 当时没有在跑的一轮）/
+        `{ok:false, error:"bad_request"|"not_ready"|"timeout"|"failed"}`。只认 App 用户调。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        if not _app_sender_ok(caller):
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        core = self._core
+        fut = self._post(core.interrupt_worker(core.session_key()), "停止这一轮")
+        if fut is None:
+            return _json.dumps({"ok": False, "error": "not_ready"})
+        try:
+            stopped = bool(await asyncio.wait_for(asyncio.wrap_future(fut), TURN_STOP_TIMEOUT))
+        except asyncio.TimeoutError:
+            return _json.dumps({"ok": False, "error": "timeout"})
+        except Exception as e:  # noqa: BLE001
+            log.warning("cc.turn.stop 失败: %s", e)
+            return _json.dumps({"ok": False, "error": "failed"})
+        log.info("cc.turn.stop (from=…%s) → stopped=%s", caller[-8:], stopped)
+        return _json.dumps({"ok": True, "stopped": stopped})
 
     async def _rpc_line_get(self, data) -> str:  # noqa: ANN001
         """RPC `cc.line.get {id}`（S5）：引用跳转、未确认核对、重启后核对用。
@@ -832,6 +921,7 @@ class LiveKitChannel(Channel):
         # 是 SDK 起的 UUID，对不上，App 补拉时按 source=app ＋ 文字去重（CCChatSync）。段 id 先定好交给这一轮：
         # bot 回点表情（`<react/>`）按它找到这一行（这一轮跑完才挂，影子早记上了）。
         seg = f"cca-{sid or _seg_id('x')}"
+        _mark_queued(seg, self._core)
         if self._post(self._submit_text(text, seg), "App 文字消息") is None:
             if sid:
                 self._chat_seen.forget(sid)
@@ -894,6 +984,15 @@ class LiveKitChannel(Channel):
                 log.warning("App 语音%s: %s", "没人声" if no_voice else "转写失败", path)
                 written = ("🎤 CloseCrab App 这段语音里没听到声音" if no_voice
                            else "⚠️ CloseCrab App 的语音没识别出来，请再说一遍或改打字")
+                # 这段语音在影子里也记一行（同一个 `ccv-<clip>`、带 oseq，状态 rejected）：发送方 App 用 `cc.line.get`
+                # 核对得到、按序号落定，不再一直留在待发尾段钉在最底下（Chris 12-17 01:02）；别的设备也看得到「没听清」。
+                if clip_id:
+                    seg = f"ccv-{clip_id}"
+                    placeholder = "（没听到声音）" if no_voice else "（没识别出来）"
+                    app_chat_shadow.record(seg, "user", "voice", placeholder, voice_ref=clip_id, state="rejected")
+                    app_queue.finish(seg)
+                    if sender:
+                        _publish_to_other_devices(f"🎤 {placeholder}", seg, sender)
                 # 12-07 负责人定：没人声只写一行，不念（不往 App 推语音）；转写失败才念。
                 await self._core.notify_session(self._core.session_key(), written, self,
                                                 spoken="" if no_voice else _VOICE_FAIL_SPOKEN)
@@ -902,6 +1001,7 @@ class LiveKitChannel(Channel):
             seg = f"ccv-{clip_id or _seg_id('x')}"
             qblock, qprev = self._quote_parts(quote, text)
             app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id, quote=qprev)
+            _mark_queued(seg, self._core)
             # 原件按 clip id 存一份（30 天 / 2000 段 / 1 GiB），别的设备补拉到这行时用 `cc.audio` 取。
             if clip_id:
                 try:
@@ -1161,6 +1261,7 @@ class LiveKitChannel(Channel):
         # 先记影子、再交 bot（S8 第①步的内存那一半）：回包要带这一行的 oseq / trev / ts（S2）。
         # 影子的 text 只放正文（不拼引用）：引用丢了只是少一块显示，正文里不会混进 `>`（设计 §6）
         row = app_chat_shadow.record(seg, "user", "app", display, atts=atts, quote=qprev, state="received")
+        _mark_queued(seg, self._core)
         if self._post(self._submit_post(content, display, atts, qprev, seg), "App 消息") is None:
             app_chat_shadow.set_state(seg, "failed")
             return app_files.dumps({"ok": False, "error": "not_ready"})
@@ -1177,9 +1278,8 @@ class LiveKitChannel(Channel):
         if quote:
             msg.metadata["quote"] = quote     # 结构化引用（预览，无路径）：飞书回显那行「「引用 …」」用
         await self._core.submit_from_channel(msg, self)
-        # S8 的简化版：交给 BotCore 了就标 submitted（完整版要等拿到每用户锁、进 worker 之前，见设计稿 S8）
-        if seg:
-            app_chat_shadow.set_state(seg, "submitted")
+        # 「已交给 bot」由 BotCore 拿到每用户锁、开跑那一刻标（`core/app_queue` ＋ `_app_queue_state`）；
+        # 这里不再补标 —— 排队时被取消的那条，跑完这一句会把 cancelled 冲成 submitted（12-17 jarvis-lab 实测）。
 
     def _publish_post_to_others(self, line: str, seg: str, atts: list, sender: str,
                                 quote: Optional[dict] = None) -> None:

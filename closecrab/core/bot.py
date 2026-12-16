@@ -45,6 +45,17 @@ if TYPE_CHECKING:
 log = logging.getLogger("closecrab.core.bot")
 
 
+
+def _app_queue_state(line_id: str, state: str) -> None:
+    """App 那一行的状态改了（排队中 / 已交给 bot / 已取消）：改影子、推给所有 App（数据包 `cc.line.state`）。旁路，出错只记日志。"""
+    try:
+        from closecrab.voice import app_chat_shadow, livekit_out
+        row = app_chat_shadow.set_state(line_id, state)
+        if row:
+            livekit_out.publish_line_state(row)
+    except Exception:  # noqa: BLE001
+        log.debug("App 行状态推送失败 %s", line_id, exc_info=True)
+
 class BotCore:
     """消息路由 + session 管理的中心协调器。
 
@@ -627,11 +638,24 @@ class BotCore:
         log.info("[handle_message] 等 lock: user=%s channel=%s", user_key[:12], msg.channel_type)
         lock = await self._acquire_user_task_lock(user_key)
         log.info("[handle_message] lock 拿到: %.0fms", (_t.monotonic() - _hm_t0) * 1000)
+        # App 发来、在锁上排过队的那条：排队期间被主人取消了就不交给 bot（`app_queue`，按行 id）。
+        app_line = str(msg.metadata.get("app_line") or "")
+        from closecrab.core import app_queue as _app_queue
+        if app_line and not _app_queue.start(app_line):
+            lock.release()
+            log.info("[handle_message] 排队中被取消，不交给 bot: %s", app_line)
+            # 完全静默（jarvis 12-17 01:3x 定）：空串 ⇒ App 那条路不回复、飞书那条路删掉进度卡不发消息；
+            # App 气泡上已经写着「已取消」。
+            return ""
+        if app_line:
+            _app_queue_state(app_line, "submitted")
         try:
             return await self._handle_message_locked(
                 msg, user_key, on_progress, on_tui_step,
             )
         finally:
+            if app_line:
+                _app_queue.finish(app_line)
             self._last_turn_activity = time.monotonic()
             try:
                 lock.release()
