@@ -164,3 +164,39 @@ def test_guard_no_millisecond_only_ids():
     allowed = {"closecrab/voice/app_chat_shadow.py"}
     hits = [h for h in hits if h.split(":")[0] not in allowed]
     assert not hits, hits
+
+
+def test_turn_stop_rpc():
+    """cc.turn.stop：走 interrupt_worker（会话主人那把 key），回包 stopped；非 App 调用拒绝；投递不出去 not_ready。"""
+    import asyncio
+    import types
+    from closecrab.channels import livekit as L
+
+    calls = []
+
+    class Core:
+        def __init__(self, loop):
+            self.loop = loop
+
+        def session_key(self):
+            return "ou_chris"
+
+        async def interrupt_worker(self, key):
+            calls.append(key)
+            return True
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        ch = L.LiveKitChannel(Core(loop))
+        ch._core_loop = lambda: loop
+        ok = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"))
+        bad = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="someone"))
+        ch._core_loop = lambda: None
+        nr = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"))
+        return ok, bad, nr
+
+    ok, bad, nr = asyncio.run(run())
+    import json
+    assert json.loads(ok) == {"ok": True, "stopped": True} and calls == ["ou_chris"]
+    assert json.loads(bad)["error"] == "bad_request"
+    assert json.loads(nr)["error"] == "not_ready"
