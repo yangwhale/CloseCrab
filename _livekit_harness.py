@@ -31,6 +31,7 @@ class FakeFeishu(FeishuChannel):
         self._user_chats = {open_id: chat_id} if (open_id and chat_id) else {}
         self.echo_fails = echo_fails
         self.calls = []       # inject_synthetic_text 的参数
+        self.app_lines = []   # inject_synthetic_text 的 app_line（App 表情回应第二期）
         self.sent = []        # send_message 的 (target, text)
         self.spoken = []      # _send_voice_summary 的 (chat_id, text)（第 3 步起飞书不再念，应一直为空）
         self.speech = []      # on_bot_speech 收到的 (user_key, text, fid, heard_live)
@@ -44,9 +45,10 @@ class FakeFeishu(FeishuChannel):
             raise RuntimeError("飞书发消息失败")
         self.sent.append((target, text))
 
-    async def inject_synthetic_text(self, open_id, chat_id, text, source="zello-stt", voice=False):
+    async def inject_synthetic_text(self, open_id, chat_id, text, source="zello-stt", voice=False, app_line=""):
         self.order.append("inject")
         self.calls.append((open_id, chat_id, text, source, voice))
+        self.app_lines.append(app_line)
 
     async def _send_voice_summary(self, chat_id, text):
         self.order.append("speak")

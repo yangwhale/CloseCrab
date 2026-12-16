@@ -34,8 +34,8 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
                **只有元数据和引用，不存二进制、不存服务器路径**；内容按 id 用 `cc.file.get` 取（`app_files`，2026-12-14）
     quote      （可缺）这一行引用了哪条（App「引用」第一期，2026-12-15）：`{id, from, name, kind, part?, text?, att?}`，
                **只存预览**（text ≤ 200 字）、不存服务器路径；`text` 本身只有正文，不拼引用（`app_quote.preview`）
-    reactions  （可缺）bot 回复上点的表情 `{emoji: ts}`（App 表情回应第一期，2026-12-16，`app_react`）。
-               改表情时这行拿新 seq（ts 不变）→ App 增量补拉拿得到；没有这个键 ＝ 没有表情
+    reactions  （可缺）bot 回复上点的表情 `{emoji: ts}`（App 表情回应第一期，2026-12-16，`app_react`）；
+               user 行上的是 bot 回点的（第二期 `<react/>`，同日）。改表情时这行拿新 seq（ts 不变）→ App 增量补拉拿得到；没有这个键 ＝ 没有表情
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
                App 记住见过的最大 seq，下次只要比它大的
 
@@ -264,9 +264,18 @@ class AppChatShadow:
                     return dict(r)
         return None
 
-    def set_reaction(self, line_id: str, emoji: str, on: bool) -> tuple[Optional[dict], str]:
+    def is_latest_bot(self, line_id: str) -> bool:
+        """这一行是不是最新的那条 bot 行（按 ts，不按 seq —— 点表情会把老行挪到最后）。没这行 ⇒ True。"""
+        with self._lock:
+            row = next((r for r in reversed(self._lines) if r["id"] == line_id), None)
+            if row is None:
+                return True
+            return not any(r.get("side") == "bot" and r["ts"] > row["ts"] for r in self._lines)
+
+    def set_reaction(self, line_id: str, emoji: str, on: bool, side: str = "bot") -> tuple[Optional[dict], str]:
         """给一行点 / 撤回一个表情（`emoji` 已过 `app_react.canonical`）。返回 `(这行的副本, "")`，
-        或 `(None, "not_found" / "not_bot")`。状态变了：这行挪到最后、拿新 seq（**ts 不变**，App 里位置不动），
+        或 `(None, "not_found" / "not_bot" / "not_user")`。`side`：只许点哪一侧的行 —— App 点的是 bot 行（默认），
+        bot 回点的是 user 行（`side="user"`，第二期 `<react/>`）。状态变了：这行挪到最后、拿新 seq（**ts 不变**，App 里位置不动），
         进待写批；没变（重复点）原样返回、不动 seq。"""
         from .app_react import apply
         now = self._clock()
@@ -274,8 +283,8 @@ class AppChatShadow:
             row = next((r for r in reversed(self._lines) if r["id"] == line_id), None)
             if row is None:
                 return None, "not_found"
-            if row.get("side") != "bot":
-                return None, "not_bot"
+            if row.get("side") != side:
+                return None, "not_bot" if side == "bot" else "not_user"
             new = apply(row.get("reactions"), emoji, on, now)
             if new == (row.get("reactions") or {}):
                 return dict(row), ""
@@ -549,12 +558,18 @@ def get_line(line_id: str) -> Optional[dict]:
         return None
 
 
-def set_reaction(line_id: str, emoji: str, on: bool) -> tuple[Optional[dict], str]:
+def is_latest_bot(line_id: str) -> bool:
+    """【任意线程】见 `AppChatShadow.is_latest_bot`。没配置 → True。"""
+    s = _shadow
+    return True if s is None else s.is_latest_bot(line_id)
+
+
+def set_reaction(line_id: str, emoji: str, on: bool, side: str = "bot") -> tuple[Optional[dict], str]:
     """【任意线程】见 `AppChatShadow.set_reaction`。没配置 → `(None, "not_ready")`。"""
     s = _shadow
     if s is None:
         return None, "not_ready"
-    return s.set_reaction(line_id, emoji, on)
+    return s.set_reaction(line_id, emoji, on, side)
 
 
 def register_history_rpc(room) -> None:  # noqa: ANN001

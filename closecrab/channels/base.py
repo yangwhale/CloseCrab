@@ -100,6 +100,12 @@ class Channel(ABC):
         elif kind == "notice":
             await self.show_notice(user_key, text)
 
+    async def react_to_user(self, msg: "UnifiedMessage", emoji: str) -> bool:
+        """bot 这一轮写了 `<react emoji="…"/>`（App 表情回应第二期，`core/reactions.py`）：把表情挂到
+        触发这一轮的那条用户消息上（飞书原消息 / Discord 原消息 / App 那一行）。BotCore 对每个通道都调一次，
+        各自看 `msg.metadata` 认不认得这条。返回挂上了没有；默认什么都不做（钉钉没有表情回应接口）。"""
+        return False
+
     async def host_turn(self, msg: "UnifiedMessage") -> bool:
         """由这个通道来跑一轮别的通道进来的消息（进度、回复、语音都按它自己的流程）。
 
