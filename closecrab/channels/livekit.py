@@ -52,8 +52,14 @@ bot 回复里的 `<send-file>` 由 BotCore 剥出来、调 `send_files` 推回 A
 ## 表情回应（2026-12-16，App 表情回应第一期，设计稿 App 仓库 `docs/quote-design.md` §13）
 
 RPC `cc.react {v, id, emoji, on}`：只给影子里 side=bot 的行点，一人多个不同表情、再点撤回。改的是影子行的
-`reactions`（新 seq、ts 不变），然后数据包 `cc.line.react`（整份状态）发给房间里所有 App。bot 不知道、不开一轮；
-飞书原消息不同步。纯逻辑在 `voice/app_react.py`。
+`reactions`（新 seq、ts 不变），然后数据包 `cc.line.react`（整份状态）发给房间里所有 App。飞书原消息不同步。
+纯逻辑在 `voice/app_react.py`。
+
+第二期（12-16 16:02）：常用排的 7 个（`core/reactions.APP_TRIGGER`）点了以后开一轮 —— 同一条回复
+`app_react.DEBOUNCE_SEC` 秒内连点合并成一条 `[系统通知]`（语义文字跟飞书 reaction 同一张表），撤回不触发、
+窗口里撤光了也不触发，网格里的只记录。反方向：bot 回复里的 `<react emoji="…"/>` 由 BotCore 剥掉后调
+`react_to_user`，挂到这一轮那条用户消息（`msg.metadata["app_line"]`：`cca-` / `ccv-` / 飞书同步来的 `ccu-`）上，
+影子 user 行 `reactions` ＋ `cc.line.react {by:"bot", hint}`。
 
 ## 线程
 
@@ -394,6 +400,7 @@ class LiveKitChannel(Channel):
         self._file_seen: _SeenIds | None = None     # cc.file.up 的流 id（10 分钟）
         self._upload_status: dict[str, tuple[str, float]] = {}   # att id → (ack 状态, 时刻)，cc.post 快速失败用
         self._posts: dict[str, tuple[asyncio.Future, float]] = {}  # cid → (结果, 时刻)：重试幂等
+        self._react_debounce: Optional[app_react.Debouncer] = None   # 表情 → 开一轮的合并窗口（livekit loop 里用）
 
     # ── Channel 基类 ──────────────────────────────────────────────────────
 
@@ -439,7 +446,10 @@ class LiveKitChannel(Channel):
             _publish_line(f"🎙️ {text}", _seg_id("ccu"), source="voice", atts=atts)
         else:
             line = f"🎤 飞书语音：{text}" if msg.metadata.get("voice") else f"💬 飞书：{text}"
-            _publish_line(line, _seg_id("ccu"), source=source, atts=atts)
+            seg = _seg_id("ccu")
+            # 飞书私聊里主人说的话：bot 回点表情时 App 上这一行也挂上（飞书原消息由飞书通道挂）
+            msg.metadata.setdefault("app_line", seg)
+            _publish_line(line, seg, source=source, atts=atts)
 
     async def show_bot_reply(self, user_key: str, text: str, *, origin: str = "") -> None:
         line = livekit_out._reply_line(text or "")
@@ -548,7 +558,82 @@ class LiveKitChannel(Channel):
         livekit_out.run_in_room(_do)
         log.info("cc.react %s %s %s (from=…%s) → %s", req["id"], req["emoji"], "on" if req["on"] else "off",
                  caller[-8:], "".join(reactions))
+        self._react_clicked(req["id"], req["emoji"], req["on"])
         return _json.dumps({"ok": True, "id": req["id"], "reactions": reactions}, ensure_ascii=False)
+
+    # ── 表情 → bot 开一轮（第二期） ───────────────────────────────────────────
+
+    def _react_clicked(self, line_id: str, emoji: str, on: bool) -> None:
+        """【livekit loop】`cc.react` 成功后：会开一轮的表情排进合并窗口，窗口到了再看要不要开。"""
+        if self._react_debounce is None:
+            self._react_debounce = app_react.Debouncer()
+        if not self._react_debounce.click(line_id, emoji, on, time.monotonic()):
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return      # 测试直接调、不在 loop 里：由测试自己 `_react_flush`
+        self._spawn(self._react_later(self._react_debounce.window))
+
+    async def _react_later(self, delay: float) -> None:
+        await asyncio.sleep(delay + 0.05)
+        self._react_flush(time.monotonic())
+
+    def _react_flush(self, now: float) -> list:
+        """窗口到了的那几条：按影子现状再过一遍（窗口里在别的设备撤了的去掉），剩下的合成一条交给 BotCore。返回交出去的 `[(id, 通知)]`（测试用）。"""
+        from ..core import reactions as RX
+        out = []
+        for line_id, emojis in (self._react_debounce.due(now) if self._react_debounce else []):
+            row = app_chat_shadow.get_line(line_id)
+            still = set((row or {}).get("reactions") or {})
+            items = [(e, RX.APP_TRIGGER[e]) for e in emojis if e in still]
+            if not items:
+                log.info("表情 %s 在合并窗口里撤光了，不开一轮: %s", "".join(emojis), line_id)
+                continue
+            text = RX.notice(items, RX.snippet((row or {}).get("text", "")),
+                             latest=app_chat_shadow.is_latest_bot(line_id))
+            display = f"{' '.join(e for e, _ in items)}（表情回应）"
+            if self._post(self._submit_reaction(text, display), "App 表情回应") is None:
+                continue
+            log.info("App 表情 → bot: %s %s", line_id, "".join(e for e, _ in items))
+            out.append((line_id, text))
+        return out
+
+    async def _submit_reaction(self, notice: str, display: str) -> None:
+        """【BotCore 的 loop】表情回应 → BotCore。头三行同打字那条，`[from: …]` 标「表情回应」。"""
+        content = f"[channel: text]\n[当前时间: {_hkt_now()}]\n[from: CloseCrab App · 表情回应]\n{notice}"
+        msg = self._make_msg(content, display, voice=False, source="closecrab-app")
+        msg.metadata["reaction"] = True
+        await self._core.submit_from_channel(msg, self)
+
+    # ── bot → 用户：`<react/>`（第二期） ─────────────────────────────────────
+
+    async def react_to_user(self, msg: UnifiedMessage, emoji: str) -> bool:
+        """【BotCore 的 loop】bot 这一轮写了 `<react emoji="…"/>`：挂到这一轮那条用户消息（App 上的那一行）上。
+        `msg.metadata["app_line"]` 是那行的段 id（App 打字 `cca-` / 按住说话 `ccv-` / 飞书同步过来的 `ccu-`）；
+        没有 ⇒ 这一轮不是用户在 App / 飞书私聊里说的话（表情回应、inbox、后台），不挂。"""
+        line_id = str(msg.metadata.get("app_line") or "")
+        if not line_id:
+            return False
+        row, err = app_chat_shadow.set_reaction(line_id, emoji, True, side="user")
+        if row is None:
+            log.info("<react> %s → %s 没挂上: %s", emoji, line_id, err)
+            return False
+        payload = app_react.line_payload(line_id, row.get("reactions") or {}, by_bot=True, hint=row.get("text", ""))
+
+        async def _do(room) -> None:  # noqa: ANN001
+            dest = _app_identities(room)
+            if not dest:
+                return
+            try:
+                await room.local_participant.publish_data(payload, reliable=True, topic=app_react.LINE_TOPIC,
+                                                          destination_identities=dest)
+            except Exception as e:  # noqa: BLE001
+                log.warning("cc.line.react (bot) 发送失败 %s: %s", line_id, e)
+
+        livekit_out.run_in_room(_do)
+        log.info("<react> %s → App %s", emoji, line_id)
+        return True
 
     def _spawn(self, coro) -> None:  # noqa: ANN001
         task = asyncio.ensure_future(coro)
@@ -599,7 +684,8 @@ class LiveKitChannel(Channel):
 
     # ── 交给 BotCore ──────────────────────────────────────────────────────
 
-    def _make_msg(self, content: str, display_text: str, *, voice: bool, source: str) -> UnifiedMessage:
+    def _make_msg(self, content: str, display_text: str, *, voice: bool, source: str,
+                  app_line: str = "") -> UnifiedMessage:
         msg = UnifiedMessage(
             channel_type="livekit",
             user_id=self._core.session_key(),
@@ -610,6 +696,10 @@ class LiveKitChannel(Channel):
             metadata={"source": source, "voice": voice, "display_text": display_text,
                       "speech": SPEECH_VOICE if voice else None},
         )
+        # 这条用户消息在 App 上那一行的段 id：bot 回点表情（`<react/>`）挂到它上面（第二期）。飞书接这一轮时
+        # `host_turn` 把它带过去。
+        if app_line:
+            msg.metadata["app_line"] = app_line
         # 回复带上这一轮的日志 id（BotCore 跑这一轮时记在 metadata["turn_log"]），App 按它挂「步骤」图标。
         msg.reply = lambda text: self._reply(text, log=str(msg.metadata.get("turn_log") or ""))
         return msg
@@ -650,9 +740,10 @@ class LiveKitChannel(Channel):
             block = app_quote.block(quote) if quote.get("kind") in ("text", "voice") else ""
         return block, app_quote.preview(quote)
 
-    async def _submit_text(self, text: str) -> None:
-        """【BotCore 的 loop】一条 App 文字 → BotCore。"""
-        msg = self._make_msg(_chat_content(text, _hkt_now()), text, voice=False, source="closecrab-app")
+    async def _submit_text(self, text: str, seg: str = "") -> None:
+        """【BotCore 的 loop】一条 App 文字 → BotCore。`seg`：这条在影子里的段 id（`cca-<流 id>`）。"""
+        msg = self._make_msg(_chat_content(text, _hkt_now()), text, voice=False, source="closecrab-app",
+                             app_line=seg)
         await self._core.submit_from_channel(msg, self)
 
     async def _reply(self, text: str, log: Optional[str] = None) -> None:
@@ -694,13 +785,14 @@ class LiveKitChannel(Channel):
             log.info("App 文字消息 stream id 重复，忽略: %s", sid[:16])
             return False
 
-        if self._post(self._submit_text(text), "App 文字消息") is None:
+        # 影子：App 自己打的字也记一份（另一台设备 / 重装后补拉得到）。段 id 用字节流 id —— App 本地那条
+        # 是 SDK 起的 UUID，对不上，App 补拉时按 source=app ＋ 文字去重（CCChatSync）。段 id 先定好交给这一轮：
+        # bot 回点表情（`<react/>`）按它找到这一行（这一轮跑完才挂，影子早记上了）。
+        seg = f"cca-{sid or _seg_id('x')}"
+        if self._post(self._submit_text(text, seg), "App 文字消息") is None:
             if sid:
                 self._chat_seen.forget(sid)
             return False
-        # 影子：App 自己打的字也记一份（另一台设备 / 重装后补拉得到）。段 id 用字节流 id —— App 本地那条
-        # 是 SDK 起的 UUID，对不上，App 补拉时按 source=app ＋ 文字去重（CCChatSync）。
-        seg = f"cca-{sid or _seg_id('x')}"
         app_chat_shadow.record(seg, "user", "app", text)
         _publish_to_other_devices(text, seg, sender)
         log.info("App 文字 → bot (from=…%s): %s", sender[-8:], text[:60])
@@ -776,7 +868,7 @@ class LiveKitChannel(Channel):
             if sender:
                 _publish_to_other_devices(f"🎤 {text}", seg, sender, quote=qprev)
             msg = self._make_msg(_voice_content(text, _hkt_now(), qblock), text,
-                                 voice=True, source="closecrab-app-voice")
+                                 voice=True, source="closecrab-app-voice", app_line=seg)
             if qprev:
                 msg.metadata["quote"] = qprev
             await self._core.submit_from_channel(msg, self)
@@ -1022,9 +1114,9 @@ class LiveKitChannel(Channel):
         qblock, qprev = self._quote_parts(req.get("quote"), text)
         content = _post_content(text, lines, app_files.header_suffix(atts), _hkt_now(), qblock)
         display = app_files.human_text(atts, text)
-        if self._post(self._submit_post(content, display, atts, qprev), "App 消息") is None:
-            return app_files.dumps({"ok": False, "error": "not_ready"})
         seg = f"cca-{cid}"
+        if self._post(self._submit_post(content, display, atts, qprev, seg), "App 消息") is None:
+            return app_files.dumps({"ok": False, "error": "not_ready"})
         # 影子的 text 只放正文（不拼引用）：引用丢了只是少一块显示，正文里不会混进 `>`（设计 §6）
         app_chat_shadow.record(seg, "user", "app", display, atts=atts, quote=qprev)
         self._publish_post_to_others(display, seg, atts, caller, qprev)
@@ -1033,9 +1125,9 @@ class LiveKitChannel(Channel):
         return app_files.dumps({"ok": True, "id": seg})
 
     async def _submit_post(self, content: str, display: str, atts: list,
-                           quote: Optional[dict] = None) -> None:
+                           quote: Optional[dict] = None, seg: str = "") -> None:
         """【BotCore 的 loop】合成好的那一条 → BotCore（文字、附件、引用是**一条**消息）。"""
-        msg = self._make_msg(content, display, voice=False, source="closecrab-app")
+        msg = self._make_msg(content, display, voice=False, source="closecrab-app", app_line=seg)
         msg.metadata["attachments"] = list(atts)
         if quote:
             msg.metadata["quote"] = quote     # 结构化引用（预览，无路径）：飞书回显那行「「引用 …」」用

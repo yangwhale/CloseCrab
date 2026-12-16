@@ -628,6 +628,18 @@ class DiscordChannel(Channel):
         if channel:
             await self._send_long(channel, text)
 
+    async def react_to_user(self, msg: UnifiedMessage, emoji: str) -> bool:
+        """bot 这一轮写了 `<react emoji="…"/>`（App 表情回应第二期）：给触发这一轮的 Discord 原消息加表情。"""
+        m = msg.metadata.get("discord_message")
+        if m is None or not hasattr(m, "add_reaction"):
+            return False
+        try:
+            await m.add_reaction(emoji)
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("<react> %s → Discord 失败: %s", emoji, e)
+            return False
+
     async def send_to_user(self, user_key: str, text: str):
         """通过 DM 发送消息给用户。"""
         try:
@@ -1257,6 +1269,8 @@ class DiscordChannel(Channel):
                     "on_tui_step": on_tui_step,
                     "on_input_needed": on_input_needed,
                     "on_log": on_log if _log else None,
+                    # bot 回点表情（`<react/>`，App 表情回应第二期）挂到这条原消息上，见 `react_to_user`
+                    "discord_message": message,
                 }
                 if is_team_msg:
                     metadata["is_team_task"] = True

@@ -20,7 +20,9 @@
     数据包    `cc.line.react` `{v:1, id, reactions}`：整份状态，发给房间里所有 App
     影子      行上可缺字段 `reactions: {emoji: ts}`（`app_chat_shadow.set_reaction`）
 
-bot 不知道、不触发一轮；飞书原消息也不同步（理由见设计稿 §13.3）。
+第二期（12-16 16:02）：常用排里的 7 个会让 bot 开一轮（语义表 `core/reactions.py`，同一条回复 2 秒内连点合并、
+撤回不触发，`channels/livekit.py`）；bot 也能回点用户的消息（`<react emoji="…"/>`，影子 user 行的 `reactions`、
+同一个 `cc.line.react` 数据包，多一个 `by:"bot"` 和 `hint`）。飞书原消息仍不同步用户在 App 上点的表情。
 """
 
 from __future__ import annotations
@@ -33,9 +35,12 @@ RPC = "cc.react"
 LINE_TOPIC = "cc.line.react"
 CAP = "react"
 
-#: 常用 6 个（编辑菜单第一页 / 卡片那一排）＋ 更多 12 个。两端同一张表（App `CCReactionRules`）。
-COMMON = ("👍", "❤️", "😂", "🎉", "❓", "❌")
-MORE = ("🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "✅", "😅", "😮", "😢", "👎")
+#: 常用 7 个（浮条那一排 / 卡片那一排）＋ 更多 12 个。两端同一张表（App `CCReactionRules`）。
+#: 第二期（12-16 16:02）把 ✅ 从网格提到常用排、排在 👍 后面：常用排正好 ＝ 会让 bot 开一轮的 7 个
+#: （`core/reactions.APP_TRIGGER`），网格里的只记录。没替换掉谁 —— Chris 点名的语义表里这 7 个都要。
+#: 网格空出的那格补 💪（飞书官方表情 MUSCLE），保持 6 × 2 两整行。
+COMMON = ("👍", "✅", "❤️", "😂", "🎉", "❓", "❌")
+MORE = ("🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "😅", "😮", "😢", "👎", "💪")
 ALLOWED = COMMON + MORE
 
 _VS16 = "\ufe0f"   # 变体选择符 16（❤️ ＝ U+2764 U+FE0F）
@@ -87,6 +92,58 @@ def apply(reactions, emoji: str, on: bool, now: float) -> dict:  # noqa: ANN001
     return out
 
 
-def line_payload(line_id: str, reactions: dict) -> bytes:
-    return _json.dumps({"v": 1, "id": line_id, "reactions": clean(reactions)}, ensure_ascii=False,
-                       separators=(",", ":")).encode("utf-8")
+#: 同一条回复连点的合并窗口（秒）：窗口里最后一下之后再等这么久才开一轮。
+DEBOUNCE_SEC = 2.0
+#: `cc.line.react` 里 `hint` 的长度（user 行正文开头）。App 本机打的字是 SDK 起的 UUID、跟影子 `cca-<流 id>` 对不上，
+#: 按这段开头找本机那一行（同 App `CCQuoteRules.target` 的 40 字）。
+HINT_CHARS = 40
+
+
+def line_payload(line_id: str, reactions: dict, *, by_bot: bool = False, hint: str = "") -> bytes:
+    """`cc.line.react`。`by_bot`：bot 给用户那行点的（第二期），带 `by:"bot"`，user 行再带 `hint`（正文开头）。"""
+    obj: dict = {"v": 1, "id": line_id, "reactions": clean(reactions)}
+    if by_bot:
+        obj["by"] = "bot"
+        h = (hint or "").strip()[:HINT_CHARS]
+        if h:
+            obj["hint"] = h
+    return _json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class Debouncer:
+    """同一条回复短时间连点合并成一轮（纯逻辑，时钟由调用方给）。
+
+    - `click(id, emoji, on, now)`：只管会开一轮的表情（`core/reactions.APP_TRIGGER`），别的直接忽略。
+      点 ⇒ 记下（按点的先后，重复点不重复记），窗口从这一下重新算；撤回 ⇒ 从待发里去掉，去光了整条作废。
+    - `due(now)`：窗口到了的 `[(id, [emoji…])]`，取走即删。调用方发之前再按影子现状过一遍（窗口里在别的设备撤了的不发）。
+    """
+
+    def __init__(self, window: float = DEBOUNCE_SEC):
+        self.window = window
+        self._pending: dict[str, tuple[list[str], float]] = {}
+
+    def click(self, line_id: str, emoji: str, on: bool, now: float) -> bool:
+        """返回这一下是不是排进了待发（调用方据此安排 `window` 秒后来取）。"""
+        from ..core.reactions import APP_TRIGGER
+        if emoji not in APP_TRIGGER:
+            return False
+        items, _ = self._pending.get(line_id, ([], now))
+        if on:
+            items = items + [emoji] if emoji not in items else items
+            self._pending[line_id] = (items, now)
+            return True
+        items = [e for e in items if e != emoji]
+        if items:
+            self._pending[line_id] = (items, self._pending[line_id][1])
+        else:
+            self._pending.pop(line_id, None)
+        return False
+
+    def due(self, now: float) -> list[tuple[str, list[str]]]:
+        out = [(k, v[0]) for k, v in self._pending.items() if now - v[1] >= self.window - 1e-6]
+        for k, _ in out:
+            del self._pending[k]
+        return out
+
+    def pending(self) -> dict:
+        return {k: list(v[0]) for k, v in self._pending.items()}

@@ -1212,6 +1212,22 @@ class FeishuChannel(Channel):
             None, self._add_reaction, message_id, emoji_type,
         )
 
+    async def react_to_user(self, msg: UnifiedMessage, emoji: str) -> bool:
+        """bot 这一轮写了 `<react emoji="…"/>`（App 表情回应第二期）：给触发这一轮的飞书原消息加表情。
+
+        只认真消息（`om_…`）—— App 注入 / inbox / 表情回应合成的那条在飞书里不存在。表情换成飞书 emoji_type
+        （`core/reactions.FEISHU_TYPE`，都在官方表情列表里），没有对应的不加。bot 自己加的 reaction 回调里按
+        operator_type=app 丢掉，不会自己触发自己。"""
+        from ..core.reactions import FEISHU_TYPE
+        mid = str(msg.metadata.get("message_id") or "")
+        etype = FEISHU_TYPE.get(emoji)
+        # 飞书 reaction 合成的那条 id 是 `om_…:reaction:…`（`_handle_reaction_async`），也是 om_ 开头，要排除
+        if not re.fullmatch(r"om_[0-9A-Za-z_-]+", mid) or not etype:
+            return False
+        rid = await self._async_add_reaction(mid, etype)
+        log.info("<react> %s(%s) → 飞书 %s: %s", emoji, etype, mid, "ok" if rid else "失败")
+        return bool(rid)
+
     async def _async_remove_reaction(self, message_id: str, reaction_id: str) -> bool:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -1591,20 +1607,10 @@ class FeishuChannel(Channel):
     # 又 ack 一次 → 死循环。
     _OWN_ACK_EMOJI_TYPES = {"DONE"}
 
-    # 用户 → bot 的语义映射（reaction 当作"快捷指令"）。未列出的 emoji 默认
-    # 转一句"用户对消息 X 加了 emoji Y"，由 LLM 自行判断要不要响应。
-    # P3-2: reaction → 合成 prompt。
-    # 必须明确告诉模型这是用户表态信号，不是 yes/no 问题，不要回 "NO" / "是" 类单字答案。
-    # 早期版本写 "请理解为：批准" 导致非 Claude 模型（如 R1）误以为在问"是否批准"，回 NO。
-    _REACTION_TO_TEXT = {
-        "THUMBSUP": "[系统通知] 用户给你上一条回复加了 👍 (THUMBSUP) 反应。语义：批准 / 满意 / 继续。请按这个信号继续工作；如果上一条回复在等用户决策，按「批准」路径走；如果只是闲聊回复，简短确认收到即可。不要把这条消息当成新问题，也不要回单字答案。",
-        "OK": "[系统通知] 用户给你上一条回复加了 👌 (OK) 反应。语义：确认收到。简短回应即可，不要展开。不要把这条消息当成新问题。",
-        "AGREE": "[系统通知] 用户给你上一条回复加了同意反应。语义：批准 / 同意。按「批准」路径继续；不要把这条消息当成新问题。",
-        "X": "[系统通知] 用户给你上一条回复加了 ❌ (X) 反应。语义：否决 / 取消刚才的提议。请撤回或停止刚才的操作，简短致歉确认。不要把这条消息当成新问题。",
-        "NO_GOOD": "[系统通知] 用户给你上一条回复加了 🙅 (NO_GOOD) 反应。语义：否决 / 不要这样做。请停止刚才的操作，简短致歉确认。不要把这条消息当成新问题。",
-        "QUESTION": "[系统通知] 用户给你上一条回复加了 ❓ (QUESTION) 反应。语义：希望你进一步解释上一条回复的内容。请详细说明。不要把这条消息当成 yes/no 问题。",
-        "THINKING": "[系统通知] 用户给你上一条回复加了 🤔 (THINKING) 反应。语义：希望进一步分析或深入思考刚才的话题。请展开分析。不要把这条消息当成 yes/no 问题。",
-    }
+    # 用户 → bot 的语义映射（reaction 当作"快捷指令"）在 `core/reactions.py`，跟 App 的 `cc.react` 共用一张语义表
+    # （2026-12-16 App 表情回应第二期）。未列出的 emoji 转一句通用的「用户加了 emoji Y」，由 LLM 自行判断。
+    # 必须明确告诉模型这是用户表态信号，不是 yes/no 问题 —— 早期写「请理解为：批准」让 R1 这类模型回了 NO。
+    # 原来表里的 X / QUESTION / AGREE / NO_GOOD 不在飞书官方表情列表里（永远等不到），已换成表里的代号。
 
     def _on_reaction_event(self, data: P2ImMessageReactionCreatedV1) -> None:
         """SDK 线程入口：reaction 事件 → 合成消息事件 → 进 BotCore。
@@ -1743,12 +1749,8 @@ class FeishuChannel(Channel):
             return
 
         # 语义映射：未识别的 emoji 用通用模板
-        synthetic_text = self._REACTION_TO_TEXT.get(
-            emoji_type,
-            f"[系统通知] 用户给你上一条回复加了 {emoji_type} emoji 反应。"
-            f"这是用户的表态信号，不是新问题。如果上一条回复在等用户决策，"
-            f"按这个 emoji 的语义推断意图；否则简短确认收到即可。不要回单字答案。",
-        )
+        from ..core.reactions import feishu_notice
+        synthetic_text = feishu_notice(emoji_type)
 
         # 构造伪 P2ImMessageReceiveV1，最小字段，复用 _handle_message_async
         synthetic_id = f"{message_id}:reaction:{emoji_type}:{int(asyncio.get_running_loop().time()*1000)}"
@@ -1791,7 +1793,7 @@ class FeishuChannel(Channel):
         await self._handle_message_async(synthetic_event)
 
     async def inject_synthetic_text(self, open_id: str, chat_id: str, text: str,
-                                    source: str = "zello-stt", voice: bool = False):
+                                    source: str = "zello-stt", voice: bool = False, app_line: str = ""):
         """外部注入一条文字消息到消息处理流程，当作 open_id 在 chat_id 里发的一条私聊。
 
         通用接口，调用方有 Zello PTT（`zello_voice_sidecar`）、CloseCrab App 的文字消息
@@ -1802,12 +1804,19 @@ class FeishuChannel(Channel):
         `voice=True`：这条是用嘴说的（已经过 STT），`text` 自带完整的头
         （`[channel: voice]` 开头）。处理时强制走语音模式 —— 不再套一层
         `[channel: ...]` 头、整段回复送 TTS —— 跟主人有没有开文字语音模式无关。
+
+        `app_line`：这条在 App 上那一行的段 id（App 表情回应第二期）。带进这一轮的 `metadata["app_line"]`，
+        bot 回点表情（`<react/>`）时 LiveKit 通道按它挂到 App 那一行上。
         """
         import time as _t
         _t0 = _t.monotonic()
         synthetic_id = f"{source}-{int(_t.time() * 1000)}"
         if voice:
             self._voice_injected_ids.add(synthetic_id)
+        if app_line:
+            if not hasattr(self, "_injected_app_lines"):
+                self._injected_app_lines = {}
+            self._injected_app_lines[synthetic_id] = app_line
         fake_data = {
             "schema": "2.0",
             "header": {
@@ -1969,6 +1978,7 @@ class FeishuChannel(Channel):
             msg.user_id, chat_id, msg.content,
             source=msg.metadata.get("source", "closecrab-app"),
             voice=bool(msg.metadata.get("voice")),
+            app_line=str(msg.metadata.get("app_line") or ""),
         )
         return True
 
@@ -4272,6 +4282,12 @@ class FeishuChannel(Channel):
                 metadata["voice"] = msg_type == "audio"
             elif _inbox_synth:
                 metadata["source"] = "inbox"
+            # bot 回点表情（`<react/>`，App 表情回应第二期）挂到哪：飞书原消息（只认真消息 om_…，
+            # `react_to_user` 判）；App 注入的那条带着 App 上那一行的段 id。
+            metadata["message_id"] = str(message_id or "")
+            _app_line = (getattr(self, "_injected_app_lines", None) or {}).pop(str(message_id or ""), "")
+            if _app_line:
+                metadata["app_line"] = _app_line
 
             msg = UnifiedMessage(
                 channel_type="feishu",

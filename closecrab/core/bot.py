@@ -886,15 +886,17 @@ class BotCore:
                             # 举手标记一般在回复末尾，但开场白也剥一遍 —— 这段会直接进 TTS。
                             from closecrab.utils.ask_user import strip_ask_user
                             from closecrab.core.send_file import strip as _strip_send_file
-                            text = _strip_send_file(strip_ask_user((block.get("text", "") or ""))).strip()
+                            from closecrab.core.reactions import strip as _strip_react
+                            text = _strip_react(_strip_send_file(strip_ask_user((block.get("text", "") or "")))).strip()
                             if text:
                                 _voice_open_state["pending_opening"] = text
                     elif bt == "tool_use":
                         if _voice_open_state["pending_raw"] and not _voice_open_state["pending_opening"]:
                             from closecrab.utils.ask_user import strip_ask_user
                             from closecrab.core.send_file import strip as _strip_send_file
-                            _voice_open_state["pending_opening"] = _strip_send_file(
-                                strip_ask_user(_voice_open_state["pending_raw"])).strip()
+                            from closecrab.core.reactions import strip as _strip_react
+                            _voice_open_state["pending_opening"] = _strip_react(_strip_send_file(
+                                strip_ask_user(_voice_open_state["pending_raw"]))).strip()
                         # 见到 tool_use, 把缓存的 opening 推出去 (一次性)。
                         if (on_voice_opening_text
                                 and not _voice_open_state["text_pushed"]
@@ -1048,6 +1050,8 @@ class BotCore:
             # `<send-file>` 同一个统一出口剥（App 附件第一期）：标签原地换成「📎 已发到 App：名」/
             # 「⚠️ 没发 名：原因」，发得出去的交给接了 App 的通道推过去。
             result = self.dispatch_send_files(result, user_key)
+            # `<react emoji="…"/>`（App 表情回应第二期）同一个出口剥：表情挂到这一轮那条用户消息上。
+            result = self.dispatch_react(result, msg)
         except Exception:
             raise
         finally:
@@ -1447,6 +1451,9 @@ class BotCore:
         _parsed = parse_ask_user(text or "")
         text, ask = _parsed.text, _parsed.summary
         text = self.dispatch_send_files(text, user_key)
+        # 后台回复没有「触发这一轮的用户消息」，`<react/>` 只剥不挂
+        from .reactions import strip as _strip_react
+        text = _strip_react(text)
         if ask and _parsed.options:
             # 先记下推荐答案，channel 发完正文立刻 pop 出来补按钮卡（飞书）。
             # 早先后台回复只把按钮推给 app，飞书上看不到按钮（2026-11-09）。
@@ -1511,6 +1518,34 @@ class BotCore:
             log.warning("<send-file> 处理失败，只剥标签", exc_info=True)
             from .send_file import strip
             return strip(text or "")
+
+    def dispatch_react(self, text: str, msg: UnifiedMessage) -> str:
+        """剥 `<react emoji="…"/>`，第一个白名单里的表情交给每个通道的 `react_to_user`（各自认这条用户消息：
+        飞书原消息 / Discord 原消息 / App 那一行），返回剥干净的文字。永远不抛；挂表情异步做，不挡回复。"""
+        try:
+            from .reactions import parse
+            tag = parse(text or "")
+            if not tag.raw:
+                return tag.text
+            if tag.emoji is None:
+                log.info("<react> 表情不在白名单，只剥不挂: %s", tag.raw)
+                return tag.text
+            log.info("<react> %s（这一轮写了 %d 个，只认第一个）", tag.emoji, len(tag.raw))
+            for ch in list(getattr(self, "_channels", None) or []):
+                fn = getattr(ch, "react_to_user", None)
+                if not callable(fn):
+                    continue
+                fut = asyncio.ensure_future(fn(msg, tag.emoji))
+                fut.add_done_callback(lambda f: f.cancelled() or (f.exception() and log.warning(
+                    "<react> 挂表情失败: %s", f.exception())))
+            return tag.text
+        except Exception:  # noqa: BLE001
+            log.warning("<react> 处理失败，只剥标签", exc_info=True)
+            from .reactions import strip
+            try:
+                return strip(text or "")
+            except Exception:  # noqa: BLE001
+                return text
 
     def pop_pending_ask(self, user_key: str) -> tuple[str, list[str], list[str]] | None:
         """取走这一轮的推荐答案（摘要, 完整答案, 按钮字），没有就 None。取一次就没了。

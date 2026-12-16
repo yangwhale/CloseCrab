@@ -37,10 +37,10 @@ def _rpc(env, payload, caller=GOOD):
 # ── 1. 纯逻辑 ──────────────────────────────────────────────────────────────
 
 def test_whitelist_and_variation_selector():
-    assert R.COMMON == ("👍", "❤️", "😂", "🎉", "❓", "❌")
+    assert R.COMMON == ("👍", "✅", "❤️", "😂", "🎉", "❓", "❌")    # 第二期 ✅ 挪进常用
     assert R.canonical("❤") == "❤️" and R.canonical("❤️") == "❤️"
     assert R.canonical("💩") is None and R.canonical(None) is None and R.canonical("") is None
-    assert len(set(R.ALLOWED)) == len(R.ALLOWED) == 18
+    assert len(set(R.ALLOWED)) == len(R.ALLOWED) == 19
 
 
 def test_parse_request():
@@ -144,7 +144,7 @@ def test_rpc_react_broadcasts_full_state(room, shadow):
         resp = _rpc(env, {"v": 1, "id": "ccr-a", "emoji": "❤️", "on": False})
         assert list(resp["reactions"]) == ["👍"]
         assert room.local_participant.data[-1][1]["reactions"].keys() == {"👍"}
-        assert env.handled == []                                    # bot 不知道、不开一轮
+        assert env.handled == []                                    # 合并窗口还没到，没开一轮（第二期见 test_app_react2）
     finally:
         env.close()
 
