@@ -635,10 +635,10 @@ Mac 没有软键盘，Chris 报的三个现象都在 iPhone 上。Mac 这一期*
 
 - 状态机（服务端 `core/app_queue`，按行 id）：`queued ──开跑──▶ running ──跑完──▶ done`，`queued ──取消──▶ cancelled`。取消（livekit 线程的 RPC）和开跑（BotCore 拿到每用户锁）在同一把锁里判和改，只有一个结果。
 - 登记：`cc.post` / `lk.chat` / `cc.voice` 收下即登记；1 秒后还没开跑**且 bot 在忙**才把影子状态改 `queued` 并推数据包 `cc.line.state`（马上开跑的不闪「排队中」；急停词 / 命令这类不进锁的不挂）。
-- 开跑：`BotCore.handle_message` 拿到锁后先 `start(app_line)`；已取消就回 ControlReply「（已取消一条排队中的消息）」、不交 worker；否则影子改 `submitted` 并推 `cc.line.state`。
+- 开跑：`BotCore.handle_message` 拿到锁后先 `start(app_line)`；已取消就**完全静默**（返回空串：App 那条路不回复，飞书那条路删掉进度卡不发消息；jarvis 12-17 01:3x 定）、不交 worker；否则影子改 `submitted` 并推 `cc.line.state`。
 - RPC `cc.line.cancel {id}` → `cancelled`（摘掉、不交 bot、影子 `cancelled`）/ `running`（App 提示去长按卡片停）/ `done` / `unknown`。caps `cancel`。
 - App：排队中的自己的气泡左边一个「排队中」时钟（只在 bot 在忙时显示），点一下 / 长按 →「取消发送」（确认框写明正在跑的那一轮不受影响）；取消后气泡变灰、写「已取消，没有发给 bot」。可以连续取消几条。设计稿原写「长按菜单里加取消发送」，实际放在时钟上：气泡正文的长按已被「全选 ＋ 系统选择菜单」占用，再加一层长按会冲突。
-- 已知限制：服务端重启后排队表清空，老的排队消息取消会回 `unknown`。
+- 服务端重启后排队表清空（可接受，jarvis 定）：老的排队消息取消回 `unknown`，App 提示「服务刚重启过，这条已经不在队列里」。
 
 **没人声 / 没识别的语音**（Chris 12-17 01:02「没听到声音那一行钉在最底下」）：服务端这段语音原来不进影子，App 核对不到就一直留在待发尾段。现在服务端记 `ccv-<clip>`（状态 `rejected`、带 oseq）并同步给其他设备；App 对核对不到的本机行（gone / 老服务端 / 多次 pending）按本机时间落定（`CCChatStore.settleLocal`，排序键 max(时间, 已确认最大键＋1)），之后来的行排在它下面。守护测试：每个发往 App 的 `lk.transcription` 行都要带 `cc.*` 属性。
 
