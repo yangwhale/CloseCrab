@@ -720,7 +720,8 @@ async def send_variant(room, dest: list[str], att_id: str, variant: str, got=Non
     return True
 
 
-async def publish_atts_line(room, seg_id: str, line: str, atts: list[dict], dest: list[str]) -> None:  # noqa: ANN001
+async def publish_atts_line(room, seg_id: str, line: str, atts: list[dict], dest: list[str],  # noqa: ANN001
+                            extra: Optional[dict] = None) -> None:
     """【livekit loop】一行带附件的：`cc.line.atts` → `lk.transcription` → 每张图的缩略图。
     `dest` 为空就什么都不发（没有在线的 App）。"""
     if not dest:
@@ -733,7 +734,8 @@ async def publish_atts_line(room, seg_id: str, line: str, atts: list[dict], dest
         log.warning("cc.line.atts 发送失败 %s: %s", seg_id, e)
     try:
         await lp.send_text(line, topic="lk.transcription", destination_identities=list(dest),
-                           attributes={"lk.transcription_final": "true", "lk.segment_id": seg_id})
+                           attributes={"lk.transcription_final": "true", "lk.segment_id": seg_id,
+                                       **(extra or {})})
     except Exception as e:  # noqa: BLE001
         log.warning("附件行发 App 失败 %s: %s", seg_id, e)
     for a in atts:

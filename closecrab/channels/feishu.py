@@ -1810,7 +1810,8 @@ class FeishuChannel(Channel):
         """
         import time as _t
         _t0 = _t.monotonic()
-        synthetic_id = f"{source}-{int(_t.time() * 1000)}"
+        from ..voice.app_chat_shadow import new_line_body
+        synthetic_id = f"{source}-{new_line_body()}"   # 同一毫秒两条不串（S1）
         if voice:
             self._voice_injected_ids.add(synthetic_id)
         if app_line:

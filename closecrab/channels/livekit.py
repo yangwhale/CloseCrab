@@ -286,7 +286,7 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
         try:
             await room.local_participant.send_text(
                 line, topic="lk.transcription", destination_identities=[sender],
-                attributes={"lk.transcription_final": "true", "lk.segment_id": f"ccv-{clip_id or id(line)}"})
+                attributes={"lk.transcription_final": "true", "lk.segment_id": f"ccv-{clip_id or app_chat_shadow.new_line_body()}"})
         except Exception as e:  # noqa: BLE001
             log.warning("回显到 App 聊天框失败: %s", e)
 
@@ -304,13 +304,9 @@ _INBOX_LINE_MAX_CHARS = 500
 
 
 def _seg_id(prefix: str) -> str:
-    """段 id：前缀 + 毫秒时间戳（hex）+ 进程内计数，同一毫秒发两行也不撞。"""
-    global _seg_counter
-    _seg_counter = (_seg_counter + 1) % 4096
-    return f"{prefix}-{int(time.time() * 1000):x}{_seg_counter:03x}"
-
-
-_seg_counter = 0
+    """段 id：前缀 ＋ `app_chat_shadow.new_line_body()`（毫秒 hex ＋ 8 位随机 hex，S1）。
+    原来是毫秒 ＋ 进程内计数，计数器重启归零，跨重启可能撞。"""
+    return f"{prefix}-{app_chat_shadow.new_line_body()}"
 
 
 def _clip(text: str, n: int) -> str:
@@ -319,7 +315,7 @@ def _clip(text: str, n: int) -> str:
 
 
 def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: str = "",
-                  atts: Optional[list] = None) -> None:
+                  atts: Optional[list] = None, turn_log: Optional[str] = None) -> None:
     """【任意线程】往 App 聊天框发一行（房间里所有人）。没连上就算了（旁路）。
 
     **先记影子**（`app_chat_shadow`，同一个段 id）：App 不在场时发的行，回来后靠 `cc.history` 补出来。
@@ -332,16 +328,17 @@ def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: st
     if app_files.has_marker(line):
         line = app_files.scrub_markers(line)[0]
     side = _SIDE_BY_PREFIX.get(segment_id.split("-", 1)[0], "bot")
-    app_chat_shadow.record(segment_id, side, source, line, voice_ref=voice_ref, atts=atts)
+    row = app_chat_shadow.record(segment_id, side, source, line, voice_ref=voice_ref, atts=atts, log=turn_log)
+    extra = app_chat_shadow.line_attrs(row)   # S7：cc.oseq / cc.trev / cc.ts …，新 App 读，老 App 忽略
 
     async def _do(room) -> None:  # noqa: ANN001
         if atts:
-            await app_files.publish_atts_line(room, segment_id, line, list(atts), _app_identities(room))
+            await app_files.publish_atts_line(room, segment_id, line, list(atts), _app_identities(room), extra=extra)
             return
         try:
             await room.local_participant.send_text(
                 line, topic="lk.transcription",
-                attributes={"lk.transcription_final": "true", "lk.segment_id": segment_id})
+                attributes={"lk.transcription_final": "true", "lk.segment_id": segment_id, **extra})
         except Exception as e:  # noqa: BLE001
             log.warning("同步到 App 聊天框失败: %s", e)
 
@@ -366,7 +363,8 @@ def _publish_to_other_devices(line: str, segment_id: str, sender: str, quote: Op
                 await _publish_line_quote(room, segment_id, quote, dest)
             await room.local_participant.send_text(
                 line, topic="lk.transcription", destination_identities=dest,
-                attributes={"lk.transcription_final": "true", "lk.segment_id": segment_id})
+                attributes={"lk.transcription_final": "true", "lk.segment_id": segment_id,
+                            **app_chat_shadow.attrs_for(segment_id)})
         except Exception as e:  # noqa: BLE001
             log.warning("同步到其他设备的 App 失败: %s", e)
 
@@ -385,6 +383,24 @@ async def _publish_line_quote(room, segment_id: str, quote: dict, dest: list) ->
             topic=app_quote.LINE_QUOTE_TOPIC, destination_identities=list(dest))
     except Exception as e:  # noqa: BLE001
         log.warning("cc.line.quote 发送失败 %s: %s", segment_id, e)
+
+
+#: S5：按 id 取一行。
+LINE_GET_RPC = "cc.line.get"
+
+
+def post_ack(seg: str, row: Optional[dict]) -> dict:
+    """`cc.post` 成功回包（S2）：`{ok, id, oseq, trev, ts}`。老 App 只读 ok / id，多出的键忽略。"""
+    out: dict = {"ok": True, "id": seg}
+    if row:
+        for k in ("oseq", "trev"):
+            if isinstance(row.get(k), int):
+                out[k] = row[k]
+        if row.get("ts") is not None:
+            out["ts"] = row["ts"]
+        if row.get("state"):
+            out["state"] = row["state"]
+    return out
 
 
 class LiveKitChannel(Channel):
@@ -512,6 +528,11 @@ class LiveKitChannel(Channel):
         except Exception:
             log.exception("注册附件处理器失败")
         try:
+            room.local_participant.register_rpc_method(LINE_GET_RPC, self._rpc_line_get)
+            log.info("按 id 取一行 RPC 已注册: %s", LINE_GET_RPC)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", LINE_GET_RPC)
+        try:
             room.local_participant.register_rpc_method(app_react.RPC, self._rpc_react)
             log.info("App 表情回应 RPC 已注册: %s", app_react.RPC)
         except Exception:
@@ -523,6 +544,27 @@ class LiveKitChannel(Channel):
             log.debug("不在事件循环里（测试直接调），cc.caps 不写")
         else:
             self._spawn(self._publish_caps(room))
+
+    async def _rpc_line_get(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.line.get {id}`（S5）：引用跳转、未确认核对、重启后核对用。
+        回 `{status: "pending"}`（cc.post 还在处理）/ `{status: "line", line}` / `"unknown"`（影子没加载完）/ `"gone"`。"""
+        try:
+            req = _json.loads(getattr(data, "payload", "") or "{}") or {}
+        except Exception:  # noqa: BLE001
+            req = {}
+        line_id = req.get("id") if isinstance(req, dict) else None
+        if not isinstance(line_id, str) or not app_files.valid_id(line_id):
+            return app_files.dumps({"ok": False, "error": "bad_request"})
+        if line_id.startswith("cca-"):
+            p = self._posts.get(line_id[4:])
+            if p is not None and not p[0].done():
+                return app_files.dumps({"ok": True, "status": "pending"})
+        s = app_chat_shadow.get()
+        if s is None:
+            return app_files.dumps({"ok": True, "status": "unknown"})
+        if not s._loaded.is_set():
+            await asyncio.get_running_loop().run_in_executor(None, s.wait_loaded, app_chat_shadow.LOAD_WAIT)
+        return app_files.dumps(s.line_status(line_id))
 
     async def _publish_caps(self, room) -> None:  # noqa: ANN001
         try:
@@ -543,7 +585,7 @@ class LiveKitChannel(Channel):
             log.info("cc.react %s %s → %s", req["id"], req["emoji"], err)
             return _json.dumps({"ok": False, "id": req["id"], "error": err})
         reactions = row.get("reactions") or {}
-        payload = app_react.line_payload(req["id"], reactions)
+        payload = app_react.line_payload(req["id"], reactions, rrev=row.get("rrev"))
 
         async def _do(room) -> None:  # noqa: ANN001
             dest = _app_identities(room)
@@ -559,7 +601,7 @@ class LiveKitChannel(Channel):
         log.info("cc.react %s %s %s (from=…%s) → %s", req["id"], req["emoji"], "on" if req["on"] else "off",
                  caller[-8:], "".join(reactions))
         self._react_clicked(req["id"], req["emoji"], req["on"])
-        return _json.dumps({"ok": True, "id": req["id"], "reactions": reactions}, ensure_ascii=False)
+        return _json.dumps({"ok": True, "id": req["id"], "reactions": reactions, "rrev": row.get("rrev", 0)}, ensure_ascii=False)
 
     # ── 表情 → bot 开一轮（第二期） ───────────────────────────────────────────
 
@@ -619,7 +661,8 @@ class LiveKitChannel(Channel):
         if row is None:
             log.info("<react> %s → %s 没挂上: %s", emoji, line_id, err)
             return False
-        payload = app_react.line_payload(line_id, row.get("reactions") or {}, by_bot=True, hint=row.get("text", ""))
+        payload = app_react.line_payload(line_id, row.get("reactions") or {}, by_bot=True, hint=row.get("text", ""),
+                                         rrev=row.get("rrev"))
 
         async def _do(room) -> None:  # noqa: ANN001
             dest = _app_identities(room)
@@ -749,7 +792,7 @@ class LiveKitChannel(Channel):
     async def _reply(self, text: str, log: Optional[str] = None) -> None:
         """BotCore 自己跑这一轮时（没有通道接），回复回到 App 聊天框（bot 一侧）。
         `log`：这一轮的日志 id（`_make_msg` 那个闭包给）。"""
-        livekit_out.publish_reply_text(text, f"{int(time.time() * 1000):x}", source="app", log=log)
+        livekit_out.publish_reply_text(text, app_chat_shadow.new_line_body(), source="app", log=log)
 
     # ── 文字 ──────────────────────────────────────────────────────────────
 
@@ -1115,14 +1158,16 @@ class LiveKitChannel(Channel):
         content = _post_content(text, lines, app_files.header_suffix(atts), _hkt_now(), qblock)
         display = app_files.human_text(atts, text)
         seg = f"cca-{cid}"
-        if self._post(self._submit_post(content, display, atts, qprev, seg), "App 消息") is None:
-            return app_files.dumps({"ok": False, "error": "not_ready"})
+        # 先记影子、再交 bot（S8 第①步的内存那一半）：回包要带这一行的 oseq / trev / ts（S2）。
         # 影子的 text 只放正文（不拼引用）：引用丢了只是少一块显示，正文里不会混进 `>`（设计 §6）
-        app_chat_shadow.record(seg, "user", "app", display, atts=atts, quote=qprev)
+        row = app_chat_shadow.record(seg, "user", "app", display, atts=atts, quote=qprev, state="received")
+        if self._post(self._submit_post(content, display, atts, qprev, seg), "App 消息") is None:
+            app_chat_shadow.set_state(seg, "failed")
+            return app_files.dumps({"ok": False, "error": "not_ready"})
         self._publish_post_to_others(display, seg, atts, caller, qprev)
         log.info("App 消息 (cc.post) → bot (from=…%s): %d 个附件，%d 字%s", caller[-8:], len(atts), len(text),
                  f"，引用 {qprev['kind']} {qprev['id']}" if qprev else "")
-        return app_files.dumps({"ok": True, "id": seg})
+        return app_files.dumps(post_ack(seg, row))
 
     async def _submit_post(self, content: str, display: str, atts: list,
                            quote: Optional[dict] = None, seg: str = "") -> None:
@@ -1132,6 +1177,9 @@ class LiveKitChannel(Channel):
         if quote:
             msg.metadata["quote"] = quote     # 结构化引用（预览，无路径）：飞书回显那行「「引用 …」」用
         await self._core.submit_from_channel(msg, self)
+        # S8 的简化版：交给 BotCore 了就标 submitted（完整版要等拿到每用户锁、进 worker 之前，见设计稿 S8）
+        if seg:
+            app_chat_shadow.set_state(seg, "submitted")
 
     def _publish_post_to_others(self, line: str, seg: str, atts: list, sender: str,
                                 quote: Optional[dict] = None) -> None:
@@ -1143,13 +1191,14 @@ class LiveKitChannel(Channel):
                 return
             if quote:
                 await _publish_line_quote(room, seg, quote, dest)
+            extra = app_chat_shadow.attrs_for(seg)
             if atts:
-                await app_files.publish_atts_line(room, seg, line, atts, dest)
+                await app_files.publish_atts_line(room, seg, line, atts, dest, extra=extra)
                 return
             try:
                 await room.local_participant.send_text(
                     line, topic="lk.transcription", destination_identities=dest,
-                    attributes={"lk.transcription_final": "true", "lk.segment_id": seg})
+                    attributes={"lk.transcription_final": "true", "lk.segment_id": seg, **extra})
             except Exception as e:  # noqa: BLE001
                 log.warning("同步到其他设备的 App 失败 %s: %s", seg, e)
 

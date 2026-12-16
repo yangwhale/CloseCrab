@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import json as _json
 import logging
+import secrets
 import threading
 import time
 from typing import Callable, Optional
@@ -91,6 +92,38 @@ HISTORY_DEFAULT_LIMIT = 200
 HISTORY_MAX_LIMIT = 500
 #: LiveKit RPC 回包上限 15 KiB（15360 字节）。留 1.3 KB 余量给 JSON 外壳。
 HISTORY_BYTES_BUDGET = 14_000
+
+
+def new_line_body() -> str:
+    """一行的 id 主体（设计稿 app-chat-pipeline §0.1 / S1）：`<毫秒 hex>-<8 位随机 hex>`。
+
+    服务端起 id 的地方（`ccr-` / `ccm-` / `ccn-` / `ccu-` / `ccf-` 的主体、回复的 fid、飞书接手那一轮的合成消息 id）
+    一律用它：只有毫秒的写法同一毫秒两行会撞，撞了影子按同 id 覆盖、两条消息并成一条。
+    字符集 `[0-9a-f-]`、长 20 左右，满足 `app_files.valid_id`。"""
+    return f"{int(time.time() * 1000):x}-{secrets.token_hex(4)}"
+
+
+#: 用户行的状态（S8，设计稿 §4.7）。这一版只写 received（影子记下）和 submitted（交给 bot）。
+STATES = ("received", "submitted", "abandoned", "failed", "rejected", "deleted")
+
+
+def line_attrs(row: Optional[dict]) -> dict:
+    """影子行 → `lk.transcription` 的属性（S7）：`cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`，值都是字符串。
+    新 App 自写的接收器读它们；老 App 的 SDK 接收器忽略未知属性。没有行 ⇒ 空。"""
+    if not row:
+        return {}
+    out = {}
+    for k in ("oseq", "trev", "rrev"):
+        v = row.get(k)
+        if isinstance(v, int):
+            out[f"cc.{k}"] = str(v)
+    if row.get("ts") is not None:
+        out["cc.ts"] = f"{float(row['ts']):.3f}"
+    if isinstance(row.get("log"), str):
+        out["cc.log"] = row["log"]
+    if isinstance(row.get("state"), str):
+        out["cc.state"] = row["state"]
+    return out
 
 
 def source_of(origin: str) -> str:
@@ -152,11 +185,19 @@ class AppChatShadow:
 
     def record(self, line_id: str, side: str, source: str, text: str, *,
                voice_ref: str = "", log: Optional[str] = None,
-               atts: Optional[list] = None, quote: Optional[dict] = None) -> Optional[dict]:
-        """记一行。空文字 / 没 id 不记。返回记下的行（测试用）。永远不抛。
+               atts: Optional[list] = None, quote: Optional[dict] = None,
+               state: Optional[str] = None) -> Optional[dict]:
+        """记一行。空文字 / 没 id 不记。返回记下的行（副本）。永远不抛。
 
         `atts`：附件元数据（`app_files.public_att` 的输出）。这里再过一遍白名单键，
-        防止哪个调用方把带路径的内部 meta 直接塞进来。"""
+        防止哪个调用方把带路径的内部 meta 直接塞进来。
+
+        版本号（设计稿 §4.7 / S3）：
+          - `oseq` 第一次记这个 id 时的 seq，之后不变 —— App 按它排序；
+          - `trev` 最后一次改正文 / 状态时的 seq；`rrev` 最后一次改表情时的 seq（没点过表情为 0）；
+          - 同一个 id 再记：**合并**而不是整行重建 —— 附件、引用、`log`、首次时间 `ts` 只写一次（已有就保留），
+            表情保留；正文和状态没变就什么都不动（不拿新 seq，App 不用重拉）。
+          - `seq` 仍是同步游标：任何一组变了都拿新 seq、挪到最后，`since_seq` 增量补拉照旧拿得到。"""
         try:
             text = (text or "").strip()
             if not line_id or not text:
@@ -169,25 +210,58 @@ class AppChatShadow:
             if side not in SIDES:
                 _log.debug("影子：未知 side %r，按 bot 记", side)
                 side = "bot"
+            if state is not None and state not in STATES:
+                state = None
             source = source_of(source)
             now = self._clock()
             with self._lock:
-                row = {"id": str(line_id), "ts": round(now, 3), "side": side, "source": source,
-                       "text": text[:TEXT_MAX], "voice_ref": str(voice_ref or ""),
-                       "seq": self._next_seq(now)}
-                if log is not None:
-                    row["log"] = str(log)
-                clean_atts = _clean_atts(atts)
-                if clean_atts:
-                    row["atts"] = clean_atts
-                clean_quote = _clean_quote(quote)
-                if clean_quote:
-                    row["quote"] = clean_quote
-                # 同一个 id 再记一次时保留已经点过的表情（文字变了不该把表情冲掉）
-                for r in self._lines:
-                    if r["id"] == row["id"] and r.get("reactions"):
-                        row["reactions"] = dict(r["reactions"])
-                # 同一个 id 再记一次（文字变了）：挪到最后、拿新 seq，App 下次补拉能拿到新版
+                old = next((r for r in reversed(self._lines) if r["id"] == str(line_id)), None)
+                if old is not None:
+                    new_text = text[:TEXT_MAX]
+                    changed = new_text != old.get("text") or (state is not None and state != old.get("state"))
+                    row = dict(old)
+                    # 只写一次的组：已有就不动
+                    if log is not None and "log" not in row:
+                        row["log"] = str(log)
+                        changed = True
+                    if "atts" not in row:
+                        clean_atts = _clean_atts(atts)
+                        if clean_atts:
+                            row["atts"] = clean_atts
+                            changed = True
+                    if "quote" not in row:
+                        clean_quote = _clean_quote(quote)
+                        if clean_quote:
+                            row["quote"] = clean_quote
+                            changed = True
+                    if voice_ref and not row.get("voice_ref"):
+                        row["voice_ref"] = str(voice_ref)
+                        changed = True
+                    if not changed:
+                        return dict(old)
+                    seq = self._next_seq(now)
+                    if new_text != old.get("text") or (state is not None and state != old.get("state")):
+                        row["trev"] = seq
+                    row["text"] = new_text
+                    if state is not None:
+                        row["state"] = state
+                    row["seq"] = seq
+                else:
+                    seq = self._next_seq(now)
+                    row = {"id": str(line_id), "ts": round(now, 3), "side": side, "source": source,
+                           "text": text[:TEXT_MAX], "voice_ref": str(voice_ref or ""),
+                           "seq": seq, "oseq": seq, "trev": seq, "rrev": 0}
+                    if log is not None:
+                        row["log"] = str(log)
+                    clean_atts = _clean_atts(atts)
+                    if clean_atts:
+                        row["atts"] = clean_atts
+                    clean_quote = _clean_quote(quote)
+                    if clean_quote:
+                        row["quote"] = clean_quote
+                    if state is not None:
+                        row["state"] = state
+                # 拿了新 seq：挪到最后（`_lines` 按 seq 升序，`since_seq` 增量补拉靠它）
                 self._lines = [r for r in self._lines if r["id"] != row["id"]]
                 self._lines.append(row)
                 self._trim_locked(now)
@@ -196,10 +270,29 @@ class AppChatShadow:
                     for k in list(self._pending)[: len(self._pending) - _PENDING_MAX]:
                         del self._pending[k]
             self._wake.set()
-            return row
+            return dict(row)
         except Exception:   # noqa: BLE001 —— 影子是旁路，任何异常都不许冒到显示那边
             _log.warning("影子记一行失败", exc_info=True)
             return None
+
+    def set_state(self, line_id: str, state: str) -> Optional[dict]:
+        """改一行的状态（S8：received → submitted 等）。状态属于正文那一组（`trev` 跟着变）。没这行 / 状态没变 ⇒ 原样。"""
+        if state not in STATES:
+            return None
+        now = self._clock()
+        with self._lock:
+            row = next((r for r in reversed(self._lines) if r["id"] == line_id), None)
+            if row is None:
+                return None
+            if row.get("state") == state:
+                return dict(row)
+            seq = self._next_seq(now)
+            row = dict(row, state=state, trev=seq, seq=seq)
+            self._lines = [r for r in self._lines if r["id"] != line_id]
+            self._lines.append(row)
+            self._pending[line_id] = row
+        self._wake.set()
+        return dict(row)
 
     def _trim_locked(self, now: float) -> None:
         cutoff = now - KEEP_DAYS * 86400
@@ -254,6 +347,68 @@ class AppChatShadow:
         more = any(r["seq"] > last for r in lines)
         return {"ok": True, "lines": out, "more": more, "last_seq": last, "head_seq": head}
 
+    def latest(self, limit: int = HISTORY_DEFAULT_LIMIT, before_oseq: Optional[int] = None,
+               budget: int = HISTORY_BYTES_BUDGET) -> dict:
+        """`cc.history {mode: "latest"}` 的回包（S9）：按 (`oseq`, id) 从新往旧翻页，页内升序。
+
+        - 第一页不带 `before_oseq`；回包 `head_seq` ＝ 此刻最大 seq（快照），App 翻完后从它开始 `since_seq` 增量；
+        - `more` 为真 ⇒ 还有更老的，下一页带 `before_oseq` ＝ 这页最老一行的 `oseq`（回包 `oldest_oseq`）；
+        - 同号（老行补的 oseq 只到毫秒）按 id 排，翻页边界用 (`oseq`, id) 比较，不丢不重：
+          `before_oseq` 可以带上 `before_id`。
+        - 按 `budget` 字节截，单行超预算截短标 `cut`（同 `since`）。"""
+        try:
+            limit = int(limit or HISTORY_DEFAULT_LIMIT)
+        except (TypeError, ValueError):
+            limit = HISTORY_DEFAULT_LIMIT
+        limit = max(1, min(limit, HISTORY_MAX_LIMIT))
+        now = self._clock()
+        with self._lock:
+            self._trim_locked(now)
+            lines = list(self._lines)
+            head = self._last_seq
+
+        def key(r: dict) -> tuple:
+            return (int(r.get("oseq") or r["seq"]), r["id"])
+
+        ordered = sorted(lines, key=key, reverse=True)
+        if before_oseq is not None:
+            try:
+                b = (int(before_oseq[0]), str(before_oseq[1])) if isinstance(before_oseq, tuple) else (int(before_oseq), "\uffff")
+            except (TypeError, ValueError):
+                b = None
+            if b is not None:
+                ordered = [r for r in ordered if key(r) < b]
+        size = len(_dumps({"ok": True, "lines": [], "more": True, "head_seq": head,
+                           "oldest_oseq": head, "oldest_id": "x" * 40}))
+        page: list[dict] = []
+        for r in ordered[:limit]:
+            item = dict(r)
+            n = len(_dumps(item).encode("utf-8")) + 1
+            if size + n > budget:
+                if page:
+                    break
+                item = _cut_to_fit(item, budget - size - 1)
+                n = len(_dumps(item).encode("utf-8")) + 1
+            page.append(item)
+            size += n
+        more = len(ordered) > len(page)
+        page.reverse()
+        out = {"ok": True, "lines": page, "more": more, "head_seq": head}
+        if page:
+            out["oldest_oseq"] = key(page[0])[0]
+            out["oldest_id"] = page[0]["id"]
+        return out
+
+    def line_status(self, line_id: str) -> dict:
+        """`cc.line.get` 的影子那一半（S5）：有这行 ⇒ `{status: "line", line}`；没加载完 ⇒ `unknown`；都没有 ⇒ `gone`。
+        「正在处理的 cc.post」（`pending`）由通道那边先判。"""
+        row = self.get_line(line_id)
+        if row is not None:
+            return {"ok": True, "status": "line", "line": row}
+        if not self._loaded.is_set():
+            return {"ok": True, "status": "unknown"}
+        return {"ok": True, "status": "gone"}
+
     def get_line(self, line_id: str) -> Optional[dict]:
         """按段 id 取内存里的一行（副本）；没有返回 None。引用时按 id 取原文用（`app_quote.source_text`）。"""
         if not line_id:
@@ -288,7 +443,8 @@ class AppChatShadow:
             new = apply(row.get("reactions"), emoji, on, now)
             if new == (row.get("reactions") or {}):
                 return dict(row), ""
-            row = dict(row, seq=self._next_seq(now))
+            seq = self._next_seq(now)
+            row = dict(row, seq=seq, rrev=seq)
             if new:
                 row["reactions"] = new
             else:
@@ -330,6 +486,13 @@ class AppChatShadow:
                                 "side": r.get("side") or "bot", "source": r.get("source") or "feishu",
                                 "text": str(r.get("text") or "")[:TEXT_MAX],
                                 "voice_ref": str(r.get("voice_ref") or ""), "seq": r["seq"]})
+                    # 版本号（S3）：老行没有 ⇒ oseq 一次性补成 int(ts × 1000)，trev 补成 seq，rrev 补 0
+                    g = got[-1]
+                    g["oseq"] = r["oseq"] if isinstance(r.get("oseq"), int) else int(g["ts"] * 1000)
+                    g["trev"] = r["trev"] if isinstance(r.get("trev"), int) else r["seq"]
+                    g["rrev"] = r["rrev"] if isinstance(r.get("rrev"), int) else 0
+                    if r.get("state") in STATES:
+                        g["state"] = r["state"]
                     if isinstance(r.get("log"), str):
                         got[-1]["log"] = r["log"]
                     clean_atts = _clean_atts(r.get("atts"))
@@ -538,12 +701,30 @@ def reset() -> None:
 
 def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "",
            log: Optional[str] = None, atts: Optional[list] = None,
-           quote: Optional[dict] = None) -> Optional[dict]:
+           quote: Optional[dict] = None, state: Optional[str] = None) -> Optional[dict]:
     """【任意线程】记一行。没配置（这个 bot 没开 LiveKit）就什么都不做。"""
     s = _shadow
     if s is None:
         return None
-    return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log, atts=atts, quote=quote)
+    return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log, atts=atts, quote=quote,
+                    state=state)
+
+
+def set_state(line_id: str, state: str) -> Optional[dict]:
+    """【任意线程】见 `AppChatShadow.set_state`。没配置 → None。"""
+    s = _shadow
+    if s is None:
+        return None
+    try:
+        return s.set_state(line_id, state)
+    except Exception:  # noqa: BLE001
+        log.warning("影子改状态失败", exc_info=True)
+        return None
+
+
+def attrs_for(line_id: str) -> dict:
+    """【任意线程】这一行此刻的 `lk.transcription` 属性（`line_attrs`）。没配置 / 没这行 → 空。"""
+    return line_attrs(get_line(line_id))
 
 
 def get_line(line_id: str) -> Optional[dict]:
@@ -593,6 +774,15 @@ def register_history_rpc(room) -> None:  # noqa: ANN001
             req = {}
         if not s._loaded.is_set():
             await asyncio.get_running_loop().run_in_executor(None, s.wait_loaded, LOAD_WAIT)
+        if req.get("mode") == "latest":
+            bo = req.get("before_oseq")
+            before = None
+            if isinstance(bo, int) and not isinstance(bo, bool):
+                before = (bo, str(req["before_id"])) if isinstance(req.get("before_id"), str) else bo
+            resp = s.latest(req.get("limit", HISTORY_DEFAULT_LIMIT), before)
+            log.info("cc.history latest: before=%s → %d 行 more=%s (from=%s)", bo, len(resp["lines"]),
+                     resp["more"], getattr(data, "caller_identity", "?"))
+            return _dumps(resp)
         resp = s.since(req.get("since_seq", 0), req.get("limit", HISTORY_DEFAULT_LIMIT))
         log.info("cc.history: since=%s → %d 行 more=%s (from=%s)", req.get("since_seq", 0),
                  len(resp["lines"]), resp["more"], getattr(data, "caller_identity", "?"))

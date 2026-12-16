@@ -205,7 +205,7 @@ def test_stt_failed_or_raises_is_told_not_swallowed():
             assert env.feishu.calls == [] and env.handled == [] and env.feishu.spoken == []
             assert any("没识别出来" in t for _, t in env.feishu.sent)
             assert env.vc.said[0][0] == L._VOICE_FAIL_SPOKEN               # 带情绪标签才会被念
-            assert re.fullmatch(r"[0-9a-f]+", env.vc.said[0][1])          # 正式那一档（带 fid）
+            assert re.fullmatch(r"[0-9a-f]+-[0-9a-f]{8}", env.vc.said[0][1])          # 正式那一档（带 fid）
             assert env.feishu.speech[0][:3] == ("ou_chris", L._VOICE_FAIL_SPOKEN, env.vc.said[0][1])
             assert env.wait(lambda: not os.path.exists(stt.paths[0][0]))
         finally:

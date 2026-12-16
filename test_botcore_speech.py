@@ -79,7 +79,7 @@ def test_voice_mode_speaks_whole_reply():
     (route, ch), vc = _run(go)
     assert route == "player"
     assert [t for t, _ in vc.said] == ["[casually] 好的。\n\n[casually] > 🔊 搞定"]
-    assert re.fullmatch(r"[0-9a-f]+", vc.said[0][1])               # 正式回复：带 fid
+    assert re.fullmatch(r"[0-9a-f]+-[0-9a-f]{8}", vc.said[0][1])               # 正式回复：带 fid
     assert ch.speech == [("ou_x", vc.said[0][0], vc.said[0][1], False)]
 
 
