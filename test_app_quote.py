@@ -127,7 +127,7 @@ def test_post_text_quote_full_text_from_shadow(store, room, shadow):
     try:
         r = _post(env, {"cid": "q1", "text": "这个很好，再把表格加一列显存", "atts": [],
                         "quote": _bot_q(text="方案 B 的显存估算是 92 GB，…（App 截过）")})
-        assert r == {"ok": True, "id": "cca-q1"}
+        assert {k: r[k] for k in ("ok", "id")} == {"ok": True, "id": "cca-q1"} and isinstance(r.get("oseq"), int)
         assert env.wait(lambda: env.feishu.calls)
         content = env.feishu.calls[0][2]
         lines = content.split("\n")
@@ -360,7 +360,7 @@ def test_caps_attribute_written_on_connect():
                 got.update(d)
         room = types.SimpleNamespace(local_participant=LP())
         _run(env.lk._publish_caps(room))
-        assert got == {"cc.caps": '["quote","react"]'}   # react：表情回应（2026-12-16，test_app_react.py）
+        assert got == {"cc.caps": '["quote","react","pipeline2"]'}   # react：表情回应（2026-12-16，test_app_react.py）
         assert "quote" in json.loads(got[Q.CAPS_ATTR])
     finally:
         env.close()

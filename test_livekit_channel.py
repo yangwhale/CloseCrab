@@ -407,7 +407,7 @@ def test_livekit_reply_publishes_to_app(monkeypatch):
     monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
     ch = L.LiveKitChannel(types.SimpleNamespace(loop=None))
     asyncio.run(ch._reply("[casually] 好"))
-    assert got and got[0][0] == "[casually] 好" and re.fullmatch(r"[0-9a-f]+", got[0][1])
+    assert got and got[0][0] == "[casually] 好" and re.fullmatch(r"[0-9a-f]+-[0-9a-f]{8}", got[0][1])
 
 
 def test_livekit_reply_carries_turn_log(monkeypatch):

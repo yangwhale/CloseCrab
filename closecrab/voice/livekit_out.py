@@ -905,12 +905,13 @@ def publish_reply_text(text: str, fid: str, source: str = "voice", *,
     line = _reply_line(text)
     if not line:
         return
-    app_chat_shadow.record(f"ccr-{fid}", "bot", source, line, log=log)
+    row = app_chat_shadow.record(f"ccr-{fid}", "bot", source, line, log=log)
     if not _connected or _loop is None or _loop.is_closed():
         return
     attrs = {"lk.transcription_final": "true", "lk.segment_id": f"ccr-{fid}"}
     if log is not None:
         attrs["cc.log"] = str(log)
+    attrs.update(app_chat_shadow.line_attrs(row))   # S7
     meta = _json.dumps(reply_meta_payload(fid, log, queued), ensure_ascii=False,
                       separators=(",", ":")).encode("utf-8")
 

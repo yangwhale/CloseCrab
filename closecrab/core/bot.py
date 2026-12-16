@@ -463,7 +463,8 @@ class BotCore:
         text = keep_tagged_paragraphs_for_tts(text)
         if not text or not text.strip():
             return ""
-        fid = f"{int(_time.time() * 1000):x}"  # 这次播报的 buffer 标识 (落盘 + 重播)
+        from ..voice.app_chat_shadow import new_line_body
+        fid = new_line_body()  # 这次播报的 buffer 标识 (落盘 + 重播)；毫秒 ＋ 随机，同一毫秒两段不撞（S1）
         # 这段回复属于哪一轮（`_handle_message_locked` 记在消息上）。不是某一轮的回复
         # （后台子 agent 跑完的回报、提示）就是空串 —— App 认作「不属于任何一轮」，不拿它去猜。
         turn_log = str((msg.metadata.get("turn_log") if msg is not None else "") or "")

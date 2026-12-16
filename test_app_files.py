@@ -259,7 +259,7 @@ def test_post_merges_text_and_atts_into_one_message(store, room, shadow):
         _run(env.lk._deliver_file_up(Reader(b"%PDF-1.4" + b"x" * 3000, ATT2, name="r.pdf",
                                             mime="application/pdf", attrs={"kind": "file"}), GOOD))
         r = _post(env, {"cid": "c1", "text": " 帮我看看 ", "atts": [ATT1, ATT2]})
-        assert r == {"ok": True, "id": "cca-c1"}
+        assert {k: r[k] for k in ("ok", "id")} == {"ok": True, "id": "cca-c1"} and isinstance(r.get("oseq"), int)
         assert env.wait(lambda: len(env.handled) == 1)
         msg = env.handled[0]
         m1, m2 = AF.find_meta(ATT1), AF.find_meta(ATT2)
@@ -356,8 +356,8 @@ def test_post_same_cid_is_idempotent_but_missing_can_retry(store, room, shadow, 
     try:
         assert _post(env, {"cid": "c7", "atts": [ATT1]})["error"] == "missing"
         _run(env.lk._deliver_file_up(Reader(b"y" * 100, ATT1, name="y.txt"), GOOD))
-        assert _post(env, {"cid": "c7", "atts": [ATT1]}) == {"ok": True, "id": "cca-c7"}
-        assert _post(env, {"cid": "c7", "atts": [ATT1]}) == {"ok": True, "id": "cca-c7"}
+        assert {k: v for k, v in _post(env, {"cid": "c7", "atts": [ATT1]}).items() if k in ("ok", "id")} == {"ok": True, "id": "cca-c7"}
+        assert {k: v for k, v in _post(env, {"cid": "c7", "atts": [ATT1]}).items() if k in ("ok", "id")} == {"ok": True, "id": "cca-c7"}
         time.sleep(0.3)
         assert len(env.handled) == 1, "重试不该交第二遍"
     finally:
