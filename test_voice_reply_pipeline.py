@@ -188,6 +188,8 @@ def side(monkeypatch, tmp_path):
         return o
 
     monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path))
+    from closecrab.voice import app_audio as _AA
+    monkeypatch.setattr(_AA, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 「没合成」的记录别写进真目录
     monkeypatch.setattr(D, "_get_persistent_source", lambda: None)
     monkeypatch.setattr(D, "_maybe_gc_buf_dir", lambda: None)
     monkeypatch.setattr(D, "_maybe_gc_tts_cache", lambda: None)

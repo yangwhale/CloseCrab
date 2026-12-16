@@ -40,6 +40,17 @@ RPC `cc.audio`（注册在 `<房间>-speaker` 上，App 调）：入参 `{"kind"
 - 找得到：回 `{"ok": true, "kind", "ref", "mime", "bytes"}`，**然后**用字节流把整段发给调用方：
   topic `cc.audio`，名字 `<ref><后缀>`，attributes `kind` / `ref` / `mime`，`destination_identities = [调用方]`。
 - 找不到 / 过期：`{"ok": false, "kind", "ref", "error": "expired"}`；参数不对 `error: "bad_request"`。
+- **这段回复从来没合成成功**（2026-12-16）：`{"ok": false, "kind": "reply", "ref", "error": "not_synthesized",
+  "can_regen": true}`。以前也回 `expired`，App 上写「音频已过期」—— 误导：不是过期，是根本没合成出来
+  （例：Gemini 对太短的首批回 0 字节、兜底也没救回来，按 12-15 的规矩不推半截、重播缓存删掉）。
+  合成失败时 sidecar 调 `note_unsynthesized` 记一笔（`UNSYNTH_DIR/<fid>.json`，带原文，留 7 天），
+  `cc.audio` 据此分清；记录过了 7 天（跟重播缓存同寿）就回 `expired`。老 App 不认这个错误码 → 当「没取到」处理。
+
+RPC `cc.audio.regen`（2026-12-16）：入参同 `cc.audio`（只收 `kind = "reply"`）。让服务端拿记下的原文**现合成一次**：
+- 立刻回 `{"ok": true, "kind", "ref", "pending": true}`（合成要几秒到几十秒，RPC 等不了），合成完整了写进
+  重播缓存、清掉记录，再用跟 `cc.audio` **同一个字节流**（topic `cc.audio`）发给调用方；合成不全就什么都不发，
+  App 等超时回到「语音没生成」。
+- 重播缓存本来就在：等同 `cc.audio`（回 ok ＋ 字节数，马上发）。没有记录（不知道原文）：`expired`。
 
 RPC 回包 15 KiB 装不下音频，所以音频走字节流、RPC 只回执（跟 `cc.voice` 不回执是反过来的原因）。
 音频**不进 Firestore**。不在这一层鉴权（同 `cc.playback.*`：能进房间就是拿过 bot 签的 token）。
@@ -80,6 +91,12 @@ _MIME_BY_SUFFIX = {
     ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".wav": "audio/wav",
     ".webm": "audio/webm", ".mp3": "audio/mpeg", ".flac": "audio/flac",
 }
+
+#: 没合成出来的回复（12-16）：一个 fid 一个小 JSON（`{"text", "why", "ts"}`），留 7 天（跟重播缓存同寿）、最多 500 个。
+UNSYNTH_DIR = os.path.expanduser("~/.closecrab/reply-unsynth")
+UNSYNTH_KEEP_DAYS = 7
+UNSYNTH_KEEP_MAX = 500
+REGEN_RPC = "cc.audio.regen"
 
 _room_name: Optional[str] = None
 _lock = threading.Lock()
@@ -245,6 +262,94 @@ def load(kind: str, ref: str) -> Optional[tuple[bytes, str, str]]:
     return None
 
 
+# ── 没合成出来的回复：记一笔，`cc.audio` 才分得清「没合成」和「过期」 ──────────
+
+def _unsynth_path(fid: str, root: Optional[str] = None) -> Optional[str]:
+    if not valid_ref(fid):
+        return None
+    return os.path.join(root or UNSYNTH_DIR, f"{fid}.json")
+
+
+def note_unsynthesized(fid: str, text: str, why: str = "", *, root: Optional[str] = None,
+                       now: Optional[float] = None) -> bool:
+    """【阻塞，很快】记下「这段回复没合成出来」（带原文，`cc.audio.regen` 用）。永远不抛。"""
+    p = _unsynth_path(fid, root)
+    if p is None:
+        return False
+    try:
+        d = os.path.dirname(p)
+        os.makedirs(d, exist_ok=True)
+        rec = {"text": text or "", "why": why or "", "ts": time.time() if now is None else now}
+        tmp = p + ".part"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(rec, f, ensure_ascii=False)
+        os.replace(tmp, p)
+        _prune_unsynth(d, now=now)
+        log.info("记下没合成出来的回复 fid=%s（%s，%d 字）", fid, why or "?", len(text or ""))
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("记没合成的回复失败 fid=%s: %s", fid, e)
+        return False
+
+
+def unsynthesized(fid: str, *, root: Optional[str] = None, now: Optional[float] = None) -> Optional[dict]:
+    """这段回复有没有「没合成出来」的记录（7 天内）；有就返回 `{"text", "why", "ts"}`。"""
+    p = _unsynth_path(fid, root)
+    if p is None:
+        return None
+    try:
+        with open(p, encoding="utf-8") as f:
+            rec = _json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict):
+        return None
+    cutoff = (time.time() if now is None else now) - UNSYNTH_KEEP_DAYS * 86400
+    if float(rec.get("ts") or 0) < cutoff:
+        return None
+    return rec
+
+
+def clear_unsynthesized(fid: str, *, root: Optional[str] = None) -> None:
+    """这段后来合成好了（重新生成成功 / 重播缓存写好了）：记录删掉。"""
+    p = _unsynth_path(fid, root)
+    if p is None:
+        return
+    try:
+        os.unlink(p)
+        log.info("没合成的记录清掉 fid=%s（已经有完整音频了）", fid)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("清没合成的记录失败 fid=%s: %s", fid, e)
+
+
+def _prune_unsynth(d: str, *, now: Optional[float] = None) -> None:
+    now = time.time() if now is None else now
+    cutoff = now - UNSYNTH_KEEP_DAYS * 86400
+    try:
+        files = sorted(((e.stat().st_mtime, e.path) for e in os.scandir(d)
+                        if e.is_file() and e.name.endswith(".json")), reverse=True)
+    except OSError:
+        return
+    for i, (mtime, path) in enumerate(files):
+        if i >= UNSYNTH_KEEP_MAX or mtime < cutoff:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def missing_error(kind: str, ref: str) -> dict:
+    """取不到时回什么：回复没合成过 → `not_synthesized`（带 `can_regen`），其余 `expired`。"""
+    if kind == "reply":
+        rec = unsynthesized(ref)
+        if rec is not None:
+            return {"ok": False, "kind": kind, "ref": ref, "error": "not_synthesized",
+                    "can_regen": bool(rec.get("text"))}
+    return {"ok": False, "kind": kind, "ref": ref, "error": "expired"}
+
+
 # ── RPC ＋ 字节流 ─────────────────────────────────────────────────────────
 
 def _dumps(obj) -> str:  # noqa: ANN001
@@ -296,17 +401,90 @@ def register_audio_rpc(room) -> None:  # noqa: ANN001
         caller = str(getattr(data, "caller_identity", "") or "")
         got = await asyncio.get_running_loop().run_in_executor(None, load, kind, ref)
         if got is None or not caller:
-            log.info("cc.audio %s/%s 不可用 (from=%s)", kind, ref, caller or "?")
-            return _dumps({"ok": False, "kind": kind, "ref": ref, "error": "expired"})
+            miss = await asyncio.get_running_loop().run_in_executor(None, missing_error, kind, ref)
+            log.info("cc.audio %s/%s 不可用: %s (from=%s)", kind, ref, miss["error"], caller or "?")
+            return _dumps(miss)
         blob, mime, suffix = got
         # 先回执再发：RPC 有超时，大段音频发完再回会超。App 收到 ok 之后等字节流。
-        task = asyncio.get_running_loop().create_task(_send(room, caller, kind, ref, blob, mime, suffix))
-        _send_tasks.add(task)
-        task.add_done_callback(_send_tasks.discard)
+        _spawn(_send(room, caller, kind, ref, blob, mime, suffix))
         return _dumps({"ok": True, "kind": kind, "ref": ref, "mime": mime, "bytes": len(blob)})
 
+    async def _regen(data) -> str:  # noqa: ANN001
+        req = parse_request(getattr(data, "payload", ""))
+        if req is None or req[0] != "reply":
+            return _dumps({"ok": False, "error": "bad_request"})
+        kind, ref = req
+        caller = str(getattr(data, "caller_identity", "") or "")
+        if not caller:
+            return _dumps({"ok": False, "kind": kind, "ref": ref, "error": "bad_request"})
+        loop = asyncio.get_running_loop()
+        got = await loop.run_in_executor(None, load, kind, ref)
+        if got is not None:                 # 已经有了（别的设备刚重新生成过）：等同 cc.audio
+            blob, mime, suffix = got
+            _spawn(_send(room, caller, kind, ref, blob, mime, suffix))
+            return _dumps({"ok": True, "kind": kind, "ref": ref, "mime": mime, "bytes": len(blob)})
+        rec = await loop.run_in_executor(None, unsynthesized, ref)
+        if rec is None or not rec.get("text"):
+            log.info("cc.audio.regen %s 不知道原文（没有记录 / 过期），回 expired (from=%s)", ref, caller)
+            return _dumps({"ok": False, "kind": kind, "ref": ref, "error": "expired"})
+        _regen_waiters.setdefault(ref, set()).add(caller)
+        if ref not in _regen_inflight:
+            _regen_inflight.add(ref)
+            _spawn(_regen_and_send(room, ref, rec["text"]))
+        return _dumps({"ok": True, "kind": kind, "ref": ref, "pending": True})
+
+    for name, fn in ((AUDIO_RPC, _audio), (REGEN_RPC, _regen)):
+        try:
+            room.local_participant.register_rpc_method(name, fn)
+            log.info("历史音频 RPC 已注册: %s", name)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", name)
+
+
+def _spawn(coro) -> None:  # noqa: ANN001
+    task = asyncio.get_running_loop().create_task(coro)
+    _send_tasks.add(task)
+    task.add_done_callback(_send_tasks.discard)
+
+
+#: 正在重新生成的 fid（同一段同时只合成一次）；等着它的调用方（合成完逐个发）。
+_regen_inflight: set = set()
+_regen_waiters: dict = {}
+
+
+async def _synthesize_reply(text: str) -> bytes:
+    """重新生成用的合成函数（测试里换成假的）：完整合成出来才返回 PCM，缺字返回 b""。"""
+    from . import discord_voice_sidecar
+    return await discord_voice_sidecar.regenerate_reply_pcm(text)
+
+
+async def _regen_and_send(room, fid: str, text: str) -> None:  # noqa: ANN001
+    """现合成一次 → 写重播缓存 → 清记录 → 编 m4a → 用 `cc.audio` 字节流发给等着的每个调用方。"""
+    t0 = time.monotonic()
     try:
-        room.local_participant.register_rpc_method(AUDIO_RPC, _audio)
-        log.info("历史音频 RPC 已注册: %s", AUDIO_RPC)
-    except Exception:
-        log.exception("注册 RPC 失败: %s", AUDIO_RPC)
+        try:
+            pcm = await _synthesize_reply(text)
+        except Exception as e:  # noqa: BLE001
+            log.warning("重新生成失败 fid=%s: %s", fid, e)
+            pcm = b""
+        loop = asyncio.get_running_loop()
+        if not pcm:
+            log.warning("重新生成没合成全 fid=%s（%d 字，%.1fs）：不发，App 等超时后仍显示「语音没生成」",
+                        fid, len(text), time.monotonic() - t0)
+            await loop.run_in_executor(None, note_unsynthesized, fid, text, "重新生成也没合成全")
+            return
+        from . import discord_voice_sidecar
+        await loop.run_in_executor(None, discord_voice_sidecar._write_buf_file, fid, pcm)
+        await loop.run_in_executor(None, clear_unsynthesized, fid)
+        got = await loop.run_in_executor(None, load, "reply", fid)
+        if got is None:
+            log.warning("重新生成 fid=%s 合成好了但编码失败", fid)
+            return
+        blob, mime, suffix = got
+        log.info("重新生成好了 fid=%s：%.1fs 音频，用时 %.1fs，发给 %d 个设备", fid,
+                 len(pcm) / (48000 * 4), time.monotonic() - t0, len(_regen_waiters.get(fid, ())))
+        for dest in sorted(_regen_waiters.get(fid, ())):
+            await _send(room, dest, "reply", fid, blob, mime, suffix)
+    finally:
+        _regen_inflight.discard(fid)
+        _regen_waiters.pop(fid, None)

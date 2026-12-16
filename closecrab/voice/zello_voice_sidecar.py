@@ -927,8 +927,7 @@ class ZelloPlayer:
 
 async def _speak_consumer():
     from .discord_voice_sidecar import (
-        _gemini_tts_stream, _qwen3_tts_stream, _cloud_tts_stream,
-        _split_by_emotion, _set_progress,
+        _gemini_tts_stream, _cloud_tts_stream, _set_progress,
     )
     player = _player
     while True:
@@ -946,9 +945,8 @@ async def _speak_consumer():
             player.stream_timeout = 3.0  # TTS 进行中：批间间隔最多 ~2s，3s 够且不跨消息
             t0 = time.monotonic()
             fid = item.fid or f"{int(time.time() * 1000):x}"
-            from .discord_voice_sidecar import _tts_backend_override
-            tts_backend = (_tts_backend_override()
-                           or os.environ.get("DISCORD_TTS_BACKEND", "gemini"))
+            from .discord_voice_sidecar import _resolve_tts_backend
+            tts_backend = _resolve_tts_backend()
             wrote = 0
             t_first = None
             buf_f = None
@@ -959,32 +957,17 @@ async def _speak_consumer():
             except Exception:
                 pass
 
-            if tts_backend == "qwen3":
-                state = None
-                for instruct, seg_text in _split_by_emotion(item.text):
-                    async for pcm24 in _qwen3_tts_stream(seg_text, instructions=instruct):
-                        if t_first is None:
-                            t_first = time.monotonic()
-                            log.info("Zello TTS TTFB: %.0fms, %s",
-                                     (t_first - t0) * 1000, item.text[:40])
-                        pcm48, state = audioop.ratecv(pcm24, 2, 1, 24000, 48000, state)
-                        stereo = audioop.tostereo(pcm48, 2, 1, 1)
-                        player.write(stereo)
-                        wrote += len(stereo)
-                        if buf_f:
-                            buf_f.write(stereo)
-            else:
-                tts_stream = (_cloud_tts_stream(item.text) if tts_backend == "cloud_tts"
-                              else _gemini_tts_stream(item.text))
-                async for stereo in tts_stream:
-                    if t_first is None:
-                        t_first = time.monotonic()
-                        log.info("Zello TTS TTFB: %.0fms, %s",
-                                 (t_first - t0) * 1000, item.text[:40])
-                    player.write(stereo)
-                    wrote += len(stereo)
-                    if buf_f:
-                        buf_f.write(stereo)
+            tts_stream = (_cloud_tts_stream(item.text) if tts_backend == "cloud_tts"
+                          else _gemini_tts_stream(item.text))
+            async for stereo in tts_stream:
+                if t_first is None:
+                    t_first = time.monotonic()
+                    log.info("Zello TTS TTFB: %.0fms, %s",
+                             (t_first - t0) * 1000, item.text[:40])
+                player.write(stereo)
+                wrote += len(stereo)
+                if buf_f:
+                    buf_f.write(stereo)
 
             if buf_f:
                 try: buf_f.close()

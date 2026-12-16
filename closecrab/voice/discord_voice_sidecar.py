@@ -302,7 +302,7 @@ class _SpeakItem:
     fid: str = ""
     is_reply: bool = False  # True = 最终回复 (fid 非空), False = hint/opener
     enqueue_time: float = 0.0  # monotonic 入队时间，测排队延迟
-    backend: str = ""  # 指定 TTS 后端 (qwen3/gemini/cloud_tts)，空=用默认
+    backend: str = ""  # 指定 TTS 后端 (gemini/cloud_tts；老的 qwen3 当 gemini)，空=用默认
     # 2026-12-14：正式回复一入队就交给合成流水线（`tts_pipeline`），这里挂着它的合成任务。
     # 轮到它播时直接读任务里的块：还在合成就边读边播（首字延迟不变），合成完了就一口气喂。
     job: object = None
@@ -1287,6 +1287,22 @@ _SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?；;…])\s*|\n+")  # 句末标点
 _SOLO_UNTIL_CHARS = 30    # 开头逐句单播, 累计播够这么多字之前每句独立成批(首字最快)
 _MAX_BATCH_CHARS = 300    # 硬上限: 再大只是徒增吞尾概率, 换不到连续性
 _MIN_BATCH_CHARS = 40     # 硬下限: 每批都有 ~0.6s 固定开销, 切太碎总时间反而更长
+# ⛔ 2026-12-16「音频已过期」那几次的根因：**一批里能念出来的字太少，Gemini TTS 回 0 字节**。
+#   回复以「[thinking] 能起。」开头，逐句单播把它单独切成首批（14 字，能念的只有 3 个字），
+#   Gemini 连回 0 字节 —— 而且**同一段文本重试永远是 0 字节**：11-20〜12-16 四份日志里
+#   首次就回 0 字节的批 132 个，靠原样重试救回来的 **0 个**。实测（12-16，gemini-3.1-flash-tts-preview）：
+#   「[thinking] 能起。」三次全空、去掉标签的「能起。」三次都有声、并上下一句也都有声；
+#   「[thinking] 好，以后都按这个口径」（10 个字）空，12 个字起有声。按批长统计（含标签）：
+#   ≤10 字 18% 回 0 字节、11–13 字 12.5%、14–15 字 3.7%，16 字以上 ≤2.4%、41 字以上 ≤0.2%。
+#   ⇒ 单播的那几批「能念出来的字」不到 `_MIN_SOLO_SPEAKABLE` 就并上下一句（标签、标点、空白不算字）。
+#   首字不会因此变慢：12-04 起（3.1 preview）首批 TTFB 跟字数无关，14–20 字中位 660ms、61–100 字也是 663ms。
+_MIN_SOLO_SPEAKABLE = 12
+_NON_SPEAKABLE_RE = re.compile(r"\[[A-Za-z][A-Za-z _-]*\]|[\W_]")
+
+
+def _speakable_len(s: str) -> int:
+    """一段文字里**能念出来的**字数：去掉情绪标签（`[thinking]`）、标点、空白之后还剩几个字符。"""
+    return len(_NON_SPEAKABLE_RE.sub("", s or ""))
 # ⚠️ 上限这里原来写「远低于 ~500c 吞尾阈值」—— 那条假设 2026-09-15 被证伪:
 #   实测 **260c 的批照样被截断**(只出 37.4s 就 finish=OTHER)。所以吞尾不是一条
 #   固定的字数线，压低 _MAX_BATCH_CHARS 只能降低概率、换来更多接缝，堵不死。
@@ -1376,13 +1392,20 @@ def _plan_tts_batches(cleaned: str):
         # 第一批之前还没开始播，不消耗 lead —— 播放是它到了才起步的。
         lead = max(0.0, lead - (gen if batches else 0.0)) + audio
 
-    # 阶段1: 逐句单播, 直到累计字数够 cushion（首字最快）
+    # 阶段1: 逐句单播, 直到累计字数够 cushion（首字最快）。
+    # 能念的字不到 _MIN_SOLO_SPEAKABLE 的句子并上下一句再成批（太短 Gemini 回 0 字节，12-16）。
     acc = 0
+    solo: list[str] = []
     while i < len(sents) and acc < _SOLO_UNTIL_CHARS:
-        batches.append(sents[i])
-        acc += len(sents[i])
-        _account(len(sents[i]))
+        solo.append(sents[i])
         i += 1
+        if i < len(sents) and _speakable_len("".join(solo)) < _MIN_SOLO_SPEAKABLE:
+            continue
+        piece = "".join(solo)
+        solo = []
+        batches.append(piece)
+        acc += len(piece)
+        _account(len(piece))
 
     # 阶段2: 按 lead 自适应
     cur: list[str] = []
@@ -1400,6 +1423,10 @@ def _plan_tts_batches(cleaned: str):
             cur_n += len(s)
     if cur:
         batches.append("".join(cur))
+    # 最后一批太短（「好的。」/ 一个落单的「）」）同样会回 0 字节：并进前一批。
+    if len(batches) >= 2 and _speakable_len(batches[-1]) < _MIN_SOLO_SPEAKABLE:
+        tail = batches.pop()
+        batches[-1] += tail
     return batches
 
 
@@ -1418,11 +1445,26 @@ def _batch_cap_for_lead(lead_s: float) -> int:
 
 _MAX_SPLIT_DEPTH = 3   # 劈开重合成的最大层数: 300c → 150 → 75 → 38, 再劈没意义
 
+#: 一批 Gemini 回 0 字节、而且能念的字不超过这么多：不原样重试（原样重试从来没救回来过，见
+#: `_MIN_SOLO_SPEAKABLE` 那段），`_generate_batch_pcm` 回 `_EMPTY_MERGE`，由 `_gemini_tts_stream`
+#: 并到下一批重合成。长批回 0 字节极少（41 字以上 ≤0.2%），并进去会撑大下一批，不并。
+_MERGE_ON_EMPTY_MAX_SPEAKABLE = 40
+#: `_generate_batch_pcm` 的 finish 标记：这批 0 字节、要并到下一批（调用方没给下一批时不会回这个）。
+_EMPTY_MERGE = "empty-merge"
+#: `_generate_batch_pcm` 的 finish 标记：Gemini 合成不出来，用 Cloud TTS 兜底念的。
+_FALLBACK_FINISH = "cloud-tts-fallback"
+
+
+def _strip_emotion_tags(text: str) -> str:
+    """去掉情绪标签（`[thinking]` 等）。0 字节时换一种输入再试用：实测「[thinking] 能起。」回 0 字节、
+    「能起。」有声（12-16）。"""
+    return _EMOTION_TAG_RE.sub("", text or "").strip()
+
 
 def _is_truncated_finish(fin) -> bool:
     """finish_reason 表示「模型中途放弃」而不是「正常说完」。"""
     s = str(fin or "")
-    if not s or s in ("Qwen3-fallback", "cache", "STOP"):
+    if not s or s in (_FALLBACK_FINISH, "cache", "STOP", _EMPTY_MERGE):
         return False
     return not s.upper().endswith("STOP")
 
@@ -1454,8 +1496,14 @@ def _split_batch_text(batch: str):
 _tts_client_per_loop: dict = {}  # per-event-loop genai client (aiohttp session 绑定 loop)
 
 async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
-                              idx: int, total: int, depth: int = 0) -> tuple[bytes, str]:
-    """生成单个 batch 的完整 48kHz stereo PCM (含缓存检查 + retry + Qwen3 fallback)。"""
+                              idx: int, total: int, depth: int = 0,
+                              merge_ok: bool = False) -> tuple[bytes, str]:
+    """生成单个 batch 的完整 48kHz stereo PCM (含缓存检查 + retry + Cloud TTS 兜底)。
+
+    Gemini 回 0 字节时**不原样重试**（同一段文本重试从来没救回来过，见 `_MIN_SOLO_SPEAKABLE`）：
+    - `merge_ok`（后面还有下一批）而且这批短 → 立刻回 `(b"", _EMPTY_MERGE)`，调用方并到下一批重合成；
+    - 否则去掉情绪标签再试一次（换了输入才有意义），还不行走 Cloud TTS 兜底。
+    出异常（网络 / 限流）照旧原样重试。"""
     cached = _cache_get_pcm(batch, voice)
     if cached is not None:
         log.info("TTS 批 #%d/%d: cache hit (%dc → %.1fs)",
@@ -1466,15 +1514,16 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
     chunks_24k = []
     last_finish = None
     max_retries = 2
+    req_text = batch          # 0 字节后换成去掉标签的版本再试
     for attempt in range(max_retries + 1):
         try:
             _t_api = _t_mod.monotonic()
             log.info("TTS API 调用 (prefetch): 批 #%d/%d, %dc, attempt %d",
-                     idx, total, len(batch), attempt + 1)
-            tts_pipeline.beat(f"批 #{idx}/{total} {len(batch)}c 调 API（第 {attempt + 1} 次, depth {depth}）")
+                     idx, total, len(req_text), attempt + 1)
+            tts_pipeline.beat(f"批 #{idx}/{total} {len(req_text)}c 调 API（第 {attempt + 1} 次, depth {depth}）")
             stream = await client.aio.models.generate_content_stream(
-                model=model, contents=batch,
-                config=config_for_text(config, batch, model),
+                model=model, contents=req_text,
+                config=config_for_text(config, req_text, model),
             )
             _t_first_chunk = None
             async for chunk in stream:
@@ -1551,11 +1600,20 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
                 # 重试用尽：残缺的还是播出去（有总比没有强），但下面**不写缓存**
                 log.error("TTS 批 #%d/%d 重试用尽仍截断，本批将缺一截", idx, total)
                 break
-            log.warning("TTS 批 #%d/%d Gemini 返回 0 字节 (%.0fms, finish=%s), retry %d/%d",
+            log.warning("TTS 批 #%d/%d Gemini 返回 0 字节 (%.0fms, finish=%s, %dc, 能念 %d 字)",
                         idx, total, (_t_mod.monotonic() - _t_api) * 1000,
-                        last_finish, attempt + 1, max_retries)
-            if attempt < max_retries:
-                await asyncio.sleep(1 + attempt)
+                        last_finish, len(req_text), _speakable_len(req_text))
+            if merge_ok and _speakable_len(batch) <= _MERGE_ON_EMPTY_MAX_SPEAKABLE:
+                log.warning("TTS 批 #%d/%d 太短合成不出来，并到下一批重合成（不原样重试）", idx, total)
+                tts_pipeline.beat(f"批 #{idx}/{total} 0 字节，并到下一批")
+                return b"", _EMPTY_MERGE
+            alt = _strip_emotion_tags(req_text)
+            if alt and alt != req_text and attempt < max_retries:
+                log.warning("TTS 批 #%d/%d 去掉情绪标签再试: %dc → %dc", idx, total, len(req_text), len(alt))
+                req_text = alt
+                last_finish = None
+                continue
+            break                     # 同一段文本原样重试没用：直接兜底
         except Exception as exc:
             if attempt < max_retries:
                 log.warning("TTS 批 #%d/%d 失败(%.0fms, retry %d/%d): %s",
@@ -1564,18 +1622,15 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
                 tts_pipeline.beat(f"批 #{idx}/{total} 出错重试")
                 await asyncio.sleep(1 + attempt)
             else:
-                log.error("TTS 批 #%d/%d Gemini 最终失败 (%.0fms), fallback Qwen3 (%dc)",
+                log.error("TTS 批 #%d/%d Gemini 最终失败 (%.0fms), 兜底 Cloud TTS (%dc)",
                           idx, total, (_t_mod.monotonic() - _t_api) * 1000, len(batch))
     if not chunks_24k:
-        try:
-            log.info("TTS 批 #%d/%d fallback → Qwen3 (%dc)", idx, total, len(batch))
-            tts_pipeline.beat(f"批 #{idx}/{total} 回退 Qwen3")
-            async for pcm_chunk in _qwen3_tts_stream(batch):
-                chunks_24k.append(pcm_chunk)
-                tts_pipeline.beat()
-            last_finish = "Qwen3-fallback"
-        except Exception as qe:
-            log.error("TTS 批 #%d/%d Qwen3 fallback 也失败: %s", idx, total, qe)
+        fb = await _fallback_tts_pcm(batch, f"批 #{idx}/{total}")
+        if fb:
+            # 兜底的声音跟 Gemini 不一样：**不写缓存**，下次同一句还让 Gemini 先试。
+            log.info("TTS 批 #%d/%d: %dc → %.1fs 音频 finish=%s",
+                     idx, total, len(batch), len(fb) / 4 / 48000, _FALLBACK_FINISH)
+            return fb, _FALLBACK_FINISH
 
     pcm_24k = b"".join(chunks_24k)
     if pcm_24k:
@@ -1586,8 +1641,7 @@ async def _generate_batch_pcm(client, model, config, batch: str, voice: str,
         #   而且永远不会再调 API 去纠正。这正是「这问题不是一天两天了」的原因：
         #   它不是偶发，是**偶发一次之后就被固化了**。
         _fin2 = str(last_finish or "")
-        _truncated = bool(_fin2) and not _fin2.upper().endswith("STOP") \
-            and _fin2 != "Qwen3-fallback" and _fin2 != "cache"
+        _truncated = _is_truncated_finish(_fin2)
         if _truncated:
             log.warning("TTS 批 #%d/%d 残缺 (finish=%s)，**不写缓存**", idx, total, last_finish)
         else:
@@ -1653,7 +1707,7 @@ async def _gemini_tts_stream(text: str):
              len(batches[0]) if batches else 0)
     # 告诉合成流水线切成了哪几批：截断时它据此知道「从第几个字起没合成」，轮到播时接着合成（12-15）。
     tts_pipeline.plan(batches)
-    # 在流水线里时，某批彻底合成不出来（Gemini 三次 ＋ Qwen3 都空）就停下、把断点交给流水线，
+    # 在流水线里时，某批彻底合成不出来（Gemini 并批 / 换输入都不行、Cloud TTS 兜底也空）就停下、把断点交给流水线，
     # 不再像原来那样跳过它接着念后面的 —— 那等于悄悄丢掉中间一段。不在流水线里（工具提示音）照旧跳过。
     stop_on_hole = tts_pipeline.tracking()
 
@@ -1697,8 +1751,15 @@ async def _gemini_tts_stream(text: str):
 
         if current_prefetch is not None:
             # This batch was prefetched — await result and yield
-            pcm, _ = await current_prefetch
+            pcm, fin = await current_prefetch
             current_prefetch = None
+            if not pcm and fin == _EMPTY_MERGE and idx + 1 < n:
+                # 太短、Gemini 回 0 字节：并到下一批，下一轮直接流式合成并好的那批（12-16）。
+                # 断点账不用改：并好的批交完时报 piece_done(idx + 1)，正好把这两批一起记成念完。
+                batches[idx + 1] = batch + batches[idx + 1]
+                log.warning("TTS 批 #%d/%d 并进下一批：%dc → 下一批 %dc", idx + 1, n, len(batch),
+                            len(batches[idx + 1]))
+                continue
             if pcm:
                 # 先报再交：交出去这一块就是这一批的全部（流水线收下它时就算这批完了，
                 # 不用等生成器下次被唤醒 —— 截断恰好落在这两步之间也不会把这批算成没念完）。
@@ -1715,7 +1776,7 @@ async def _gemini_tts_stream(text: str):
                 await asyncio.sleep(0.05)
                 current_prefetch = asyncio.create_task(
                     _generate_batch_pcm(client, model, config, batches[idx + 1],
-                                        voice, idx + 2, n)
+                                        voice, idx + 2, n, merge_ok=idx + 2 < n)
                 )
         else:
             # First batch (or no prefetch): check cache, then stream for low latency
@@ -1731,15 +1792,18 @@ async def _gemini_tts_stream(text: str):
                 last_finish = None
                 _cv_state = None
                 max_retries = 2
+                req_text = batch          # 0 字节后换成去掉标签的版本再试
+                merge_next = False        # 0 字节且短：并到下一批（见 _MIN_SOLO_SPEAKABLE）
+                used_fallback = False
                 for attempt in range(max_retries + 1):
                     try:
                         _t_api = _t_mod.monotonic()
                         log.info("TTS API 调用: 批 #%d/%d, %dc, attempt %d",
-                                 idx + 1, n, len(batch), attempt + 1)
-                        tts_pipeline.beat(f"批 #{idx + 1}/{n} {len(batch)}c 调 API（第 {attempt + 1} 次）")
+                                 idx + 1, n, len(req_text), attempt + 1)
+                        tts_pipeline.beat(f"批 #{idx + 1}/{n} {len(req_text)}c 调 API（第 {attempt + 1} 次）")
                         stream = await client.aio.models.generate_content_stream(
-                            model=model, contents=batch,
-                            config=config_for_text(config, batch, model),
+                            model=model, contents=req_text,
+                            config=config_for_text(config, req_text, model),
                         )
                         _t_first_chunk = None
                         async for chunk in stream:
@@ -1766,11 +1830,21 @@ async def _gemini_tts_stream(text: str):
                                      idx + 1, n, (_t_mod.monotonic() - _t_api) * 1000,
                                      len(batch), sum(len(c) for c in pcm_accum) / 4 / 48000)
                             break
-                        log.warning("TTS 批 #%d/%d 返回 0 字节 (%.0fms), retry %d/%d",
+                        log.warning("TTS 批 #%d/%d 返回 0 字节 (%.0fms, %dc, 能念 %d 字)",
                                     idx + 1, n, (_t_mod.monotonic() - _t_api) * 1000,
-                                    attempt + 1, max_retries)
-                        if attempt < max_retries:
-                            await asyncio.sleep(1 + attempt)
+                                    len(req_text), _speakable_len(req_text))
+                        # 同一段文本原样重试从来没救回来过（12-16 统计 0/132）：要么并批，要么换输入。
+                        if idx + 1 < n and _speakable_len(batch) <= _MERGE_ON_EMPTY_MAX_SPEAKABLE:
+                            merge_next = True
+                            break
+                        alt = _strip_emotion_tags(req_text)
+                        if alt and alt != req_text and attempt < max_retries:
+                            log.warning("TTS 批 #%d/%d 去掉情绪标签再试: %dc → %dc",
+                                        idx + 1, n, len(req_text), len(alt))
+                            req_text = alt
+                            last_finish = None
+                            continue
+                        break
                     except Exception as exc:
                         if attempt < max_retries:
                             log.warning("TTS 批 #%d/%d 失败(%.0fms, retry %d): %s",
@@ -1781,20 +1855,27 @@ async def _gemini_tts_stream(text: str):
                         else:
                             log.error("TTS 批 #%d/%d Gemini 最终失败 (%.0fms)",
                                       idx + 1, n, (_t_mod.monotonic() - _t_api) * 1000)
+                if merge_next:
+                    # 并到下一批：下一轮（没有预取）直接流式合成并好的那批。断点账见预取那边的注释。
+                    batches[idx + 1] = batch + batches[idx + 1]
+                    log.warning("TTS 批 #%d/%d 太短合成不出来，并进下一批重合成（不原样重试）：%dc → 下一批 %dc",
+                                idx + 1, n, len(batch), len(batches[idx + 1]))
+                    tts_pipeline.beat(f"批 #{idx + 1}/{n} 0 字节，并到下一批")
+                    continue
                 if not pcm_accum:
-                    _cv_state2 = None
-                    tts_pipeline.beat(f"批 #{idx + 1}/{n} 回退 Qwen3")
+                    tts_pipeline.beat(f"批 #{idx + 1}/{n} 兜底 Cloud TTS")
+                    used_fallback = True
                     try:
-                        async for pcm24 in _qwen3_tts_stream(batch):
-                            pcm48, _cv_state2 = audioop.ratecv(pcm24, 2, 1, 24000, 48000, _cv_state2)
-                            stereo = audioop.tostereo(pcm48, 2, 1, 1)
+                        async for stereo in _cloud_tts_stream(batch):
                             pcm_accum.append(stereo)
+                            tts_pipeline.beat()
                             _acc(len(stereo))
                             yield stereo
-                    except Exception:
-                        pass
+                    except Exception as e:  # noqa: BLE001
+                        log.error("TTS 批 #%d/%d Cloud TTS 兜底出错: %s", idx + 1, n, e)
                 full_stereo = b"".join(pcm_accum)
-                if full_stereo:
+                if full_stereo and not used_fallback:
+                    # 兜底的声音跟 Gemini 不一样：不写缓存，下次同一句还让 Gemini 先试。
                     _cache_save_pcm(batch, voice, full_stereo)
                 log.info("TTS 批 #%d/%d: %dc → %.1fs finish=%s",
                          idx + 1, n, len(batch),
@@ -1810,7 +1891,7 @@ async def _gemini_tts_stream(text: str):
                 await asyncio.sleep(0.05)
                 current_prefetch = asyncio.create_task(
                     _generate_batch_pcm(client, model, config, batches[idx + 1],
-                                        voice, idx + 2, n)
+                                        voice, idx + 2, n, merge_ok=idx + 2 < n)
                 )
 
 
@@ -1819,54 +1900,6 @@ _EMOTION_TAG_RE = re.compile(r'\[(?:casually|friendly|warmly|amused|cheerfully|p
                              r'excitement|happy|seriously|suggestion|whispers|'
                              r'focus|neutral)\]\s*', re.IGNORECASE)
 
-_EMOTION_INSTRUCT_MAP = {
-    "thinking": "音高: 女性中高音区，语调富于变化. 语速: 语速快，像连珠炮一样边想边说. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 脑子飞速运转，急切地分析. 语调: 快速起伏，像在飞速自言自语. 性格: 聪明敏捷，停不下来.",
-    "realization": "音高: 女性中高音区，声音明亮上扬. 语速: 语速快，干脆利落. 音量: 正常偏大，笑声响亮. 清晰度: 吐字清晰. 情绪: 恍然大悟，兴奋脱口而出. 语调: 猛地上扬有力，转折明显. 性格: 反应极快，自信爽朗.",
-    "curiosity": "音高: 女性中高音区，句末明显上扬. 语速: 语速快，急切. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 充满好奇，迫不及待想知道. 语调: 疑问式上扬，期待感强烈. 性格: 好学求知，热情.",
-    "casually": "音高: 女性中高音区，语调自然活泼. 语速: 语速明快，干脆利落. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 轻松随意，开心自在. 语调: 随性自然，偶有上扬. 性格: 随和爽朗，外向开朗.",
-    "excitement": "音高: 女性高音区，语调大幅上扬. 语速: 语速飞快，节奏紧凑. 音量: 较大，近乎喊叫. 清晰度: 吐字清晰有力. 情绪: 极度兴奋，控制不住的狂喜. 语调: 高亢爆发，充满感染力. 性格: 外向热烈，激情四射.",
-    "seriously": "音高: 女性中高音区，语调稳定有力. 语速: 语速明快，节奏紧凑不拖沓. 音量: 正常偏大. 清晰度: 字字清晰有力. 情绪: 严肃认真，干练果断. 语调: 有力简洁，掷地有声. 性格: 专业干练，不啰嗦.",
-    # ⚠️ 原来这里有一条 "whispers"（「音量: 较小，悄悄话」）—— 删了。
-    #    那正是「听不见」的病根，而且这个标签现在会在 normalize_tts_tags
-    #    里被换成 [casually]，根本到不了这张表。缺失时 .get(tag, "") 回落
-    #    到中性指令，是安全的默认。
-    "playful": "音高: 女性中高音区，语调跳跃灵动. 语速: 语速快，节奏明快. 音量: 正常交谈音量，偶有笑声. 清晰度: 吐字清晰. 情绪: 俏皮调侃，带着得意的笑. 语调: 上下跳跃，活泼灵动. 性格: 幽默风趣，爱逗人.",
-    "happy": "音高: 女性中高音区，语调上扬明亮. 语速: 语速快，欢快. 音量: 正常偏大，笑声爽朗. 清晰度: 吐字清晰. 情绪: 纯粹的快乐，笑意满溢. 语调: 明朗上扬，充满阳光. 性格: 乐观开朗，感染力强.",
-    "warmly": "音高: 女性中高音区，语调柔和但明亮. 语速: 语速快，温暖但不拖沓. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 温暖关怀，真诚亲切. 语调: 柔和上扬，带笑意. 性格: 体贴热情，干脆利落.",
-    "contemplative": "音高: 女性中高音区，语调有层次起伏. 语速: 语速快，紧凑有节奏. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 若有所悟，恍然感慨. 语调: 快速起伏有致，像突然想明白了. 性格: 有深度且反应快.",
-    "friendly": "音高: 女性中高音区，语调温和上扬. 语速: 语速明快，热情. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 热情友好，亲和力强. 语调: 亲切上扬，疑问时更明显. 性格: 热心开朗，爱交朋友.",
-    "amused": "音高: 女性中高音区，语调带笑. 语速: 语速明快，忍不住加速. 音量: 正常交谈音量，笑声响亮. 清晰度: 吐字清晰. 情绪: 忍俊不禁，被逗乐了. 语调: 带笑意颤动，有感染力. 性格: 幽默爽朗.",
-    "cheerfully": "音高: 女性中高音区，语调明快跳跃. 语速: 语速快，充满活力. 音量: 正常偏大. 清晰度: 吐字清晰. 情绪: 精力充沛，元气满满. 语调: 明亮跳跃，节奏感强. 性格: 活力四射，热情洋溢.",
-    "suggestion": "音高: 女性中高音区，语调平稳但有力. 语速: 语速明快，简洁. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 诚恳自信，有主意. 语调: 稳中有升，有说服力. 性格: 可靠干练，出谋划策.",
-    "focus": "音高: 女性中高音区，语调精准有力. 语速: 语速明快，节奏紧凑. 音量: 正常交谈音量. 清晰度: 字字清晰. 情绪: 全神贯注，高效专注. 语调: 精确有条理，不废话. 性格: 专注严谨，利落.",
-    "confusion": "音高: 女性中高音区，语调带疑问上扬. 语速: 语速明快，急切求解. 音量: 正常交谈音量. 清晰度: 吐字清晰. 情绪: 困惑但积极，想搞明白. 语调: 疑问上扬，不确定但不消极. 性格: 好奇求真，不服输.",
-    "neutral": "音高: 女性中高音区，语调自然. 语速: 语速明快. 音量: 正常交谈音量. 清晰度: 吐字清晰，发音标准. 流畅度: 表达流畅自如. 口音: 普通话. 情绪: 平和自然. 语调: 语调上扬活泼. 性格: 外向开朗.",
-}
-
-_EMOTION_SPLIT_RE = re.compile(
-    r'\[(casually|friendly|warmly|amused|cheerfully|playful|'
-    r'thinking|realization|curiosity|confusion|contemplative|'
-    r'excitement|happy|seriously|suggestion|whispers|'
-    r'focus|neutral)\]\s*', re.IGNORECASE)
-
-
-def _split_by_emotion(text: str) -> list:
-    """按情感标签切分文本，返回 [(instructions, text_segment), ...]。
-    pipeline 调用：每段用不同 instructions 调 Qwen3 TTS API。"""
-    parts = _EMOTION_SPLIT_RE.split(text)
-    segments = []
-    if parts[0].strip():
-        segments.append(("", parts[0].strip()))
-    for i in range(1, len(parts), 2):
-        tag = parts[i].lower()
-        txt = parts[i + 1].strip() if i + 1 < len(parts) else ""
-        if txt:
-            instruct = _EMOTION_INSTRUCT_MAP.get(tag, "")
-            segments.append((instruct, txt))
-    return segments if segments else [("", text)]
-
-
-_qwen3_session = None  # requests.Session for HTTP keep-alive
 
 #: TTS 后端的**运行时覆盖**。⛔ 2026-09-21 加的，起因很具体：
 #:   `DISCORD_TTS_BACKEND` 由 run.sh export，而 **run.sh 那个 wrapper 一跑就是好几天**
@@ -1888,74 +1921,37 @@ def _tts_backend_override() -> str:
         return ""
 
 
-async def _qwen3_tts_stream(text: str, instructions: str = ""):
-    """流式调 Qwen3-TTS (vLLM-Omni), 逐 chunk yield 24kHz mono s16 PCM bytes。
-    instructions: Qwen3 TTS instruct 参数，控制情感/语速/音高等。"""
-    global _qwen3_session
-    import json as _json
+def _resolve_tts_backend(backend: str = "") -> str:
+    """定下这一段用哪个后端：显式传参 > 覆盖文件 > 环境变量 > 默认 gemini。只会是 `gemini` / `cloud_tts`。
 
-    from .gemini_tts import _clean_text_for_tts
-    cleaned = _clean_text_for_tts(text)
-    cleaned = _EMOTION_TAG_RE.sub('', cleaned).strip()
-    if not cleaned:
-        return
-
-    qwen3_host = os.environ.get("QWEN3_TTS_HOST", "10.101.0.3")
-    qwen3_port = os.environ.get("QWEN3_TTS_PORT", "8091")
-    qwen3_voice = os.environ.get("QWEN3_TTS_VOICE", "vivian")
-    url = f"http://{qwen3_host}:{qwen3_port}/v1/audio/speech"
-
-    log.info("Qwen3 TTS: %dc → %s voice=%s instruct=%s",
-             len(cleaned), url, qwen3_voice, instructions[:40] if instructions else "none")
-
-    if _qwen3_session is None:
-        import requests as _requests
-        _qwen3_session = _requests.Session()
-
-    def _blocking_stream():
-        """同步流式读取, 复用 HTTP keep-alive session。"""
-        body = {"model": "/model", "input": cleaned, "voice": qwen3_voice,
-                "response_format": "pcm", "stream": True}
-        if instructions:
-            body["instructions"] = instructions
-        # 连接 3 秒连不上就放弃（服务不在时别干等 120 秒压住整条语音队列），读流仍给 120 秒
-        resp = _qwen3_session.post(url, json=body,
-            stream=True, timeout=(3, 120))
-        resp.raise_for_status()
-        for chunk in resp.iter_content(chunk_size=4800):
-            if chunk:
-                yield chunk
-        resp.close()
-
-    import queue
-    pcm_q: queue.Queue = queue.Queue(maxsize=100)
-    _sentinel = object()
-
-    def _producer():
-        try:
-            for chunk in _blocking_stream():
-                pcm_q.put(chunk)
-        except Exception as exc:
-            log.error("Qwen3 TTS 流失败: %s", exc)
-        finally:
-            pcm_q.put(_sentinel)
-
-    import threading
-    t = threading.Thread(target=_producer, daemon=True, name="qwen3-tts-stream")
-    t.start()
-
-    while True:
-        try:
-            item = pcm_q.get_nowait()
-        except queue.Empty:
-            await asyncio.sleep(0.01)
-            continue
-        if item is _sentinel:
-            break
-        yield item
+    ⛔ 2026-12-16 去掉了 `qwen3`：Qwen3 兜底服务那台机器 12-09 已整台删除，之后每次 Gemini 回 0 字节
+    都要白等 3 秒连接超时、再判失败（12-16 05:55 那段回复就是这样两轮都没念出来）。
+    老调用方 / 老覆盖文件写的 `qwen3` 一律当 gemini；Gemini 合成不出来的兜底改成 Cloud TTS
+    （`_cloud_tts_stream`，同一个 Vertex 项目，实测 3 个字 0.5 秒出声）。"""
+    b = (backend or _tts_backend_override()
+         or os.environ.get("DISCORD_TTS_BACKEND", "gemini")).strip()
+    return "cloud_tts" if b == "cloud_tts" else "gemini"
 
 
 _cloud_tts_client = None  # Cloud TTS gRPC client singleton
+_CLOUD_TTS_TIMEOUT_S = 30.0
+
+
+async def _fallback_tts_pcm(text: str, tag: str = "") -> bytes:
+    """Gemini 合成不出来时的兜底：Cloud TTS 整段念完，返回 48k/立体声/s16 PCM；也失败返回 b""。
+    `_cloud_tts_stream` 自己吞异常（只记日志），这里再兜一层，保证兜底本身不会把合成函数弄崩。"""
+    out: list[bytes] = []
+    tts_pipeline.beat(f"{tag} 兜底 Cloud TTS".strip())
+    try:
+        async for stereo in _cloud_tts_stream(text):
+            out.append(stereo)
+            tts_pipeline.beat()
+    except Exception as e:  # noqa: BLE001
+        log.error("TTS %s Cloud TTS 兜底出错: %s", tag, e)
+    pcm = b"".join(out)
+    if not pcm:
+        log.error("TTS %s Cloud TTS 兜底也没出声（%dc）", tag, len(text))
+    return pcm
 
 async def _cloud_tts_stream(text: str):
     """gRPC 双向流调 Cloud TTS (Chirp3-HD-Orus), 逐 chunk yield 48kHz stereo s16 PCM."""
@@ -1987,7 +1983,8 @@ async def _cloud_tts_stream(text: str):
             yield texttospeech.StreamingSynthesizeRequest(
                 input=texttospeech.StreamingSynthesisInput(text=cleaned)
             )
-        for resp in _cloud_tts_client.streaming_synthesize(gen()):
+        # 给个硬上限：没有超时的调用不会失败、只会一直等（见 gemini_tts 里 09-20 那条）
+        for resp in _cloud_tts_client.streaming_synthesize(gen(), timeout=_CLOUD_TTS_TIMEOUT_S):
             if resp.audio_content:
                 yield bytes(resp.audio_content)
 
@@ -2250,9 +2247,8 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
         await _play_job(job)
         return
 
-    # 把「会让人听不见」的标签换掉。**必须在这里也做一次** ——
-    # qwen3 那条路下面直接拿 `text` 去 `_split_by_emotion`，不走
-    # `_clean_text_for_tts`，只在那边挂等于漏掉一整个后端。
+    # 把「会让人听不见」的标签换掉。gemini / cloud_tts 两条路在 `_clean_text_for_tts` 里本来就做，
+    # 这里再做一次是保险（原来的 qwen3 后端不走 cleaner，12-16 已去掉）。
     text = normalize_tts_tags(text)
 
     t_start = _time.monotonic()
@@ -2269,8 +2265,7 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     _tts_interrupted = False  # 新一轮生成，重置中断标志
     _tts_active = True        # 抑制 source idle 停播
 
-    tts_backend = (backend or _tts_backend_override()
-                   or os.environ.get("DISCORD_TTS_BACKEND", "gemini"))
+    tts_backend = _resolve_tts_backend(backend)
 
     try:
         os.makedirs(_BUF_DIR, exist_ok=True)
@@ -2306,43 +2301,21 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
         wrote = 0
         t_first_pcm = None
 
-        if tts_backend == "qwen3":
-            segments = _split_by_emotion(text)
-            state = None
-            log.info("Qwen3 TTS 分段: %d 段, %s", len(segments), text[:40])
-            for seg_idx, (instruct, seg_text) in enumerate(segments):
-                if _tts_interrupted:
-                    log.info("TTS 被打断(barge-in), 停止生成: %dc已写, seg %d/%d",
-                             wrote, seg_idx, len(segments))
-                    break
-                async for pcm24 in _qwen3_tts_stream(seg_text, instructions=instruct):
-                    if _tts_interrupted:
-                        break
-                    if t_first_pcm is None:
-                        t_first_pcm = _time.monotonic()
-                        log.info("TTS 延迟: TTFB=%.0fms (text→首帧PCM), %dc, %s",
-                                 (t_first_pcm - t_start) * 1000, len(text), text[:30])
-                        _get_persistent_source()   # TTS 那几百毫秒里可能已 idle 自停
-                    pcm48, state = audioop.ratecv(pcm24, 2, 1, 24000, 48000, state)
-                    stereo = audioop.tostereo(pcm48, 2, 1, 1)
-                    _fanout(stereo)
-                    wrote += len(stereo)
+        if tts_backend == "cloud_tts":
+            tts_stream = _cloud_tts_stream(text)
         else:
-            if tts_backend == "cloud_tts":
-                tts_stream = _cloud_tts_stream(text)
-            else:
-                tts_stream = _gemini_tts_stream(text)
-            async for stereo in tts_stream:
-                if _tts_interrupted:
-                    log.info("TTS 被打断(barge-in), 停止生成: %dc已写, %s", wrote, text[:30])
-                    break
-                if t_first_pcm is None:
-                    t_first_pcm = _time.monotonic()
-                    log.info("TTS 延迟: TTFB=%.0fms (text→首帧PCM), %dc, %s",
-                             (t_first_pcm - t_start) * 1000, len(text), text[:30])
-                    _get_persistent_source()   # TTS 那几百毫秒里可能已 idle 自停
-                _fanout(stereo)
-                wrote += len(stereo)
+            tts_stream = _gemini_tts_stream(text)
+        async for stereo in tts_stream:
+            if _tts_interrupted:
+                log.info("TTS 被打断(barge-in), 停止生成: %dc已写, %s", wrote, text[:30])
+                break
+            if t_first_pcm is None:
+                t_first_pcm = _time.monotonic()
+                log.info("TTS 延迟: TTFB=%.0fms (text→首帧PCM), %dc, %s",
+                         (t_first_pcm - t_start) * 1000, len(text), text[:30])
+                _get_persistent_source()   # TTS 那几百毫秒里可能已 idle 自停
+            _fanout(stereo)
+            wrote += len(stereo)
         t_done = _time.monotonic()
         log.info("TTS 延迟: total=%.0fms, audio=%.1fs, %dc, %s",
                  (t_done - t_start) * 1000, wrote / 4 / 48000,
@@ -2393,18 +2366,8 @@ _reply_seq = int(time.time() * 1000)
 
 async def _tts_pcm_stream(text: str, backend: str = ""):
     """按后端合成，逐块 yield 48k/立体声/s16 PCM。`_do_speak` 和合成流水线共用这一份分派。"""
-    tts_backend = (backend or _tts_backend_override()
-                   or os.environ.get("DISCORD_TTS_BACKEND", "gemini"))
-    if tts_backend == "qwen3":
-        segs = _split_by_emotion(text)
-        tts_pipeline.plan([t for _, t in segs])     # 断点按情绪段算（续上时丢了情绪标签，不碍事）
-        for k, (instruct, seg_text) in enumerate(segs):
-            state = None
-            async for pcm24 in _qwen3_tts_stream(seg_text, instructions=instruct):
-                pcm48, state = audioop.ratecv(pcm24, 2, 1, 24000, 48000, state)
-                yield audioop.tostereo(pcm48, 2, 1, 1)
-            tts_pipeline.piece_done(k)
-    elif tts_backend == "cloud_tts":
+    tts_backend = _resolve_tts_backend(backend)
+    if tts_backend == "cloud_tts":
         tts_pipeline.plan([text])                     # 一整段：断了就整段重来
         async for stereo in _cloud_tts_stream(text):
             yield stereo
@@ -2506,6 +2469,7 @@ async def _play_job(job) -> None:  # noqa: ANN001
     _tts_interrupted = False
     if job.finished and not job.ok and not job.missing_text:
         log.warning("TTS 跳过 fid=%s seq=%d：合成失败（%s），这段无语音", fid, job.seq, job.reason)
+        _note_unsynthesized(fid, job.text, f"合成失败：{job.reason}")
         livekit_out.publish_reply_turn(fid, job.seq, "none")
         _forget_job(job)
         return
@@ -2582,7 +2546,7 @@ async def _play_job(job) -> None:  # noqa: ANN001
             if job.finished and (job.missing_text or job.incomplete) and not filled and not _skipping(fid):
                 # 缺字的段没补完（补不全 / 补的时候被打断）：播放器边播边落的那份重播缓存只有半截，
                 # 播完删掉（见 `_drop_partial_buf_file`）。跳过的由下面 `_complete_buf_later` 管。
-                _drop_partial_buf_file(fid, "被打断" if _tts_interrupted else "补不全")
+                _drop_partial_buf_file(fid, "被打断" if _tts_interrupted else "补不全", job.text)
         elif local:
             # 没有实时出口：播放器不经手，重播 / 历史取回要的落盘文件这里补写一份。
             _write_buf_file(fid, job.pcm())
@@ -2845,13 +2809,28 @@ async def _finish_missing(job) -> tuple[int, bool]:  # noqa: ANN001
     return added, True
 
 
-def _drop_partial_buf_file(fid: str, why: str) -> None:
+def _note_unsynthesized(fid: str, text: str, why: str) -> None:
+    """记下「这段回复没合成出来」，`cc.audio` 据此回 `not_synthesized` 而不是 `expired`（App 上写
+    「语音没生成」、可以点「重新生成」，不再误导成「音频已过期」，12-16）。"""
+    if not fid or not text:
+        return
+    try:
+        from . import app_audio
+        app_audio.note_unsynthesized(fid, text, why)
+    except Exception:
+        log.warning("记没合成的回复失败 fid=%s", fid, exc_info=True)
+
+
+def _drop_partial_buf_file(fid: str, why: str, text: str = "") -> None:
     """删掉这段只有半截的重播缓存 `_buf_path(fid)`（12-15）。
 
     播放器直播时边播边把喂进去的 PCM 落到这里；补不全 / 截断后被跳过的段，这个文件只有前半截。
     留着它，`cc.audio`（新设备取历史回复音频，`app_audio.py`）会把半截当整段发给 App，App 写盘、加框 ——
     正好绕过「补不全不推」。删掉后服务端重播 / `cc.audio` 都如实回「没有」。
-    在播完之后删（Linux 上删了也不影响已打开的读句柄，但播放中按重播要按路径找文件）。"""
+    在播完之后删（Linux 上删了也不影响已打开的读句柄，但播放中按重播要按路径找文件）。
+    给了 `text` 就同时记一笔「没合成出来」（`_note_unsynthesized`）。"""
+    if text:
+        _note_unsynthesized(fid, text, why)
     path = _buf_path(fid)
     if not path:
         return
@@ -2995,7 +2974,7 @@ def _complete_buf_later(job) -> None:  # noqa: ANN001
             _write_buf_file(job.fid, job.pcm())
         elif job.missing_text or job.incomplete:
             # 缺后半截（截断了还没补）：不写半截，播放器直播时落的那份也删掉，防 `cc.audio` 当整段取走（12-15）
-            _drop_partial_buf_file(job.fid, "截断后被跳过")
+            _drop_partial_buf_file(job.fid, "截断后被跳过", job.text)
         _forget_job(job)
     try:
         asyncio.get_running_loop().create_task(_go())
@@ -3041,6 +3020,26 @@ def _write_buf_file(fid: str, pcm: bytes) -> None:
         os.replace(tmp, _buf_path(fid))
     except Exception:
         log.warning("回复音频落盘失败 fid=%s", fid, exc_info=True)
+        return
+    try:
+        from . import app_audio
+        app_audio.clear_unsynthesized(fid)      # 有完整音频了：不再是「没合成出来」
+    except Exception:
+        log.debug("清没合成的记录失败 fid=%s", fid, exc_info=True)
+
+
+async def regenerate_reply_pcm(text: str) -> bytes:
+    """【任意 loop】把一段回复现合成一遍（App 点「重新生成」，`app_audio.cc.audio.regen`），
+    完整合成出来才返回 48k/立体声/s16 PCM，缺字返回 b""（缺字的不给，同 12-15「不完整不推」）。
+    走跟正式回复一样的分批、并批、兜底；用一个不登记的流水线实例，不占正式回复的合成名额。"""
+    from . import tts_pipeline as _tp
+    job = _tp.SynthJob("regen", text, 0, "")
+    _tp.SynthPipeline(_synth_job_stream).run_now(job)
+    await job.wait()
+    if job.complete:
+        return job.pcm()
+    log.warning("重新生成没合成全（%s）：%d 字", job.reason or job.state, len(text))
+    return b""
 
 
 _current_speak_task: "asyncio.Task | None" = None
@@ -3198,7 +3197,7 @@ def stream_speak_text(text: str, fid: str = "", backend: str = "",
 
     一个出口都不在线 / sidecar 未启动 → 静默返回 False (不主动建连, 不费劲)。
     fire-and-forget: 立即返回, 不阻塞调用方。
-    backend: 指定 TTS 后端 (qwen3/gemini/cloud_tts)，空=用默认。
+    backend: 指定 TTS 后端 (gemini/cloud_tts；老的 qwen3 当 gemini)，空=用默认。
     fid 非空时把整段音频落盘到 _buf_path(fid), 供后续 replay_file(fid) 重播。
 
     **闸门看的是三个出口的并集，不是 Discord 一家。** 2026-09-14 改 ——

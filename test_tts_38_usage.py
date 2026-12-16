@@ -115,8 +115,9 @@ print("\n## 4. 流式路径：模型从 tts_model() 取，两处请求都挂 con
 fn = re.search(r"async def _gemini_tts_stream\(.*?\n(?=async def |def )", sidecar_src, re.S).group(0)
 check("_gemini_tts_stream 用 tts_model()", "model = tts_model()" in fn)
 check("sidecar 里不再写死模型名", '"gemini-3.8-flash-tts"' not in sidecar_src and '"gemini-3.1-flash-tts-preview"' not in sidecar_src)
-calls = re.findall(r"generate_content_stream\(\s*model=model, contents=batch,\s*config=([^\n]+)", sidecar_src)
-check("两处正式请求都用 config_for_text", len(calls) == 2 and all("config_for_text" in c for c in calls), calls)
+# 12-16 起请求文本叫 req_text（0 字节后会换成去掉情绪标签的版本再试），config 也要跟着它算
+calls = re.findall(r"generate_content_stream\(\s*model=model, contents=req_text,\s*config=([^\n]+)", sidecar_src)
+check("两处正式请求都用 config_for_text", len(calls) == 2 and all("config_for_text(config, req_text" in c for c in calls), calls)
 check("LiveKit GeminiTTS 默认也走 tts_model()", "model or tts_model()" in pathlib.Path(gt.__file__).read_text())
 
 print("\n## 5. tts-generate.py：默认 inline、3.8 Flash、zh-CN，3.8 上不再做单标签英文改写")

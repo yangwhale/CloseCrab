@@ -120,7 +120,7 @@ def normalize_tts_tags(text: str) -> str:
 
     **所有通往 TTS 的路都要过这一道。** 目前有两个入口：
     `_clean_text_for_tts`（gemini / cloud_tts 两条路用）和 `_do_speak` 开头
-    （qwen3 那条路直接拿原始 text 去 `_split_by_emotion`，不经过前者）。
+    （保险；原来的 qwen3 后端不经过前者，12-16 已去掉）。
     漏掉任何一条，那条后端就还会小声说话。
     """
     return _RE_INAUDIBLE_TAG.sub(_AUDIBLE_REPLACEMENT, text)
