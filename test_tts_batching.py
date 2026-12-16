@@ -53,11 +53,11 @@ src = io.open(SRC_DVS, encoding="utf-8").read()
 ns: dict = {"re": re}
 for _name in ("_SENT_SPLIT_RE", "_SOLO_UNTIL_CHARS", "_MAX_BATCH_CHARS",
               "_MIN_BATCH_CHARS", "_GEN_FIXED_S", "_GEN_PER_CHAR_S",
-              "_AUDIO_PER_CHAR_S", "_LEAD_SAFETY"):
+              "_AUDIO_PER_CHAR_S", "_LEAD_SAFETY", "_MIN_SOLO_SPEAKABLE", "_NON_SPEAKABLE_RE"):
     _m = re.search(rf"^{_name} = ([^\n#]+)", src, re.M)
     assert _m, f"{_name} 不见了 —— 是不是被改名了？"
     exec(f"{_name} = {_m.group(1).strip()}", ns)
-for _fn in ("_batch_cap_for_lead", "_plan_tts_batches"):
+for _fn in ("_speakable_len", "_batch_cap_for_lead", "_plan_tts_batches"):
     _m = re.search(rf"^def {_fn}\(.*?\n(?=\S)", src, re.M | re.S)
     assert _m, f"{_fn} 不见了"
     exec(_m.group(0), ns)

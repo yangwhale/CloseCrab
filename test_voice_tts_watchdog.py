@@ -49,7 +49,7 @@ class FakeGemini:
     - 每次调用：TTFB `ttfb` 秒后开始出块，每 `gap` 秒一块，总共按字数出音频（每块 `chunk_chars` 字）。
     - `truncate_once(marker)`：第一次遇到含 marker 的**多句**批，只出 1/3 就 finish=OTHER（12-15 那次的截断）。
     - `hang_once(marker)`：第一次遇到含 marker 的批，调 API 后一直不回（真卡住）。
-    - `dead(marker)`：含 marker 的批永远 0 字节（Gemini 三次 ＋ Qwen3 都不行）。
+    - `dead(marker)`：含 marker 的批永远 0 字节（Gemini 并批 / 换输入都不行，Cloud TTS 兜底也不行）。
     """
 
     def __init__(self, ttfb=0.6 * S, gap=0.5 * S, chunk_chars=10):
@@ -138,10 +138,10 @@ def gem(monkeypatch):
     monkeypatch.setattr(D, "_tts_backend_override", lambda: "")
     monkeypatch.setenv("DISCORD_TTS_BACKEND", "gemini")
 
-    async def no_qwen(text, instructions=""):
-        raise RuntimeError("Qwen3 连不上")
+    async def no_fallback(text):
+        raise RuntimeError("Cloud TTS 兜底也不行")
         yield b""  # noqa: unreachable
-    monkeypatch.setattr(D, "_qwen3_tts_stream", no_qwen)
+    monkeypatch.setattr(D, "_cloud_tts_stream", no_fallback)
     # 重试退避 1–3 秒也按比例缩
     real_sleep = asyncio.sleep
 
@@ -406,7 +406,7 @@ def _fake_buf(side, fid):
 
 
 def test_completion_fails_too_is_not_pushed(gem, side, monkeypatch, caplog):
-    """补也补不出来（那一批永远 0 字节、Qwen3 也连不上）：已合成的照常播，**不推 App**（App 上不出框，
+    """补也补不出来（那一批永远 0 字节、Cloud TTS 兜底也不行）：已合成的照常播，**不推 App**（App 上不出框，
     Chris 12-15 09:08「音频不完整，你推它干啥」），重播缓存里的半截删掉，WARNING 写清断点、轮数、原因。"""
     D = gem.D
     text = _sentences(20, mark_at=12)

@@ -31,7 +31,8 @@
 | `cc.playback.state` | `{}`（**2026-12-15 加**）。拉一次服务端播放状态；调过的 App 记为「认服务端状态」（`choose_mode` 才敢让多台各自本地放）。也是校时样本：回包 `now` 当成落在发出 / 收到的中点 | `{ok, state, now}`，`state` 同数据包 `cc.playback.state` | ✅（`CCPlaySyncDriver`）|
 | `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?, queued}`（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；App 的 ⏭ 据此置灰） | ✅ |
 | `cc.history` | `{since_seq?, limit?}` | `{ok, lines[], more, last_seq, head_seq}` | ✅（`CCChatSync`，2026-12-10）|
-| `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10）|
+| `cc.audio` | `{kind: "voice"\|"reply", ref}` | `{ok, kind, ref, mime, bytes}`；取不到 `{ok:false, kind, ref, error:"expired"}`；**这段回复从来没合成成功** `{ok:false, kind:"reply", ref, error:"not_synthesized", can_regen}`（2026-12-16，老 App 当「没取到」）；参数不对 `error:"bad_request"` | ✅（`CCHistoryAudio`，2026-12-10；`not_synthesized` 2026-12-16）|
+| `cc.audio.regen` | `{kind: "reply", ref}` | 让服务端拿记下的原文现合成一次：`{ok:true, kind, ref, pending:true}`，合成完整后用字节流 `cc.audio` 发给调用方（同 `cc.audio`），合成不全不发；重播缓存本来就在 → 等同 `cc.audio`；不知道原文 `error:"expired"`；`kind` 不是 reply `bad_request` | ✅（`CCHistoryAudio.regenerate`，2026-12-16）|
 | `cc.reply.got` | `{fid}`；或 `{fids:[…≤100], sync:true}`（**2026-12-15 加**：新 App 每次连上报一遍本机有哪些段，`sync` ＝ 认服务端状态） | `{ok}`；fid 都不合法 / 不是 App 调的 `{ok:false, error:"bad_request"}` | ✅（`CCReplyQueue` / `CCPlaySyncDriver`）|
 | `cc.reply.done` | `{fid}` | 同上 | ✅（`CCReplyQueue`，2026-12-14）|
 | `cc.turn.steps` | `{log, since?}` | `{ok, log, src, status, total, steps[], more, next}` ＋ 可选 `started` / `duration` / `ctx_pct` / `turn_no` / `worker` / `model` / `task` / `title` / `omitted` / `subs[]` / `spawns[]`；找不到 `{ok:false, log, error:"not_found"}`；没给 log `error:"bad_request"` | ✅（步骤详情页 `CCTurnSteps`，2026-12-14）|
@@ -316,6 +317,13 @@ App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判
 
 **做法**：点了才取。App 点历史行的播放键、本地没有 → `cc.audio {kind, ref}` → 服务端回执 ok 并用字节流发整段 →
 App 存本地（之后离线也能播）。取不到回 `expired`，气泡上写「音频已过期」。
+
+**没合成出来 ≠ 过期**（2026-12-16）：回复合成失败（例：Gemini 对太短的批回 0 字节、兜底也没救回来），按 12-15 的规矩
+不推半截、重播缓存删掉 —— 以前 `cc.audio` 也回 `expired`，App 写「音频已过期」，误导。现在合成失败时服务端记一笔
+（`~/.closecrab/reply-unsynth/<fid>.json`，带原文，留 7 天），`cc.audio` 回 `error: "not_synthesized"`（`can_regen` ＝
+记着原文、能重新生成），App 写「语音没生成」并给「重新生成」：调 `cc.audio.regen {kind: "reply", ref}` → 服务端回
+`pending` → 现合成（同正式回复的分批 / 并批 / 兜底）→ 完整了写回重播缓存、清记录 → 用 `cc.audio` 字节流发过来 →
+App 照常落盘、播放。合成不全什么都不发，App 等超时后仍是「语音没生成」。老 App 不认 `not_synthesized`，按「没取到」处理，不崩。
 
 | kind | 服务端从哪取 | 保留 |
 |---|---|---|
