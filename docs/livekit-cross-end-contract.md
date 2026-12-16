@@ -39,6 +39,7 @@
 | `cc.turn.step.detail` | `{log, n, r?, off?}` | `{ok, log, n, line, src, full, has_out, cmd_len, out_len, off, next, more, cmd_part, out_part}` ＋ 可选 `tool` / `pending` / `lines` / `omitted` / `err` / `note`；找不到 `error:"not_found"`；`n` 越界 `"bad_index"`；那一行不是工具调用 / 结果 `"not_tool"`；没给 log 或 n `"bad_request"` | ✅（步骤页点一行展开，2026-12-15）|
 | `cc.post` | `{cid, text?, atts:[att id…], quote?}`（atts ≤ 9，text ≤ 2000 字；text / atts 两样至少有一样；`quote` 见 **§5d**，2026-12-15 加，不合法只忽略引用、正文照发） | `{ok:true, id:"cca-<cid>"}`；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14；带引用的纯文字也走它，App 引用第一期 2026-12-15）|
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
+| `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 6 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认），`on` 缺省 true，false ＝ 撤回 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
@@ -136,7 +137,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`）；`title` ＝这一轮的概括式短标题（Haiku 后台生成，晚到 1 秒左右、可能没有；空串 / 缺键 App 用截断兜底，2026-12-14 晚加） |
 | `cc.status` | `<房间名>-speaker` | 客户端（聊天页底部那行小灰字） | 跟飞书进度卡片底部那行同一份信息，JSON `{"busy": bool, "started_at": epoch秒\|null, "ctx_pct": int, "turns": int, "worker": "CC", "model": "Opus 5.5"}`。**谁写什么时候写**：LiveKit 通道挂上时一份空闲的（没连上先记下，连上补发）；BotCore 每一轮开始写 `busy=true` ＋ `started_at`，过程中 ctx / 轮次变了再写（3 秒限频），结束（含异常 / 打断）写 `busy=false`、`started_at=null`。**耗时不发**，客户端拿 `started_at` 本地每秒算。`worker` / `model` 是服务端缩好的简称（`shorten_worker_name` / `shorten_model_name`）。老服务端没有这个键，客户端整行不显示（2026-12-13 加） |
-| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote"]`。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
+| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote","react"]`（`react` 2026-12-16 加：有它 App 才出「表情回应」入口）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
 | `lk.agent.state` | 语音助手 agent | 客户端 | `listening` / `thinking` / `speaking` |
 | `cc.avatar.want` | 客户端 | agent | 用户想不想要数字人 |
 | `cc.avatar.state` | agent | 客户端 | 数字人实际起没起来 |
@@ -155,6 +156,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `cc.file.ack` | `<房间名>-speaker`（`LiveKitChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |
 | `cc.line.atts` | `<房间名>-speaker`（`app_files.publish_atts_line`，紧挨在对应那条 `lk.transcription` **之前**发，reliable；发给在线 App —— `cca-` 那行不回给发送方） | 客户端 | 一行聊天带的附件：`{"v":1, "id":<段 id>, "atts":[{id, kind, name, mime, size, w?, h?, cap?}]}`。**没有服务器路径**；`kind` ＝ `image` / `file`；`w` / `h` 只有图片有；`cap` 是 bot `<send-file caption=…>` 的说明。之后每张图的缩略图走字节流 `cc.file`（`variant=thumb`）。9 个附件约 2 KB，单包放得下（2026-12-14 加） |
 | `cc.line.quote` | `<房间名>-speaker`（`channels/livekit._publish_line_quote`，紧挨在对应那条 `lk.transcription`（和 `cc.line.atts`）**之前**发，reliable；发给除发送方以外的在线 App） | 客户端（App 引用第一期） | 一行聊天带的引用：`{"v":1, "id":<段 id，cca-<cid> / ccv-<clip>>, "quote":{id, from, name, kind, part?, text?, att?}}`，字段同影子 `quote`（§5d，text ≤ 200 字预览、无服务器路径）。老 App 没这个 topic 的处理器，直接丢，只是看不到引用块（2026-12-15 加） |
+| `cc.line.react` | `<房间名>-speaker`（`channels/livekit._rpc_react`，`cc.react` 成功后发，reliable；**发给所有在线 App，包括点的那台**） | 客户端（App 表情回应第一期） | 一行 bot 回复上的表情：`{"v":1, "id":<段 id>, "reactions":{emoji: ts}}`，**整份状态**（不是增量），收两遍无妨；`{}` ＝ 全撤了。老 App 没这个 topic 的处理器，直接丢（2026-12-16 加） |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
 
@@ -293,6 +295,7 @@ App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判
 | `atts` | （可缺）这一行带的附件，每项 `{id, kind, name, mime, size, w?, h?, cap?}`（同 `cc.line.atts`）。**只有元数据和引用：不存二进制、不存服务器路径**，内容按 id 用 `cc.file.get` 取。影子写入时只放行这几个键（`app_chat_shadow._clean_atts`），2026-12-14 加 |
 | `seq` | 单调递增：毫秒时间戳起步，同一毫秒 / 时钟回拨就 +1；启动时从 Firestore 读回的最大值之上续，**跨重启也单调** |
 | `quote` | （可缺）这一行引用了哪条（App 引用第一期，2026-12-15），`{id, from, name, kind, part?, text?, att?{id,kind,name}}`，**只存预览**（text ≤ 200 字）、不存服务器路径；`text` 字段本身只放正文、不拼引用。白名单 `app_chat_shadow._clean_quote`（→ `app_quote.preview`），详见 §5d |
+| `reactions` | （可缺）bot 行上点的表情 `{emoji: ts}`（App 表情回应第一期，2026-12-16），只留白名单里的表情（`app_react.clean`）。**改表情时这行拿新 seq、ts 不变**，所以别的设备增量补拉拿得到、显示位置不动；没有这个键 ＝ 没有表情。同 id 重记（文字变了）时保留。详见 §5e |
 | `cut` | 只出现在 RPC 回包里：这一行为塞进 15 KiB 被截短了 |
 
 - **存哪**：Firestore `bots/{bot}/app_chat/{room}/lines/{id}`（room 默认 ＝ bot 名）。新加的子集合，
@@ -430,6 +433,15 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 **降级**：新 App 看 `cc.caps` 里没有 `quote` 就把引用折进正文（老服务端忽略 `quote`）；老 App 不认 `cc.line.quote` / 影子 `quote`，只画正文。
 
 ---
+
+## 5e. 表情回应（服务端 `closecrab/voice/app_react.py` ＋ `channels/livekit.py`，2026-12-16）
+
+设计稿：App 仓库 `docs/quote-design.md` §13（最小可用）。RPC `cc.react` → 改影子行 `reactions`（新 seq）→ 数据包
+`cc.line.react`（整份状态）发给所有 App；不在线的靠 `cc.history` 补拉。属性 `cc.caps` 带 `react`。
+
+- 只给 **bot 的行**（影子 side=bot：`ccr-` / `ccm-` / `ccf-`）点；一人可以点多个不同表情，再点撤回。
+- 白名单两端同一张表：常用 `👍 ❤️ 😂 🎉 ❓ ❌` ＋ 更多 `🤔 👌 👏 🙏 🔥 💯 👀 ✅ 😅 😮 😢 👎`。
+- **bot 不知道、不开一轮**；飞书原消息**不同步**（理由见设计稿 §13.3：bot 身份加表情意思反了、App 段和飞书消息没有一一对应）。
 
 ## 怎么选：RPC / 属性 / 数据消息
 

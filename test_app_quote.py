@@ -360,8 +360,8 @@ def test_caps_attribute_written_on_connect():
                 got.update(d)
         room = types.SimpleNamespace(local_participant=LP())
         _run(env.lk._publish_caps(room))
-        assert got == {"cc.caps": '["quote"]'}
-        assert json.loads(got[Q.CAPS_ATTR]) == ["quote"]
+        assert got == {"cc.caps": '["quote","react"]'}   # react：表情回应（2026-12-16，test_app_react.py）
+        assert "quote" in json.loads(got[Q.CAPS_ATTR])
     finally:
         env.close()
 

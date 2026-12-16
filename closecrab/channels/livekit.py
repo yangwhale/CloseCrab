@@ -49,6 +49,12 @@ bot 回复里的 `<send-file>` 由 BotCore 剥出来、调 `send_files` 推回 A
 再收那行字。正文是急停词 / 口令 / 命令时整条不带引用（R11）。连上房间时写属性 `cc.caps = ["quote"]`，
 新 App 据此决定走结构化引用还是把引用折进正文（老服务端会悄悄丢掉不认识的字段）。纯逻辑在 `voice/app_quote.py`。
 
+## 表情回应（2026-12-16，App 表情回应第一期，设计稿 App 仓库 `docs/quote-design.md` §13）
+
+RPC `cc.react {v, id, emoji, on}`：只给影子里 side=bot 的行点，一人多个不同表情、再点撤回。改的是影子行的
+`reactions`（新 seq、ts 不变），然后数据包 `cc.line.react`（整份状态）发给房间里所有 App。bot 不知道、不开一轮；
+飞书原消息不同步。纯逻辑在 `voice/app_react.py`。
+
 ## 线程
 
 流处理器在 livekit 线程的 loop 里被调；BotCore 和 worker 都在主通道的 loop 里
@@ -77,7 +83,7 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
-from ..voice import app_audio, app_chat_shadow, app_files, app_quote, livekit_out
+from ..voice import app_audio, app_chat_shadow, app_files, app_quote, app_react, livekit_out
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
 if TYPE_CHECKING:
@@ -495,6 +501,11 @@ class LiveKitChannel(Channel):
                      app_files.GET_RPC)
         except Exception:
             log.exception("注册附件处理器失败")
+        try:
+            room.local_participant.register_rpc_method(app_react.RPC, self._rpc_react)
+            log.info("App 表情回应 RPC 已注册: %s", app_react.RPC)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", app_react.RPC)
         # 能力声明（`cc.caps`）：新 App 看到 quote 才走结构化引用。每次连上（含重连）写一次，跟 cc.status 补发同一时机。
         try:
             asyncio.get_running_loop()
@@ -509,6 +520,35 @@ class LiveKitChannel(Channel):
             log.info("能力属性已写: %s=%s", app_quote.CAPS_ATTR, app_quote.caps_value())
         except Exception as e:  # noqa: BLE001
             log.warning("写能力属性 %s 失败（新 App 会把引用折进正文，不丢）: %s", app_quote.CAPS_ATTR, e)
+
+    async def _rpc_react(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.react`：给 bot 的一行点 / 撤回表情。回包 `{ok:true, id, reactions}` /
+        `{ok:false, error:"bad_request"|"not_found"|"not_bot"|"not_ready"}`。成功后整份状态发给所有 App。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        req, err = app_react.parse_request(getattr(data, "payload", ""))
+        if err or not _app_sender_ok(caller):
+            return _json.dumps({"ok": False, "error": err or "bad_request"})
+        row, err = app_chat_shadow.set_reaction(req["id"], req["emoji"], req["on"])
+        if row is None:
+            log.info("cc.react %s %s → %s", req["id"], req["emoji"], err)
+            return _json.dumps({"ok": False, "id": req["id"], "error": err})
+        reactions = row.get("reactions") or {}
+        payload = app_react.line_payload(req["id"], reactions)
+
+        async def _do(room) -> None:  # noqa: ANN001
+            dest = _app_identities(room)
+            if not dest:
+                return
+            try:
+                await room.local_participant.publish_data(payload, reliable=True, topic=app_react.LINE_TOPIC,
+                                                          destination_identities=dest)
+            except Exception as e:  # noqa: BLE001
+                log.warning("cc.line.react 发送失败 %s: %s", req["id"], e)
+
+        livekit_out.run_in_room(_do)
+        log.info("cc.react %s %s %s (from=…%s) → %s", req["id"], req["emoji"], "on" if req["on"] else "off",
+                 caller[-8:], "".join(reactions))
+        return _json.dumps({"ok": True, "id": req["id"], "reactions": reactions}, ensure_ascii=False)
 
     def _spawn(self, coro) -> None:  # noqa: ANN001
         task = asyncio.ensure_future(coro)

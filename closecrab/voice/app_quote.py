@@ -42,7 +42,7 @@ LINE_QUOTE_TOPIC = "cc.line.quote"
 #: `<房间>-speaker` 的参与者属性：服务端支持哪些能力（JSON 数组）。新 App 看到 `quote` 才走结构化引用，
 #: 否则把引用折进正文（R15）。以后加能力往这个数组里加。
 CAPS_ATTR = "cc.caps"
-CAPS = ("quote",)
+CAPS = ("quote", "react")   # react ＝ 表情回应（`app_react`，2026-12-16）
 #: `cc.voice` 字节流 attributes 里带引用的键（值是 `quote` 对象的 JSON 字符串）。
 VOICE_ATTR = "cc.quote"
 
