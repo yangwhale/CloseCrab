@@ -626,6 +626,22 @@ Mac 没有软键盘，Chris 报的三个现象都在 iPhone 上。Mac 这一期*
 - 待挂表随本地记录持久化，30 天没等到就丢；
 - 引用一条本机没有的消息：引用块照常显示引用自带的快照；点它弹小页「原消息不在本机」，可选「去服务端取」（`cc.line.get`，S5）。**取回的只在小页里显示，不插进列表**。服务端也没有了（影子已裁）⇒ 小页写「原消息已过期」。不按正文找相似的行。
 
+
+### 4.10 停止这一轮、取消排队中的消息（Chris 12-17 00:58 / 01:00）
+
+**停止这一轮**：长按（iOS）/ 右键（Mac）「处理中」卡片 → 系统菜单一项红色「停止这一轮」（菜单里写明「只停当前正在跑的这一轮，后台任务不受影响」）。点后卡片显示「正在停止这一轮…」，服务端确认后随 `cc.status` 变空闲消失；没在跑 / 失败给一行提示。RPC `cc.turn.stop` 走跟打字急停同一个出口 `BotCore.interrupt_worker`（worker 软中断默认放过后台子 agent / 后台任务），不往聊天里写「停」。caps `stop`。
+
+**取消排队中的消息**：bot 跑一轮时主人连发的几条在每用户锁上排队。
+
+- 状态机（服务端 `core/app_queue`，按行 id）：`queued ──开跑──▶ running ──跑完──▶ done`，`queued ──取消──▶ cancelled`。取消（livekit 线程的 RPC）和开跑（BotCore 拿到每用户锁）在同一把锁里判和改，只有一个结果。
+- 登记：`cc.post` / `lk.chat` / `cc.voice` 收下即登记；1 秒后还没开跑**且 bot 在忙**才把影子状态改 `queued` 并推数据包 `cc.line.state`（马上开跑的不闪「排队中」；急停词 / 命令这类不进锁的不挂）。
+- 开跑：`BotCore.handle_message` 拿到锁后先 `start(app_line)`；已取消就回 ControlReply「（已取消一条排队中的消息）」、不交 worker；否则影子改 `submitted` 并推 `cc.line.state`。
+- RPC `cc.line.cancel {id}` → `cancelled`（摘掉、不交 bot、影子 `cancelled`）/ `running`（App 提示去长按卡片停）/ `done` / `unknown`。caps `cancel`。
+- App：排队中的自己的气泡左边一个「排队中」时钟（只在 bot 在忙时显示），点一下 / 长按 →「取消发送」（确认框写明正在跑的那一轮不受影响）；取消后气泡变灰、写「已取消，没有发给 bot」。可以连续取消几条。设计稿原写「长按菜单里加取消发送」，实际放在时钟上：气泡正文的长按已被「全选 ＋ 系统选择菜单」占用，再加一层长按会冲突。
+- 已知限制：服务端重启后排队表清空，老的排队消息取消会回 `unknown`。
+
+**没人声 / 没识别的语音**（Chris 12-17 01:02「没听到声音那一行钉在最底下」）：服务端这段语音原来不进影子，App 核对不到就一直留在待发尾段。现在服务端记 `ccv-<clip>`（状态 `rejected`、带 oseq）并同步给其他设备；App 对核对不到的本机行（gone / 老服务端 / 多次 pending）按本机时间落定（`CCChatStore.settleLocal`，排序键 max(时间, 已确认最大键＋1)），之后来的行排在它下面。守护测试：每个发往 App 的 `lk.transcription` 行都要带 `cc.*` 属性。
+
 ---
 
 ## 5. 推荐清单
@@ -998,6 +1014,7 @@ iPhone 跑全部；iPad 跑 U1、U5、U11–U14（外接键盘用 `typeText("\n"
 | 12-17 00:2x | 上线后 | CloseCrab main 6c5782a；App main 1410097；UITests 5e7020e | Chris 00:15「只有 Jarvis 一个能用，其他房间都不让点」。核对：App 里**没有任何按 `pipeline2` 禁用房间的逻辑**（全仓 grep 无此判断），老服务端走兼容路径（行没 oseq 用 ts×1000、回执没序号用本机毫秒、`cc.line.get` 不存在时留在原状态），不会「不让点」。真正原因：Chris 用的是上线冒烟 `testRealSmokeG` 拉起来的 App 进程，测试带的启动参数（`-cc.rooms jarvis` 只留一个房间、`-ccUITestSystemKeyboard YES` 禁用第三方键盘）在进程活着期间一直生效。处置：让 tommy 结束该进程（不重编不重装），测试收尾改为自动关掉 App，规矩写进 `Tests/README.md` | 等 Chris 重开 App 确认各房间能用 |
 | 12-17 00:3x | 上线后修正 | App main **885d390**（feat 快进合入）；iPhone 已装同一提交（日常版） | Chris 00:21：iPhone 长按「表情回应」弹竖排系统选单。改为在窗口上临时盖一层同一个浮层（横排 `CCReactionBar`，7 个常用、已点高亮），锚点按气泡在窗口里的位置；Mac 不变。房间列表 / 方块 / 设置页显示中文名。r9 的 `testReactionBarSmoke` 实际失败（按文字下标长按到错的消息、截图是同名旧图，tommy 回报漏写）——改为按行无障碍 id `cc.row.bot` 找最后一条可按的 bot 回复、截图目录先清空、失败给 LABEL=FAIL；**r10 PASS**：7 个常用表情同一行（y 457），截图核对浮条横排、浮在被按那条上方。r9 `testKeyboardVerify` H / F 仍过；Mac 编过（未装） | — |
 | 12-17 00:3x | 上线后 · Mac | Mac 日常版 885d390（/Applications/CloseCrab.app，tommy 装） | Mac 连正式 jarvis 导出 254 行（ready=true）。与服务端 `cc.history latest` 拉回的 414 行逐条核对：254 个 id 全在服务端、无重复；相对顺序与服务端 (oseq,id) 顺序完全一致；Mac 这段范围内服务端没有一行是 Mac 缺的；正文前缀逐条一致 | — |
+| 12-17 01:1x | 新需求：停止这一轮 ／ 取消排队 ／ 没听到声音钉底 | CloseCrab feat a5fe6c4、93a0845、9610f47（**未合 main**，等 jarvis 定时机重启）；App feat 2903c53、cf8e12e（未合） | 见 §4.10。jarvis-lab 上 Python 客户端实测：长任务在跑时连发 A/B/C，取消 B ⇒ `cancelled`、B 没交给 bot（日志无 B 的回复、影子 B 状态 cancelled）；对在跑的长任务 `cc.line.cancel` ⇒ `running`；`cc.turn.stop` ⇒ `stopped=true`，A、C 随后照常处理；第一版 `_submit_post` 跑完会把 cancelled 冲成 submitted，已修。离线：`test_app_chat_pipeline.py` 加排队状态机（200 次并发自洽）、取消后不进 worker、发往 App 的行都带 cc.* 属性；相关 400 条过（`test_app_status` 3 条 main 上同样失败）。App `CCChatStoreTests` 27 条过（新增「落定后之后的行排在它下面」） | tommy r11 跑 `testStopTurnSmoke` / `testQueueCancelSmoke`（jarvis-lab） |
 
 ### 第 0 步收敛记录（iPhone 真机，App 内探针「自检」，每版 3 轮）
 
