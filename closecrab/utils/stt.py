@@ -126,29 +126,9 @@ def audio_has_voice(file_path: str):
 _EMPTY_ECHOES = {'""', "''", "“”", "空字符串", "空", "（空）", "(空)", "(empty)", "empty", "[]", "无"}
 
 
-#: 确定性的错写替换：只收「这个错写在我们的语境里只可能是那一个原意」的。
-#: 拿不准的不进这里，进 `chirp_phrases` 的热词（让识别器自己往对的方向偏）。
-#: 每条都是 2026-12-07 ~ 12-16 App 按住说话的 Chirp 3 实录里出现过的：
-#:   - 「cụ thể」：Chirp 3 中文模式把「具体」认成越南语，出现 2 次；用户不说越南语
-#:   - 「世界塔」：都是「视觉塔」（5 处）；我们的对话里没有叫世界塔的东西
-#:   - 「Tylox」：都是 talos 仓库（3 处）；它本身是个药名，不会是本意
-#:   - 「会员4」：都是「混元4」（会员4 a12b / 会员4 flash）。只认后面紧跟 4＋型号的，
-#:     单独的「会员」也多半是混元，但它是常用词，留给热词
-_TRANSCRIPT_FIXES = [
-    (re.compile(r"cụ thể"), "具体"),
-    (re.compile(r"世界塔"), "视觉塔"),
-    (re.compile(r"\bTylox\b", re.IGNORECASE), "talos"),
-    (re.compile(r"会员(?=\s?4\s?(?:[A-Za-z]|弗拉什|$))"), "混元"),
-]
-
-
 def normalize_transcript(text) -> str:
     t = (text or "").strip()
-    if t in _EMPTY_ECHOES:
-        return ""
-    for pat, repl in _TRANSCRIPT_FIXES:
-        t = pat.sub(repl, t)
-    return t
+    return "" if t in _EMPTY_ECHOES else t
 
 
 _chirp_adaptation_cache = None

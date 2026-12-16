@@ -27,9 +27,7 @@
 4. 写文件用临时文件 + rename，`utils/stt.py` 按 mtime 热加载时不会读到半截。
    每次改动都在 changelog 目录留一份（含改之前的完整内容），`--rollback` 一键还原。
 
-确定性替换（`stt.normalize_transcript` 里的 `_TRANSCRIPT_FIXES`）**不自动加**：那是改用户
-原话，只能人看过再改代码。脚本会把「错写永远只对应一个原词、且出现很多次」的列进
-changelog 的 `fix_suggestions`，供人工判断。
+只动热词表，不做任何转写后的文字替换（Chris 12-16：纠错只靠 Chirp 3 热词）。
 
 建议触发（cron-tool，每天 HKT 04:10，在 bot 空闲时段）::
 
@@ -206,7 +204,7 @@ def merge(state: dict, errors: list[dict], items: list[dict], builtin: set[str],
     """把本次结果并进 state（学习词表文件内容），返回本次变更摘要。state 原地修改。"""
     phrases = {p["value"]: p for p in state.setdefault("phrases", [])}
     cands = {c["right"]: c for c in state.setdefault("candidates", [])}
-    change = {"added": [], "candidates_updated": [], "builtin_misses": [], "fix_suggestions": []}
+    change = {"added": [], "candidates_updated": [], "builtin_misses": []}
 
     rank = {"common": 0, "term": 1, "proper_noun": 2}
     by_right: dict[str, dict] = defaultdict(lambda: {"wrongs": defaultdict(int), "kind": "common",
@@ -260,9 +258,6 @@ def merge(state: dict, errors: list[dict], items: list[dict], builtin: set[str],
         else:
             cands[right] = prev
             change["candidates_updated"].append({"right": right, "wrong": prev["wrong"]})
-        if len(prev["wrong"]) == 1 and top >= 3:
-            change["fix_suggestions"].append({"wrong": next(iter(prev["wrong"])), "right": right,
-                                              "count": top})
 
     state["phrases"] = sorted(phrases.values(), key=lambda p: p.get("added", ""))
     state["candidates"] = sorted(cands.values(), key=lambda c: -sum(c["wrong"].values()))[:300]
@@ -342,8 +337,6 @@ def main(argv=None) -> int:
         print(f"  ? {c['right']}  ← {c['wrong']}")
     for m in change["builtin_misses"]:
         print(f"  = {m['right']}（已在内置词表）← {m['wrong']}")
-    for s in change["fix_suggestions"]:
-        print(f"  ! 可考虑确定性替换：{s['wrong']} → {s['right']}（×{s['count']}）")
 
     if args.dry_run:
         print("--dry-run：未写文件")

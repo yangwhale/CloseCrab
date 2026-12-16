@@ -1,4 +1,4 @@
-"""chirp_phrases 词表 ＋ 学习词表热加载 ＋ stt-learn 分流规则 ＋ 确定性替换。"""
+"""chirp_phrases 词表 ＋ 学习词表热加载 ＋ stt-learn 分流规则。"""
 
 import importlib.util
 import json
@@ -96,21 +96,6 @@ def test_adaptation_hot_reload(tmp_path, monkeypatch):
     ad = S._chirp_adaptation()
     vals = [p.value for p in ad.phrase_sets[0].inline_phrase_set.phrases]
     assert len(vals) == n0 + 1 and vals[-1] == "热加载测试词"
-
-
-# --- 确定性替换 ----------------------------------------------------------------
-
-@pytest.mark.parametrize("raw,want", [
-    ("你来一句我看看, cụ thể怎么实现的。", "你来一句我看看, 具体怎么实现的。"),
-    ("这个跟世界塔真的是一点关系都没有", "这个跟视觉塔真的是一点关系都没有"),
-    ("然后你再建一个新的仓库叫 Tylox 。", "然后你再建一个新的仓库叫 talos 。"),
-    ("一个是会员4a12b 的", "一个是混元4a12b 的"),
-    ("会员4 flash 里面", "混元4 flash 里面"),
-    ("会员优先", "会员优先"),          # 单独的「会员」不动
-    ("会员4折", "会员4折"),
-])
-def test_transcript_fixes(raw, want):
-    assert S.normalize_transcript(raw) == want
 
 
 # --- stt-learn 分流 -------------------------------------------------------------
