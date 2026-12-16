@@ -629,7 +629,7 @@ def main():
     p_lk.add_argument("--vertex-location", default="",
                       help="Vertex region, 默认 global")
     p_lk.add_argument("--stt-provider", choices=["gemini", "chirp3", "chirp3_stream"], default="",
-                      help="STT 模型: gemini (默认, Gemini 3 Flash 多模态) / chirp3 "
+                      help="STT 模型: gemini (默认, Gemini 3 Flash 多模态) / transcribe1 (Gemini Transcribe 1 + 热词, Chirp 3 兜底) / chirp3 "
                            "(Cloud Speech v2 Chirp 3 batch) / chirp3_stream "
                            "(官方 livekit-plugins-google 真流式 + server endpointing)")
     p_lk.add_argument("--stt-phrase-boost", choices=["on", "off"], default="",

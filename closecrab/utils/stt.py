@@ -185,6 +185,33 @@ def _chirp_adaptation():
     return _chirp_adaptation_cache
 
 
+_t1_vocab_cache = None
+_t1_vocab_key = None
+
+
+def _t1_vocabulary() -> list[str]:
+    """Transcribe 1 的 custom_vocabulary：跟 Chirp 3 同一份词表（内置优先 ＋ 学习词表），截到 1000 条。
+
+    按学习词表 mtime 热加载，跟 `_chirp_adaptation()` 一样改了文件下一条语音就生效。
+    Transcribe 1 不吃 boost，只要词本身。
+    """
+    global _t1_vocab_cache, _t1_vocab_key
+    import os
+    mod = _load_chirp_phrases_mod()
+    lpath = mod.learned_path()
+    try:
+        st = os.stat(lpath)
+        key = (lpath, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (lpath, None, None)
+    if _t1_vocab_cache is None or key != _t1_vocab_key:
+        _t1_vocab_cache = [v for v, _ in mod.merged_phrases()][:1000]
+        if _t1_vocab_key is not None:
+            log.info("Transcribe 1 词表已重载：%d 条", len(_t1_vocab_cache))
+        _t1_vocab_key = key
+    return _t1_vocab_cache
+
+
 # Lazy-loaded model singletons
 _whisper_model = None
 _funasr_model = None
@@ -256,6 +283,8 @@ class STTEngine:
                 return self._transcribe_gemini(file_path), False
             elif self._engine == "chirp3":
                 return self._transcribe_chirp3(file_path), False
+            elif self._engine == "transcribe1":
+                return self._transcribe_t1(file_path), False
             elif self._engine == "funasr":
                 return self._transcribe_funasr(file_path), False
             else:
@@ -263,6 +292,14 @@ class STTEngine:
         except Exception as e:
             log.warning(f"Transcription failed ({self._engine}): {e}")
             # fallback chain
+            if self._engine == "transcribe1":
+                # 主引擎抛异常才兜底到 Chirp 3（返回空 = 没人声，不兜底）。不再往大模型兜：会编。
+                log.info("Falling back to Chirp 3...")
+                try:
+                    return self._transcribe_chirp3(file_path), False
+                except Exception as e2:
+                    log.warning(f"Chirp 3 fallback also failed: {e2}")
+                return "", True
             if self._engine == "chirp3":
                 # chirp3 出错（不是返回空）才兜底到 Gemini。返回空 = 没人声，不兜底 ——
                 # 兜底给大模型就又给了它编的机会。
@@ -411,6 +448,52 @@ class STTEngine:
             config=config, content=pcm))
         text = "".join(r.alternatives[0].transcript for r in resp.results if r.alternatives).strip()
         log.info(f"Chirp 3 transcribed: {text[:100]}..." if text else "Chirp 3 transcribed: <无人声>")
+        return text
+
+    def _transcribe_t1(self, file_path: str) -> str:
+        """Gemini Transcribe 1（`gemini-transcribe-1`，verbatim 模式）＋ 热词表。
+
+        2026-12-16 换上它（Chris 拍板）：同一批 65 条真实录音，术语错 13/110，Chirp 3 错 29/98；
+        中位延迟约 1.1 s（Chirp 3 约 3.5 s），且没有同步识别的 60 s 上限。纯静音 / 噪声返回空串，
+        跟 Chirp 3 一样「返回空 = 没人声」。**只用 verbatim**：smart 模式会改写原话，实测 65 条里
+        10 条改了意思（尤其句中改口），bot 要的是原话。
+
+        - Vertex 上只有 `location="us"` 能调（global 404），`TRANSCRIBE1_LOCATION` 可改
+        - 热词跟 Chirp 3 同一份（内置 ＋ 学习词表，按学习词表 mtime 热加载），上限 1000 条
+        - 先解成 16 kHz 单声道 WAV 再送，不依赖服务端认不认 m4a / ogg
+        """
+        import io
+        import os
+        import wave
+        from google import genai
+        from google.genai import types
+
+        pcm = decode_pcm16k(file_path)
+        if pcm is None:
+            raise RuntimeError("transcribe1: 解码失败")
+        if len(pcm) == 0:
+            return ""
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(VAD_RATE)
+            w.writeframes(pcm)
+
+        loc = os.environ.get("TRANSCRIBE1_LOCATION", "us")
+        key = ("t1", loc, self._project)
+        client = _chirp_clients.get(key)
+        if client is None:
+            client = genai.Client(vertexai=True, project=self._project, location=loc)
+            _chirp_clients[key] = client
+        resp = client.models.generate_content(
+            model=os.environ.get("TRANSCRIBE1_MODEL", "gemini-transcribe-1"),
+            contents=[types.Part.from_bytes(data=buf.getvalue(), mime_type="audio/wav")],
+            config=types.GenerateContentConfig(
+                audio_transcription_config=types.AudioTranscriptionConfig(
+                    language_codes=["cmn-Hans-CN"], custom_vocabulary=_t1_vocabulary())))
+        text = (resp.text or "").strip()
+        log.info(f"Transcribe 1 transcribed: {text[:100]}..." if text else "Transcribe 1 transcribed: <无人声>")
         return text
 
     def _transcribe_gemini(self, file_path: str) -> str:
