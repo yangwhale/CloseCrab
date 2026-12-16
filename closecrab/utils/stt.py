@@ -19,6 +19,7 @@ No Discord or Channel dependencies.
 """
 
 import logging
+import re
 from pathlib import Path
 
 log = logging.getLogger("closecrab.utils.stt")
@@ -125,29 +126,72 @@ def audio_has_voice(file_path: str):
 _EMPTY_ECHOES = {'""', "''", "“”", "空字符串", "空", "（空）", "(空)", "(empty)", "empty", "[]", "无"}
 
 
+#: 确定性的错写替换：只收「这个错写在我们的语境里只可能是那一个原意」的。
+#: 拿不准的不进这里，进 `chirp_phrases` 的热词（让识别器自己往对的方向偏）。
+#: 每条都是 2026-12-07 ~ 12-16 App 按住说话的 Chirp 3 实录里出现过的：
+#:   - 「cụ thể」：Chirp 3 中文模式把「具体」认成越南语，出现 2 次；用户不说越南语
+#:   - 「世界塔」：都是「视觉塔」（5 处）；我们的对话里没有叫世界塔的东西
+#:   - 「Tylox」：都是 talos 仓库（3 处）；它本身是个药名，不会是本意
+#:   - 「会员4」：都是「混元4」（会员4 a12b / 会员4 flash）。只认后面紧跟 4＋型号的，
+#:     单独的「会员」也多半是混元，但它是常用词，留给热词
+_TRANSCRIPT_FIXES = [
+    (re.compile(r"cụ thể"), "具体"),
+    (re.compile(r"世界塔"), "视觉塔"),
+    (re.compile(r"\bTylox\b", re.IGNORECASE), "talos"),
+    (re.compile(r"会员(?=\s?4\s?(?:[A-Za-z]|弗拉什|$))"), "混元"),
+]
+
+
 def normalize_transcript(text) -> str:
     t = (text or "").strip()
-    return "" if t in _EMPTY_ECHOES else t
+    if t in _EMPTY_ECHOES:
+        return ""
+    for pat, repl in _TRANSCRIPT_FIXES:
+        t = pat.sub(repl, t)
+    return t
 
 
 _chirp_adaptation_cache = None
+_chirp_adaptation_key = None
+_chirp_phrases_mod = None
 _chirp_clients: dict = {}
 
 
-def _chirp_adaptation():
-    """`closecrab/voice/chirp_phrases.py` 的内置术语表 → SpeechAdaptation（跟实时语音那条同一份词表）。"""
-    global _chirp_adaptation_cache
-    if _chirp_adaptation_cache is None:
+def _load_chirp_phrases_mod():
+    global _chirp_phrases_mod
+    if _chirp_phrases_mod is None:
         import importlib.util
         import os
-        from google.cloud.speech_v2.types import cloud_speech
         # 直接按文件加载，不 import closecrab.voice 包（那个包的模块会拉 livekit 依赖）。
         path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "voice", "chirp_phrases.py")
         spec = importlib.util.spec_from_file_location("_cc_chirp_phrases", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        _chirp_phrases_mod = mod
+    return _chirp_phrases_mod
+
+
+def _chirp_adaptation():
+    """内置术语表 ＋ 学习词表 → SpeechAdaptation。
+
+    内置那份在 `closecrab/voice/chirp_phrases.py`（跟实时语音那条同一份）；学习词表是
+    `scripts/stt-learn.py` 写的 `~/.closecrab/stt_learned_phrases.json`。**按学习词表的
+    mtime 热加载**：文件一变，下一条语音就用新词表，不用重启 bot。每次只多一次 stat。
+    """
+    global _chirp_adaptation_cache, _chirp_adaptation_key
+    import os
+    from google.cloud.speech_v2.types import cloud_speech
+    mod = _load_chirp_phrases_mod()
+    lpath = mod.learned_path()
+    try:
+        st = os.stat(lpath)
+        key = (lpath, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (lpath, None, None)
+    if _chirp_adaptation_cache is None or key != _chirp_adaptation_key:
+        merged = mod.merged_phrases()
         phrases = []
-        for value, boost in mod.default_phrases():
+        for value, boost in merged:
             kw = {"value": value}
             if boost is not None:
                 kw["boost"] = float(boost)
@@ -155,6 +199,9 @@ def _chirp_adaptation():
         _chirp_adaptation_cache = cloud_speech.SpeechAdaptation(phrase_sets=[
             cloud_speech.SpeechAdaptation.AdaptationPhraseSet(
                 inline_phrase_set=cloud_speech.PhraseSet(phrases=phrases, boost=10.0))])
+        if _chirp_adaptation_key is not None:
+            log.info("Chirp 热词已重载：%d 条（学习词表 %s）", len(phrases), lpath)
+        _chirp_adaptation_key = key
     return _chirp_adaptation_cache
 
 
