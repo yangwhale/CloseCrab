@@ -974,4 +974,17 @@ iPhone 跑全部；iPad 跑 U1、U5、U11–U14（外接键盘用 `typeText("\n"
 | 12-16 晚 | 测试 bot | CloseCrab `feat/chat-pipeline` ad871e7（配置里没有 inbox 的 bot 不注入 Inbox 说明）；worktree `~/CloseCrab-lab` | `jarvis-lab` 在 cc-tw 跑起来：主通道 web（127.0.0.1:8811）＋ LiveKit 房间 `jarvis-lab`，claude-sonnet-5，work_dir `~/jarvis-lab-work`（项目级 settings 禁 inbox-send），自称 jarvis-lab 已核对；cron-daemon 仍只有一个；Firestore 只新增 `bots/jarvis-lab`（`channels.discord` 里只放了 TTS 音色、无令牌——TTS 代码只从那里读音色） | 停：`pkill -TERM -f "closecrab --bot jarvis-lab"`（只停它） |
 | 12-16 晚 | 第 0 步 | App `feat/chat-pipeline` da6de40；worktree `~/agent-starter-swift-pipeline` | 原型代码交 tommy：`CCChatListRules`（38 条离线测试过）＋ `Chat/Spike/`（UIKit 列表、探针、「自检」12 项）；启动参数 `-ccSpike YES` | 等 tommy：编译、iPhone 自检 ×3、iPad 自检、录屏、真机 XCUITest 能否跑。还欠：探针在 73eb623 上的校准（需要给旧代码写注入适配）、Mac 的接仓库原型 |
 
+### 第 0 步收敛记录（iPhone 真机，App 内探针「自检」，每版 3 轮）
+
+> Chris 12-16 20:43：「fail 就 fail 呗，只要是收敛，错误越来越少就行。」合格线一律按 §0.2 / §6，没有放宽过。
+
+| 版 | 提交 | 挂的项数（共 14 项） | 挂的项：实测 / 合格线 | 判断与改法 |
+|---|---|---|---|---|
+| r1 | da6de40 | 5（1 轮） | U1 52pt / 0.5；上方加表情 30pt / 1；U9a 903pt / 1；U9b 903pt / 0.5；U14 间距变化 285.8pt / 1 | 列表四项的漂移恰好等于新增内容高度；U14 当时误用了锚定行位移口径（应按间距判） |
+| r2 | 17884fa | 4、4、5（3 轮） | U1 52 / 0.5；上方加表情 30 / 1；U9a 903 / 1；U14 283.5–285.0 / 1；第 3 轮另有 U9b 903 / 0.5 | 加了诊断：提交后偏移从未被改走（0 次），跳动只出现在提交后第一帧——表现层偏移还是旧值、布局帧已是新值，**是探针读数问题**；同时新增两项探针校准（注入 10pt 量到 10.00；照旧写法插一条判出 127–201pt） |
+| r3 | 0b04e34 | 1、1、1 | 只剩 U14：间距变化 277.6–283.2pt / 1 | 探针跳过「已提交未渲染」帧（每项 0–3 帧）后列表 9 项全部 0.00pt，两项校准照样抓得到；U14 是**原型真问题**：SwiftUI 输入栏与 UIKit 列表 inset 不同步（一帧输入栏 67pt、列表 9pt） |
+| r4 | b425eda | 待测 | — | 输入栏挪进列表控制器、钉在 keyboardLayoutGuide 上，键盘弹收与 inset 同一个动画块（Signal 的做法） |
+
+一直通过、留有余量的：U6 冷启动首屏 121–125 ms / 300；U5 进房间 55–82 ms / 150；U10 跳转 281–327 ms / 400；U15 来一条 / 加表情 / 变长 都只动 1 行（限 2 / 1 / 1）；U7、U8、U11 全过。
+
 冻结期间记下的新需求：（暂无）
