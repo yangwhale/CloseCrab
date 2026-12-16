@@ -104,7 +104,7 @@ def new_line_body() -> str:
 
 
 #: 用户行的状态（S8，设计稿 §4.7）。这一版只写 received（影子记下）和 submitted（交给 bot）。
-STATES = ("received", "submitted", "abandoned", "failed", "rejected", "deleted")
+STATES = ("received", "queued", "submitted", "abandoned", "failed", "rejected", "deleted", "cancelled")
 
 
 def line_attrs(row: Optional[dict]) -> dict:
