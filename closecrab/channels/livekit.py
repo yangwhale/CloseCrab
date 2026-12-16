@@ -387,6 +387,9 @@ async def _publish_line_quote(room, segment_id: str, quote: dict, dest: list) ->
 
 #: S5：按 id 取一行。
 LINE_GET_RPC = "cc.line.get"
+#: 停掉当前前台这一轮（App 长按「处理中」卡片，Chris 12-17 00:58）。后台任务不动。
+TURN_STOP_RPC = "cc.turn.stop"
+TURN_STOP_TIMEOUT = 10.0
 
 
 def post_ack(seg: str, row: Optional[dict]) -> dict:
@@ -528,6 +531,11 @@ class LiveKitChannel(Channel):
         except Exception:
             log.exception("注册附件处理器失败")
         try:
+            room.local_participant.register_rpc_method(TURN_STOP_RPC, self._rpc_turn_stop)
+            log.info("停止这一轮 RPC 已注册: %s", TURN_STOP_RPC)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", TURN_STOP_RPC)
+        try:
             room.local_participant.register_rpc_method(LINE_GET_RPC, self._rpc_line_get)
             log.info("按 id 取一行 RPC 已注册: %s", LINE_GET_RPC)
         except Exception:
@@ -544,6 +552,29 @@ class LiveKitChannel(Channel):
             log.debug("不在事件循环里（测试直接调），cc.caps 不写")
         else:
             self._spawn(self._publish_caps(room))
+
+    async def _rpc_turn_stop(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.turn.stop {log?}`：停掉当前前台这一轮（App 长按「处理中」卡片）。
+
+        走跟打字急停同一个出口 `BotCore.interrupt_worker`（worker 软中断，默认放过后台子 agent / 后台任务，3ae9e07），
+        但**不往聊天里写一行「停」**。回包 `{ok:true, stopped:bool}`（false ＝ 当时没有在跑的一轮）/
+        `{ok:false, error:"bad_request"|"not_ready"|"timeout"|"failed"}`。只认 App 用户调。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        if not _app_sender_ok(caller):
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        core = self._core
+        fut = self._post(core.interrupt_worker(core.session_key()), "停止这一轮")
+        if fut is None:
+            return _json.dumps({"ok": False, "error": "not_ready"})
+        try:
+            stopped = bool(await asyncio.wait_for(asyncio.wrap_future(fut), TURN_STOP_TIMEOUT))
+        except asyncio.TimeoutError:
+            return _json.dumps({"ok": False, "error": "timeout"})
+        except Exception as e:  # noqa: BLE001
+            log.warning("cc.turn.stop 失败: %s", e)
+            return _json.dumps({"ok": False, "error": "failed"})
+        log.info("cc.turn.stop (from=…%s) → stopped=%s", caller[-8:], stopped)
+        return _json.dumps({"ok": True, "stopped": stopped})
 
     async def _rpc_line_get(self, data) -> str:  # noqa: ANN001
         """RPC `cc.line.get {id}`（S5）：引用跳转、未确认核对、重启后核对用。
