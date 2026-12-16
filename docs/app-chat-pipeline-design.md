@@ -970,6 +970,8 @@ iPhone 跑全部；iPad 跑 U1、U5、U11–U14（外接键盘用 `typeText("\n"
 |---|---|---|---|---|
 | 12-16 晚 | 设计稿 | CloseCrab main（正本）/ App main（只留链接） | 六轮独立评审收口（附录 A）；§3 并入六家开源实现的研究 | — |
 | 12-16 晚 | 分支 | 两个仓库都建了 `feat/chat-pipeline`（从当时的 main 切出，尚无提交） | 已推到远端 | — |
-| 12-16 晚 | **停在第 0 步之前** | — | 按 18:58「推荐行不通就停下回报」：拍板点 2（列表从纯 SwiftUI 改成 UIKit 集合视图）推翻了原推荐，需要 Chris 确认；拍板点 9（测试 bot）是第 2 步之后的硬阻塞 | Chris 确认 2、9（以及 7、8、10–13）后开始第 0 步：真机 XCUITest 可行性 → 探针在 73eb623 上校准 → UIKit 列表原型 → 按 §6 判定 |
+| 12-16 晚 | 拍板 | — | Chris 20:01：列表改 UIKit 集合视图（2）、起测试 bot（9）、老记录只保留不合并（7），其余（8、10–13）按推荐 | — |
+| 12-16 晚 | 测试 bot | CloseCrab `feat/chat-pipeline` ad871e7（配置里没有 inbox 的 bot 不注入 Inbox 说明）；worktree `~/CloseCrab-lab` | `jarvis-lab` 在 cc-tw 跑起来：主通道 web（127.0.0.1:8811）＋ LiveKit 房间 `jarvis-lab`，claude-sonnet-5，work_dir `~/jarvis-lab-work`（项目级 settings 禁 inbox-send），自称 jarvis-lab 已核对；cron-daemon 仍只有一个；Firestore 只新增 `bots/jarvis-lab`（`channels.discord` 里只放了 TTS 音色、无令牌——TTS 代码只从那里读音色） | 停：`pkill -TERM -f "closecrab --bot jarvis-lab"`（只停它） |
+| 12-16 晚 | 第 0 步 | App `feat/chat-pipeline` da6de40；worktree `~/agent-starter-swift-pipeline` | 原型代码交 tommy：`CCChatListRules`（38 条离线测试过）＋ `Chat/Spike/`（UIKit 列表、探针、「自检」12 项）；启动参数 `-ccSpike YES` | 等 tommy：编译、iPhone 自检 ×3、iPad 自检、录屏、真机 XCUITest 能否跑。还欠：探针在 73eb623 上的校准（需要给旧代码写注入适配）、Mac 的接仓库原型 |
 
 冻结期间记下的新需求：（暂无）
