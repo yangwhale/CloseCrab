@@ -50,6 +50,12 @@ Claude Code 自动读取 `~/.claude.json` 中的 `mcpServers`，无需代码干�
 SendMessage 恢复子 agent：`task_started` 的 `task_id` 不变、`tool_use_id` 是 **SendMessage 的**，恢复后子 agent 的
 `parent_tool_use_id` 仍是**原来那个 Agent 调用** —— 归属对法见 `turn_steps.note_task_started`。
 
+### 软中断默认放过后台子 agent（2026-12-16 实测）
+`interrupt()` 发的 control_request 默认带 `spare_background_tasks: true`（CLI 未公开的内部字段，
+只对这一次请求生效，旧 CLI 忽略）：只停当前轮，run_in_background 的子 agent 继续跑、跑完照常走上面那条
+「两轮之间」的路。不带的话子 agent 被 `killed`，**而且被杀的子 agent 无法用 SendMessage 续跑**。
+要连后台一起停用 `interrupt(spare_background=False)`（`test_claude_interrupt_spare_bg.py`）。
+
 ## GeminiACPWorker（gemini_acp.py）
 
 ### 通信方式

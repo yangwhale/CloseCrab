@@ -1315,7 +1315,7 @@ class ClaudeCodeWorker(Worker):
             u["session_start_ts"] = self._start_wall
         return u
 
-    async def interrupt(self) -> bool:
+    async def interrupt(self, spare_background: bool = True) -> bool:
         """中断当前执行（软中断，保活进程）。
 
         优先发 interrupt control_request：binary 停掉当前 turn 但进程保活，
@@ -1323,8 +1323,20 @@ class ClaudeCodeWorker(Worker):
         无需 --resume 冷重启。send() 在 result 分支靠 _interrupted 标志消费
         掉 binary 吐回的 error_during_execution result 并干净返回 ""。
 
+        spare_background=True（默认）：只停当前这一轮，**放过还在跑的后台子 agent**
+        （Agent 工具 run_in_background=true 派出去的）。不放过的话，一句「停」会把
+        它们一起杀掉（task_updated status=killed），而且杀掉的子 agent 没法用
+        SendMessage 续跑（CLI 回「was stopped and won't be resumed」），活就白干了。
+        被放过的子 agent 跑完后照常走 task_notification → 两轮之间那一轮 →
+        _bg_result_callback 交付。spare_background=False：连后台子 agent 一起停（旧行为）。
+
+        字段 `spare_background_tasks` 是 CLI 未公开的内部字段（2.1.346 实测有效，
+        2026-12-16）：只对这一次 interrupt 生效；不认识它的旧 CLI 会照常处理请求
+        （等于 spare_background=False），所以带上没有兼容风险，但将来版本可能改名/去掉，
+        届时会静默退回「全停」。前台 Bash 照停；后台 Bash 不受这个字段影响。
+
         软中断发送失败才兜底硬杀（proc.kill + _interrupted sentinel），
-        保留 session_id，下次 send() 自动 --resume 恢复。
+        保留 session_id，下次 send() 自动 --resume 恢复。硬杀会连后台子 agent 一起没。
         """
         if not self.is_alive():
             return False
@@ -1332,14 +1344,18 @@ class ClaudeCodeWorker(Worker):
         # ── 软中断：发 interrupt control_request，进程保活 ──
         if self.sock_in:
             try:
+                request: dict = {"subtype": "interrupt"}
+                if spare_background:
+                    request["spare_background_tasks"] = True
                 req = json.dumps({
                     "type": "control_request",
                     "request_id": f"interrupt-{uuid.uuid4().hex[:8]}",
-                    "request": {"subtype": "interrupt"},
+                    "request": request,
                 }) + "\n"
                 self.sock_in.sendall(req.encode())
                 log.info(f"Sent soft interrupt control_request "
-                         f"(proc warm, session preserved): {self._session_id}")
+                         f"(spare_background={spare_background}, proc warm, "
+                         f"session preserved): {self._session_id}")
                 return True
             except Exception as e:
                 log.warning(f"Soft interrupt send failed ({e}), falling back to proc.kill()")
