@@ -21,6 +21,7 @@
 import asyncio
 import audioop
 import base64
+import secrets
 import ctypes
 import ctypes.util
 import json
@@ -944,7 +945,7 @@ async def _speak_consumer():
         try:
             player.stream_timeout = 3.0  # TTS 进行中：批间间隔最多 ~2s，3s 够且不跨消息
             t0 = time.monotonic()
-            fid = item.fid or f"{int(time.time() * 1000):x}"
+            fid = item.fid or f"{int(time.time() * 1000):x}-{secrets.token_hex(4)}"   # 同 app_chat_shadow.new_line_body（S1）；sidecar 单独跑，不 import 包
             from .discord_voice_sidecar import _resolve_tts_backend
             tts_backend = _resolve_tts_backend()
             wrote = 0

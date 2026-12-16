@@ -144,7 +144,7 @@ def _shadow(db=None, clock=None):
 def test_record_fields_and_truncation():
     sh, _ = _shadow()
     r = sh.record("ccm-1", "bot", "inbox", "  " + "字" * 12000 + "  ", voice_ref="")
-    assert set(r) == {"id", "ts", "side", "source", "text", "voice_ref", "seq"}
+    assert set(r) == {"id", "ts", "side", "source", "text", "voice_ref", "seq", "oseq", "trev", "rrev"}
     assert r["id"] == "ccm-1" and r["side"] == "bot" and r["source"] == "inbox"
     assert len(r["text"]) == S.TEXT_MAX
     assert sh.record("ccm-2", "bot", "inbox", "   ") is None

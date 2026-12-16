@@ -1,0 +1,166 @@
+# Copyright 2025-2026 Chris Yang (yangwhale)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""聊天页重写的服务端第一批（docs/app-chat-pipeline-design.md §5.1：S1 S2 S3 S5 S7 S9 S10 S12）。
+
+钉住：id 主体格式不撞；oseq 只写一次、改字 / 改表情不变；trev / rrev 各管各的；重记同一个 id 合并不冲掉附件 /
+引用 / log / ts；没变不拿新 seq；latest 翻页不丢不重（含同号）；line_attrs；cc.line.get；守护：不准再用只有毫秒的 id。
+"""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from test_app_chat_shadow import _shadow  # noqa: E402
+from closecrab.voice import app_chat_shadow as S  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def test_new_line_body_format_and_unique():
+    ids = {S.new_line_body() for _ in range(5000)}
+    assert len(ids) == 5000
+    for i in list(ids)[:50]:
+        assert re.fullmatch(r"[0-9a-f]{10,12}-[0-9a-f]{8}", i)
+        assert len("ccr-" + i) <= 40
+
+
+def test_oseq_written_once_trev_rrev_separate():
+    sh, _ = _shadow()
+    a = sh.record("ccr-a", "bot", "voice", "你好", log="L1")
+    assert a["oseq"] == a["seq"] == a["trev"] and a["rrev"] == 0
+    b = sh.record("ccr-a", "bot", "voice", "你好，世界", log="L2")
+    assert b["oseq"] == a["oseq"] and b["trev"] > a["trev"] and b["seq"] == b["trev"]
+    assert b["log"] == "L1" and b["ts"] == a["ts"]            # 只写一次
+    r, err = sh.set_reaction("ccr-a", "👍", True)
+    assert not err and r["rrev"] == r["seq"] and r["trev"] == b["trev"] and r["oseq"] == a["oseq"]
+    c = sh.record("ccr-a", "bot", "voice", "你好，世界")       # 没变：不拿新 seq，表情还在
+    assert c["seq"] == r["seq"] and c.get("reactions")
+
+
+def test_rerecord_merges_atts_and_quote():
+    sh, _ = _shadow()
+    sh.record("cca-x", "user", "app", "看图", atts=[{"id": "a1", "kind": "image", "name": "p.png", "path": "/tmp/x"}],
+              quote={"v": 1, "id": "ccr-q", "from": "bot", "name": "j", "kind": "text", "text": "原话"})
+    r = sh.record("cca-x", "user", "app", "看图")
+    assert r["atts"][0]["id"] == "a1" and "path" not in r["atts"][0]
+    assert r["quote"]["id"] == "ccr-q"
+
+
+def test_state_is_in_text_group():
+    sh, _ = _shadow()
+    a = sh.record("cca-s", "user", "app", "hi", state="received")
+    b = sh.set_state("cca-s", "submitted")
+    assert b["state"] == "submitted" and b["trev"] > a["trev"] and b["oseq"] == a["oseq"]
+    assert sh.set_state("cca-s", "submitted")["seq"] == b["seq"]
+    assert sh.set_state("nope", "submitted") is None
+    assert sh.set_state("cca-s", "bogus") is None
+
+
+def test_same_text_three_times_three_rows():
+    sh, _ = _shadow()
+    for i in range(3):
+        sh.record(f"cca-h{i}", "user", "app", "hi")
+    page = sh.latest(10)
+    assert [r["id"] for r in page["lines"]] == ["cca-h0", "cca-h1", "cca-h2"]
+
+
+def test_latest_paging_no_loss_no_dup_with_ties():
+    sh, _ = _shadow()
+    for i in range(30):
+        sh.record(f"ccm-{i:02d}", "bot", "inbox", f"第 {i} 条 " + "字" * 300)
+    # 人为造同号（老行补的 oseq 只到毫秒）
+    with sh._lock:
+        for r in sh._lines[10:14]:
+            r["oseq"] = 777
+    seen, before, pages = [], None, 0
+    while True:
+        p = sh.latest(7, before, budget=4000)
+        pages += 1
+        seen = [r["id"] for r in p["lines"]] + seen
+        if not p["more"]:
+            break
+        before = (p["oldest_oseq"], p["oldest_id"])
+        assert pages < 50
+    assert sorted(seen) == sorted(f"ccm-{i:02d}" for i in range(30)) and len(seen) == 30
+    keys = [(r.get("oseq"), r["id"]) for r in sorted(sh._lines, key=lambda r: (r["oseq"], r["id"]))]
+    assert seen == [k[1] for k in keys]
+    assert p["head_seq"] == sh._last_seq
+
+
+def test_since_still_works_after_reaction_reorder():
+    sh, _ = _shadow()
+    sh.record("ccr-1", "bot", "voice", "a")
+    sh.record("ccr-2", "bot", "voice", "b")
+    cur = sh.since(0)["last_seq"]
+    sh.set_reaction("ccr-1", "👍", True)
+    got = sh.since(cur)["lines"]
+    assert [r["id"] for r in got] == ["ccr-1"] and got[0]["rrev"] > 0
+
+
+def test_line_attrs():
+    sh, _ = _shadow()
+    r = sh.record("ccr-z", "bot", "voice", "x", log="L9", state=None)
+    a = S.line_attrs(r)
+    assert a["cc.oseq"] == str(r["oseq"]) and a["cc.trev"] == str(r["trev"]) and a["cc.rrev"] == "0"
+    assert a["cc.log"] == "L9" and "cc.state" not in a and float(a["cc.ts"]) == r["ts"]
+    assert all(isinstance(v, str) for v in a.values())
+    assert S.line_attrs(None) == {}
+
+
+def test_load_backfills_oseq_for_old_rows():
+    sh, db = _shadow()
+    b = db.batch()
+    b.set(sh._coll().document("ccr-old"), {"id": "ccr-old", "ts": 1765000000.5, "side": "bot", "source": "voice",
+                                           "text": "老行", "voice_ref": "", "seq": 1765000000999})
+    b.commit()
+    sh.load()
+    r = sh.get_line("ccr-old")
+    assert r["oseq"] == 1765000000500 and r["trev"] == 1765000000999 and r["rrev"] == 0
+
+
+def test_line_status():
+    sh, _ = _shadow()
+    assert sh.line_status("cca-q")["status"] == "unknown"     # 没加载完不能判 gone
+    sh._loaded.set()
+    assert sh.line_status("cca-q")["status"] == "gone"
+    sh.record("cca-q", "user", "app", "hi")
+    st = sh.line_status("cca-q")
+    assert st["status"] == "line" and st["line"]["id"] == "cca-q"
+
+
+def test_post_ack():
+    from closecrab.channels import livekit as L
+    assert L.post_ack("cca-c", None) == {"ok": True, "id": "cca-c"}
+    a = L.post_ack("cca-c", {"oseq": 5, "trev": 6, "ts": 1.5, "state": "received"})
+    assert a == {"ok": True, "id": "cca-c", "oseq": 5, "trev": 6, "ts": 1.5, "state": "received"}
+
+
+def test_guard_no_millisecond_only_ids():
+    """S12：服务端起 id 不准再用 `int(time.time() * 1000):x` 这种只有毫秒的写法（同一毫秒会撞）。"""
+    bad = re.compile(r"int\((?:_?t(?:ime)?\.)?time\(\)\s*\*\s*1000\)\s*:x")
+    hits = []
+    for root, _dirs, files in os.walk(os.path.join(HERE, "closecrab")):
+        for f in files:
+            if not f.endswith(".py"):
+                continue
+            path = os.path.join(root, f)
+            for n, line in enumerate(open(path, encoding="utf-8"), 1):
+                if bad.search(line) and "secrets.token_hex" not in line and "def new_line_body" not in line:
+                    hits.append(f"{os.path.relpath(path, HERE)}:{n}")
+    allowed = {"closecrab/voice/app_chat_shadow.py"}
+    hits = [h for h in hits if h.split(":")[0] not in allowed]
+    assert not hits, hits
