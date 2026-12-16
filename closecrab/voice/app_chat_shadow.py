@@ -34,6 +34,8 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
                **只有元数据和引用，不存二进制、不存服务器路径**；内容按 id 用 `cc.file.get` 取（`app_files`，2026-12-14）
     quote      （可缺）这一行引用了哪条（App「引用」第一期，2026-12-15）：`{id, from, name, kind, part?, text?, att?}`，
                **只存预览**（text ≤ 200 字）、不存服务器路径；`text` 本身只有正文，不拼引用（`app_quote.preview`）
+    reactions  （可缺）bot 回复上点的表情 `{emoji: ts}`（App 表情回应第一期，2026-12-16，`app_react`）。
+               改表情时这行拿新 seq（ts 不变）→ App 增量补拉拿得到；没有这个键 ＝ 没有表情
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
                App 记住见过的最大 seq，下次只要比它大的
 
@@ -181,6 +183,10 @@ class AppChatShadow:
                 clean_quote = _clean_quote(quote)
                 if clean_quote:
                     row["quote"] = clean_quote
+                # 同一个 id 再记一次时保留已经点过的表情（文字变了不该把表情冲掉）
+                for r in self._lines:
+                    if r["id"] == row["id"] and r.get("reactions"):
+                        row["reactions"] = dict(r["reactions"])
                 # 同一个 id 再记一次（文字变了）：挪到最后、拿新 seq，App 下次补拉能拿到新版
                 self._lines = [r for r in self._lines if r["id"] != row["id"]]
                 self._lines.append(row)
@@ -258,6 +264,32 @@ class AppChatShadow:
                     return dict(r)
         return None
 
+    def set_reaction(self, line_id: str, emoji: str, on: bool) -> tuple[Optional[dict], str]:
+        """给一行点 / 撤回一个表情（`emoji` 已过 `app_react.canonical`）。返回 `(这行的副本, "")`，
+        或 `(None, "not_found" / "not_bot")`。状态变了：这行挪到最后、拿新 seq（**ts 不变**，App 里位置不动），
+        进待写批；没变（重复点）原样返回、不动 seq。"""
+        from .app_react import apply
+        now = self._clock()
+        with self._lock:
+            row = next((r for r in reversed(self._lines) if r["id"] == line_id), None)
+            if row is None:
+                return None, "not_found"
+            if row.get("side") != "bot":
+                return None, "not_bot"
+            new = apply(row.get("reactions"), emoji, on, now)
+            if new == (row.get("reactions") or {}):
+                return dict(row), ""
+            row = dict(row, seq=self._next_seq(now))
+            if new:
+                row["reactions"] = new
+            else:
+                row.pop("reactions", None)
+            self._lines = [r for r in self._lines if r["id"] != line_id]
+            self._lines.append(row)
+            self._pending[line_id] = row
+        self._wake.set()
+        return dict(row), ""
+
     def wait_loaded(self, timeout: float = LOAD_WAIT) -> bool:
         return self._loaded.wait(timeout)
 
@@ -297,6 +329,11 @@ class AppChatShadow:
                     clean_quote = _clean_quote(r.get("quote"))
                     if clean_quote:
                         got[-1]["quote"] = clean_quote
+                    if r.get("reactions"):
+                        from .app_react import clean as _clean_reactions
+                        reactions = _clean_reactions(r.get("reactions"))
+                        if reactions:
+                            got[-1]["reactions"] = reactions
             with self._lock:
                 mine = {r["id"] for r in self._lines}
                 merged = [r for r in got if r["id"] not in mine] + self._lines
@@ -510,6 +547,14 @@ def get_line(line_id: str) -> Optional[dict]:
     except Exception:  # noqa: BLE001
         log.warning("影子按 id 取行失败", exc_info=True)
         return None
+
+
+def set_reaction(line_id: str, emoji: str, on: bool) -> tuple[Optional[dict], str]:
+    """【任意线程】见 `AppChatShadow.set_reaction`。没配置 → `(None, "not_ready")`。"""
+    s = _shadow
+    if s is None:
+        return None, "not_ready"
+    return s.set_reaction(line_id, emoji, on)
 
 
 def register_history_rpc(room) -> None:  # noqa: ANN001
