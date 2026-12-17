@@ -386,9 +386,16 @@ def test_requeue_and_line_resubmit_rpc(monkeypatch):
     Q.enqueue("x")
     assert Q.requeue("x") == "queued"
     Q.cancel("x")
-    assert Q.requeue("x") == "requeued" and Q.state("x") == Q.QUEUED
-    Q.start("x")
+    # 原来那条还在排队等锁 ⇒ 原地复活（不再交第二遍），它拿到锁照常跑
+    assert Q.requeue("x") == "revived" and Q.state("x") == Q.QUEUED
+    assert Q.start("x") is True
     assert Q.requeue("x") == "running"
+    # 原来那条拿锁时已经被丢掉 ⇒ requeued（要重新交一遍）
+    Q.enqueue("y")
+    Q.cancel("y")
+    assert Q.start("y") is False and Q.state("y") == Q.CANCELLED and Q.cancel("y") == Q.CANCELLED
+    assert Q.requeue("y") == "requeued" and Q.state("y") == Q.QUEUED
+    assert Q.start("y") is True
     Q.finish("x")
     assert Q.requeue("x") == "done"
 
@@ -414,7 +421,14 @@ def test_requeue_and_line_resubmit_rpc(monkeypatch):
         ch._remember_resubmit("cca-r", again)
         Q.enqueue("cca-r")
         Q.cancel("cca-r")
+        assert Q.start("cca-r") is False          # 原来那条拿锁时被丢掉了
         sh.set_state("cca-r", "cancelled")
+        # 另一条：取消了但原来那条还在排队 ⇒ 重发只原地复活，不再交
+        async def never():
+            ran.append("cca-w")
+        ch._remember_resubmit("cca-w", never)
+        Q.enqueue("cca-w")
+        Q.cancel("cca-w")
 
         def call(i, who=GOOD):
             return ch._rpc_line_resubmit(types.SimpleNamespace(caller_identity=who, payload=json.dumps({"id": i})))
@@ -423,9 +437,12 @@ def test_requeue_and_line_resubmit_rpc(monkeypatch):
         r2 = json.loads(await call("cca-r"))
         r3 = json.loads(await call("cca-never"))
         r4 = json.loads(await call("cca-r", who="someone"))
-        return r1, r2, r3, r4
+        r5 = json.loads(await call("cca-w"))
+        await asyncio.sleep(0.05)
+        return r1, r2, r3, r4, r5
 
-    r1, r2, r3, r4 = asyncio.run(run())
+    r1, r2, r3, r4, r5 = asyncio.run(run())
+    assert r5 == {"ok": True, "status": "resubmitted"} and "cca-w" not in ran and Q.start("cca-w") is True   # 原地复活、只跑一遍
     assert r1 == {"ok": True, "status": "resubmitted"} and ran == ["cca-r"]
     assert sh.get_line("cca-r")["state"] == "received" and Q.state("cca-r") == Q.QUEUED
     assert r2 == {"ok": True, "status": "queued"} and ran == ["cca-r"]      # 不重复交
