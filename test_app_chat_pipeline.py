@@ -367,3 +367,77 @@ def test_voice_line_get_pending_while_receiving_and_resend_dedup(monkeypatch):
         gate.set()
         env.close()
     assert "voiceack" in json.loads(app_quote.caps_value())                # ⑥
+
+
+def test_requeue_and_line_resubmit_rpc(monkeypatch):
+    """已取消的那条「重发」（Chris 12-17 14:55）：按同一个编号原样再交给 bot。
+    ① app_queue.requeue 只认 cancelled → queued；② RPC：取消过的 ⇒ resubmitted、真的再交一遍、影子状态改回 received；
+    再点一次 ⇒ queued（不重复交）；没记过的 ⇒ unknown；不是 App 调 ⇒ bad_request；③ 真实语音路径会登记怎么重发；④ caps。"""
+    import asyncio
+    import json
+    import types
+    from closecrab.channels import livekit as L
+    from closecrab.core import app_queue as Q
+    from closecrab.voice import app_quote
+    from _livekit_harness import GOOD, ByteReader, Env
+
+    Q.reset()
+    assert Q.requeue("x") == "unknown"
+    Q.enqueue("x")
+    assert Q.requeue("x") == "queued"
+    Q.cancel("x")
+    assert Q.requeue("x") == "requeued" and Q.state("x") == Q.QUEUED
+    Q.start("x")
+    assert Q.requeue("x") == "running"
+    Q.finish("x")
+    assert Q.requeue("x") == "done"
+
+    sh, _ = _shadow()
+    sh._loaded.set()
+    monkeypatch.setattr(S, "_shadow", sh)
+    sh.record("cca-r", "user", "app", "帮我查天气", state="received")
+    ran = []
+
+    class Core:
+        _workers = {}
+
+        def __init__(self, loop):
+            self.loop = loop
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        ch = L.LiveKitChannel(Core(loop))
+        ch._core_loop = lambda: loop
+
+        async def again():
+            ran.append("cca-r")
+        ch._remember_resubmit("cca-r", again)
+        Q.enqueue("cca-r")
+        Q.cancel("cca-r")
+        sh.set_state("cca-r", "cancelled")
+
+        def call(i, who=GOOD):
+            return ch._rpc_line_resubmit(types.SimpleNamespace(caller_identity=who, payload=json.dumps({"id": i})))
+        r1 = json.loads(await call("cca-r"))
+        await asyncio.sleep(0.05)
+        r2 = json.loads(await call("cca-r"))
+        r3 = json.loads(await call("cca-never"))
+        r4 = json.loads(await call("cca-r", who="someone"))
+        return r1, r2, r3, r4
+
+    r1, r2, r3, r4 = asyncio.run(run())
+    assert r1 == {"ok": True, "status": "resubmitted"} and ran == ["cca-r"]
+    assert sh.get_line("cca-r")["state"] == "received" and Q.state("cca-r") == Q.QUEUED
+    assert r2 == {"ok": True, "status": "queued"} and ran == ["cca-r"]      # 不重复交
+    assert r3["status"] == "unknown"
+    assert r4 == {"ok": False, "error": "bad_request"}
+
+    # ③ 真实语音路径：交给 bot 时登记好怎么再交一遍
+    env = Env()
+    try:
+        audio = b"\x00\x00\x00\x20ftypM4A " + b"\x11" * 4000
+        assert asyncio.run(env.lk._deliver_voice(ByteReader(audio, sid="RV1"), GOOD)) is True
+        assert env.wait(lambda: "ccv-RV1" in env.lk._resubmit, 3)
+    finally:
+        env.close()
+    assert "resubmit" in json.loads(app_quote.caps_value())                # ④
