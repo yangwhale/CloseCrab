@@ -310,3 +310,60 @@ def test_guard_every_app_line_carries_cc_attrs():
                     line = src[: m.start()].count("\n") + 1
                     hits.append(f"{os.path.relpath(path, HERE)}:{line}")
     assert not hits, hits
+
+
+def test_voice_line_get_pending_while_receiving_and_resend_dedup(monkeypatch):
+    """语音送达判定（Chris 12-17 13:54：App 显示发出、服务端没收到）：
+    ① 流在收 / 在转写、影子里还没那行 ⇒ `cc.line.get ccv-<id>` 回 pending（不是 gone）；
+    ② 影子里有了 ⇒ line；③ 从没收到过的 id ⇒ gone（App 据此标「没有送达」）；
+    ④ 补发同一个 clip id、影子里已有 ⇒ 不再交给 bot；⑤ 补发撞上第一次还在收 ⇒ 第一次的 pending 标记不被摘掉；
+    ⑥ caps 里有 voiceack。"""
+    import asyncio
+    import json
+    import threading
+    import types
+    from closecrab.channels import livekit as L
+    from closecrab.voice import app_quote
+    from _livekit_harness import GOOD, ByteReader, Env
+
+    sh, _ = _shadow()
+    sh._loaded.set()
+    monkeypatch.setattr(S, "_shadow", sh)
+    gate = threading.Event()
+
+    class SlowSTT:
+        paths = []
+
+        def transcribe_checked(self, path):
+            gate.wait(3)
+            return "帮我看下明天天气", "ok"
+
+    env = Env(stt=SlowSTT())
+    try:
+        def get(line_id):
+            return json.loads(asyncio.run(env.lk._rpc_line_get(types.SimpleNamespace(payload=json.dumps({"id": line_id})))))
+
+        audio = b"\x00\x00\x00\x20ftypM4A " + b"\x11" * 4000
+        assert asyncio.run(env.lk._deliver_voice(ByteReader(audio, sid="V1"), GOOD)) is True
+        assert get("ccv-V1")["status"] == "pending"                       # ① 在转写
+        # ⑤ 补发撞上第一次：被去重挡掉，但不能把第一次的 pending 摘掉
+        assert asyncio.run(env.lk._deliver_voice(ByteReader(audio, sid="V1"), GOOD)) is False
+        assert get("ccv-V1")["status"] == "pending"
+        gate.set()
+        assert env.wait(lambda: sh.get_line("ccv-V1") is not None, 3)
+        st = get("ccv-V1")
+        assert st["status"] == "line" and st["line"]["text"] == "帮我看下明天天气"   # ②
+        assert env.wait(lambda: "V1" not in env.lk._voice_inflight, 3)
+        assert get("ccv-NEVER")["status"] == "gone"                       # ③ 根本没收到
+        # ④ 去重表过期后再补发：影子里已有这行 ⇒ 不再投递
+        env.lk._voice_seen = L._SeenIds()
+        n = len(env.handled)
+        assert asyncio.run(env.lk._deliver_voice(ByteReader(audio, sid="V1"), GOOD)) is False
+        assert "V1" not in env.lk._voice_inflight and len(env.handled) == n
+        # 被拒的流（太小）不留 pending 标记
+        assert asyncio.run(env.lk._deliver_voice(ByteReader(b"x", sid="V2"), GOOD)) is False
+        assert get("ccv-V2")["status"] == "gone"
+    finally:
+        gate.set()
+        env.close()
+    assert "voiceack" in json.loads(app_quote.caps_value())                # ⑥
