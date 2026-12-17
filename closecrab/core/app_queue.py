@@ -90,6 +90,20 @@ def cancel(line_id: str) -> str:
         return st[0]
 
 
+def requeue(line_id: str) -> str:
+    """已取消的那条重新排队（App「重发」，Chris 12-17 14:55）。只认 cancelled → queued：
+    返回 `requeued`（改好了，调用方重新交给 BotCore）/ `running` / `done` / `queued`（本来就在排）/ `unknown`。
+    跟 `cancel` / `start` 同一把锁，两台设备一个点取消一个点重发也只有一个结果。"""
+    with _lock:
+        st = _states.get(line_id)
+        if st is None:
+            return "unknown"
+        if st[0] == CANCELLED:
+            _states[line_id] = (QUEUED, time.time())
+            return "requeued"
+        return st[0]
+
+
 def state(line_id: str) -> Optional[str]:
     with _lock:
         st = _states.get(line_id)
