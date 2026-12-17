@@ -205,6 +205,23 @@ def _voice_suffix(mime: str, name: str) -> str:
     return ext if ext in _VOICE_SUFFIXES else ".m4a"
 
 
+#: 短于这个的 App 语音不转写、按没人声处理（Chris 12-17 16:10：0.1″ / 0.2″ 两段近乎静音，转写编出了
+#: 「零点零分」和一大段 Coze 教程）。新 App 自己也丢 < 0.5 秒的，这里兜老 App / 别的客户端。
+_VOICE_MIN_SECONDS = 0.5
+
+
+def _wav_seconds(path: str | None) -> float | None:
+    """wav 的时长；读不了返回 None（不判）。"""
+    if not path:
+        return None
+    import wave
+    try:
+        with wave.open(path) as w:
+            return w.getnframes() / float(w.getframerate())
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _archive_app_voice(path: str, root: str | None = None, keep: int | None = None) -> str | None:
     """把 App 发来的一段原样存一份，**总共只留最近 `keep` 段**。返回存下的 wav 路径，失败 None。
 
@@ -1029,16 +1046,22 @@ class LiveKitChannel(Channel):
                 log.warning("转写结果回传回调异常: %s", e)
 
         try:
+            wav = None
             try:
-                await asyncio.get_running_loop().run_in_executor(None, _archive_app_voice, path)
+                wav = await asyncio.get_running_loop().run_in_executor(None, _archive_app_voice, path)
             except Exception as e:  # noqa: BLE001
                 log.warning("App 语音存档异常: %s", e)
-            try:
-                text, status = await self._transcribe(path)
-                text = (text or "").strip()
-            except Exception as e:  # noqa: BLE001
-                log.warning("App 语音转写异常: %s", e)
-                text, status = "", "failed"
+            secs = _wav_seconds(wav)
+            if secs is not None and secs < _VOICE_MIN_SECONDS:
+                log.info("App 语音只有 %.2f 秒，不转写、按没人声处理: %s", secs, path)
+                text, status = "", "no_voice"
+            else:
+                try:
+                    text, status = await self._transcribe(path)
+                    text = (text or "").strip()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("App 语音转写异常: %s", e)
+                    text, status = "", "failed"
             if status == "ok" and not text:
                 status = "no_voice"
             _tell_app(status, text)
