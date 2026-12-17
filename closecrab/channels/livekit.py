@@ -78,12 +78,13 @@ App 进来的消息是**主人的身份**，等于替他给 bot 下指令。房�
 from __future__ import annotations
 
 import asyncio
+import collections
 import json as _json
 import logging
 import os
 import tempfile
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .base import Channel
 from ..core.speech import SPEECH_VOICE
@@ -392,6 +393,9 @@ async def _publish_line_quote(room, segment_id: str, quote: dict, dest: list) ->
 LINE_GET_RPC = "cc.line.get"
 #: 取消一条还在排队的 App 消息（Chris 12-17 01:00，`core/app_queue`）。
 LINE_CANCEL_RPC = "cc.line.cancel"
+#: 已取消的那条按原编号重发（App「已取消 · 重发」，12-17）；记住最近这么多条怎么再交一遍
+LINE_RESUBMIT_RPC = "cc.line.resubmit"
+_RESUBMIT_KEEP = 200
 #: 收下多久还没开跑就算「排队中」（推一次状态给 App；马上就开跑的不闪一下「排队中」）。
 QUEUED_AFTER = 1.0
 
@@ -451,6 +455,9 @@ class LiveKitChannel(Channel):
         # App 据此分清「服务端在处理」和「根本没收到」（Chris 12-17 13:54：语音显示发出、服务端没收到）。
         # 读流在 livekit loop、转写在 BotCore loop，两边只做 add / discard / in，靠 GIL 足够。
         self._voice_inflight: set[str] = set()
+        # 交给 BotCore 的每条 App 消息怎么再交一遍（行 id → 造协程的函数）：取消后「重发」用同一个编号原样再交
+        # （Chris 12-17 14:55）。只留最近 _RESUBMIT_KEEP 条，进程重启就没了（App 提示重新发）。
+        self._resubmit: "collections.OrderedDict[str, Callable[[], Any]]" = collections.OrderedDict()
         self._tasks: set = set()                    # 读流的 task，留强引用防被 GC
         self._file_seen: _SeenIds | None = None     # cc.file.up 的流 id（10 分钟）
         self._upload_status: dict[str, tuple[str, float]] = {}   # att id → (ack 状态, 时刻)，cc.post 快速失败用
@@ -572,6 +579,11 @@ class LiveKitChannel(Channel):
         except Exception:
             log.exception("注册 RPC 失败: %s", LINE_CANCEL_RPC)
         try:
+            room.local_participant.register_rpc_method(LINE_RESUBMIT_RPC, self._rpc_line_resubmit)
+            log.info("已取消的重发 RPC 已注册: %s", LINE_RESUBMIT_RPC)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", LINE_RESUBMIT_RPC)
+        try:
             room.local_participant.register_rpc_method(TURN_STOP_RPC, self._rpc_turn_stop)
             log.info("停止这一轮 RPC 已注册: %s", TURN_STOP_RPC)
         except Exception:
@@ -614,6 +626,46 @@ class LiveKitChannel(Channel):
             if row:
                 livekit_out.publish_line_state(row)
         log.info("cc.line.cancel %s (from=…%s) → %s", line_id, caller[-8:], status)
+        return _json.dumps({"ok": True, "status": status})
+
+    def _remember_resubmit(self, seg: str, make) -> None:  # noqa: ANN001
+        self._resubmit[seg] = make
+        self._resubmit.move_to_end(seg)
+        while len(self._resubmit) > _RESUBMIT_KEEP:
+            self._resubmit.popitem(last=False)
+
+    async def _rpc_line_resubmit(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.line.resubmit {id}`：已取消的那条按**同一个编号**重新交给 bot（App「已取消 · 重发」）。
+
+        回包 `{ok:true, status:"resubmitted"|"running"|"queued"|"done"|"unknown"}`：resubmitted ＝ 重新排进去了（影子状态
+        改回 received 并推 `cc.line.state`，之后照常推 queued / submitted）；unknown ＝ 这个进程没收过它（重启过 / 太老），
+        App 提示重新发。`{ok:false, error:"bad_request"|"not_ready"}`。只认 App 用户调。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        try:
+            req = _json.loads(getattr(data, "payload", "") or "{}") or {}
+        except Exception:  # noqa: BLE001
+            req = {}
+        line_id = req.get("id") if isinstance(req, dict) else None
+        if not _app_sender_ok(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        make = self._resubmit.get(line_id)
+        if make is None:
+            status = "unknown"
+        else:
+            status = app_queue.requeue(line_id)
+        if status == "requeued":
+            row = app_chat_shadow.set_state(line_id, "received")
+            if row:
+                livekit_out.publish_line_state(row)
+            _mark_queued(line_id, self._core)
+            if self._post(make(), "App 重发") is None:
+                app_queue.cancel(line_id)
+                row = app_chat_shadow.set_state(line_id, "cancelled")
+                if row:
+                    livekit_out.publish_line_state(row)
+                return _json.dumps({"ok": False, "error": "not_ready"})
+            status = "resubmitted"
+        log.info("cc.line.resubmit %s (from=…%s) → %s", line_id, caller[-8:], status)
         return _json.dumps({"ok": True, "status": status})
 
     async def _rpc_turn_stop(self, data) -> str:  # noqa: ANN001
@@ -1021,11 +1073,16 @@ class LiveKitChannel(Channel):
                     log.warning("App 语音原件按 clip id 存档异常: %s", e)
             if sender:
                 _publish_to_other_devices(f"🎤 {text}", seg, sender, quote=qprev)
-            msg = self._make_msg(_voice_content(text, _hkt_now(), qblock), text,
-                                 voice=True, source="closecrab-app-voice", app_line=seg)
-            if qprev:
-                msg.metadata["quote"] = qprev
-            await self._core.submit_from_channel(msg, self)
+            content = _voice_content(text, _hkt_now(), qblock)
+
+            def _voice_msg():
+                m = self._make_msg(content, text, voice=True, source="closecrab-app-voice", app_line=seg)
+                if qprev:
+                    m.metadata["quote"] = qprev
+                return m
+
+            self._remember_resubmit(seg, lambda: self._core.submit_from_channel(_voice_msg(), self))
+            await self._core.submit_from_channel(_voice_msg(), self)
             return True
         finally:
             if clip_id:
@@ -1043,6 +1100,14 @@ class LiveKitChannel(Channel):
         """
         info0 = getattr(reader, "info", None)
         sid0 = str(getattr(info0, "stream_id", "") or "")
+        # 「App 开始发 → 服务端见到流头」延迟（发送方时钟，含两边钟差）：攒数据给 App 定「没有送达」阈值（12-17）
+        t_head = time.time()
+        try:
+            sent_ms = int(getattr(info0, "timestamp", 0) or 0)
+        except (TypeError, ValueError):
+            sent_ms = 0
+        if sent_ms:
+            log.info("App 语音流头到达: ccv-%s 发送方时间差 %+d ms", sid0[:8], int(t_head * 1000) - sent_ms)
         # 同一个 id 已经在收（补发撞上第一次）⇒ 不是这次加的，这次失败也不能把它摘掉
         mine = bool(sid0) and sid0 not in self._voice_inflight
         if mine:
@@ -1056,6 +1121,7 @@ class LiveKitChannel(Channel):
                 self._voice_inflight.discard(sid0)
 
     async def _deliver_voice_inner(self, reader, sender: str) -> bool:  # noqa: ANN001
+        t_read0 = time.time()
         buf = bytearray()
         over = False
         try:
@@ -1126,6 +1192,7 @@ class LiveKitChannel(Channel):
                 pass
             return False
         log.info("App 语音 → bot (from=…%s): %d 字节 %s", sender[-8:], len(buf), suffix)
+        log.info("App 语音读流用时: ccv-%s %.2f s（%d 字节）", sid[:8], time.time() - t_read0, len(buf))
         return True
 
     # ── 图片和文件：App → bot（`cc.file.up` ＋ `cc.post`） ─────────────────────
@@ -1296,6 +1363,7 @@ class LiveKitChannel(Channel):
         # 影子的 text 只放正文（不拼引用）：引用丢了只是少一块显示，正文里不会混进 `>`（设计 §6）
         row = app_chat_shadow.record(seg, "user", "app", display, atts=atts, quote=qprev, state="received")
         _mark_queued(seg, self._core)
+        self._remember_resubmit(seg, lambda: self._submit_post(content, display, atts, qprev, seg))
         if self._post(self._submit_post(content, display, atts, qprev, seg), "App 消息") is None:
             app_chat_shadow.set_state(seg, "failed")
             return app_files.dumps({"ok": False, "error": "not_ready"})
