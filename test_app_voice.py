@@ -195,6 +195,26 @@ def test_no_voice_text_only_not_spoken_not_injected():
             env.close()
 
 
+def test_too_short_not_transcribed_treated_as_no_voice(monkeypatch):
+    """Chris 12-17 16:10：0.1″ / 0.2″ 近乎静音的两段被转写编出了「零点零分」和一大段 Coze 教程。
+    不到 0.5 秒：**不调 STT**，按没人声处理（不注入、飞书写一行不念）；恰好 0.5 秒照常转写。"""
+    monkeypatch.setattr(L, "_archive_app_voice", lambda p: "/tmp/fake.wav")
+    for secs, transcribed in ((0.1, False), (0.49, False), (0.5, True)):
+        monkeypatch.setattr(L, "_wav_seconds", lambda _p, s=secs: s)
+        stt = FakeSTT(text="在这个 AI 时代，拥有一个属于自己的 AI Agent……")
+        env = Env(stt=stt)
+        try:
+            assert deliver(env)[0] is True
+            if transcribed:
+                assert env.wait(lambda: bool(stt.paths)), secs          # 照常转写
+            else:
+                assert env.wait(lambda: any("没听到声音" in t for _, t in env.feishu.sent)), secs
+                time.sleep(0.2)
+                assert stt.paths == [] and env.handled == [] and env.feishu.calls == [], secs
+        finally:
+            env.close()
+
+
 def test_stt_failed_or_raises_is_told_not_swallowed():
     for stt in (FakeSTT(text="", status="failed"), FakeSTT(raises=True)):
         env = Env(stt=stt)
