@@ -653,13 +653,17 @@ class LiveKitChannel(Channel):
             status = "unknown"
         else:
             status = app_queue.requeue(line_id)
-        if status == "requeued":
+        if status in ("revived", "requeued"):
             row = app_chat_shadow.set_state(line_id, "received")
             if row:
                 livekit_out.publish_line_state(row)
             _mark_queued(line_id, self._core)
+        if status == "revived":
+            # 原来那条还在排队等锁：原地复活，它到时照常跑，不再交第二遍
+            status = "resubmitted"
+        elif status == "requeued":
             if self._post(make(), "App 重发") is None:
-                app_queue.cancel(line_id)
+                app_queue.mark_dropped(line_id)
                 row = app_chat_shadow.set_state(line_id, "cancelled")
                 if row:
                     livekit_out.publish_line_state(row)

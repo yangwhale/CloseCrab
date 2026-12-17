@@ -32,6 +32,9 @@ import time
 from typing import Optional
 
 QUEUED, RUNNING, DONE, CANCELLED = "queued", "running", "done", "cancelled"
+#: 取消后、原来那条已经在拿锁时被丢掉了（`start()` 返回过 False）。对外仍算 cancelled；
+#: 「重发」据此分清：原来那条还在排队 ⇒ 原地复活即可；已经丢掉 ⇒ 要重新交一遍（12-17 jarvis-lab 实测：不分就会处理两遍）
+DROPPED = "dropped"
 #: 只记最近这么多条（够覆盖排队的那几条；老的 done 先丢）。
 _KEEP = 500
 
@@ -62,7 +65,8 @@ def start(line_id: str) -> bool:
         return True
     with _lock:
         st = _states.get(line_id)
-        if st and st[0] == CANCELLED:
+        if st and st[0] in (CANCELLED, DROPPED):
+            _states[line_id] = (DROPPED, time.time())
             return False
         _states[line_id] = (RUNNING, time.time())
         return True
@@ -87,27 +91,43 @@ def cancel(line_id: str) -> str:
         if st[0] in (QUEUED, CANCELLED):
             _states[line_id] = (CANCELLED, time.time())
             return CANCELLED
+        if st[0] == DROPPED:
+            return CANCELLED
         return st[0]
 
 
 def requeue(line_id: str) -> str:
-    """已取消的那条重新排队（App「重发」，Chris 12-17 14:55）。只认 cancelled → queued：
-    返回 `requeued`（改好了，调用方重新交给 BotCore）/ `running` / `done` / `queued`（本来就在排）/ `unknown`。
-    跟 `cancel` / `start` 同一把锁，两台设备一个点取消一个点重发也只有一个结果。"""
+    """已取消的那条重新排队（App「重发」，Chris 12-17 14:55）。返回：
+    - `revived`：原来那条还在排队等锁（还没被丢）⇒ 改回 queued，它会在**原来的位置**照常跑，调用方**不要**再交一遍；
+    - `requeued`：原来那条已经被丢掉 ⇒ 改回 queued，调用方重新交给 BotCore（排到队尾）；
+    - `running` / `done` / `queued`（本来就在排）/ `unknown`。
+    跟 `cancel` / `start` 同一把锁：取消、重发、拿锁开跑谁先谁后都只有一个结果，不会处理两遍。"""
     with _lock:
         st = _states.get(line_id)
         if st is None:
             return "unknown"
         if st[0] == CANCELLED:
             _states[line_id] = (QUEUED, time.time())
+            return "revived"
+        if st[0] == DROPPED:
+            _states[line_id] = (QUEUED, time.time())
             return "requeued"
         return st[0]
 
 
+def mark_dropped(line_id: str) -> None:
+    """重发没交出去（BotCore 没就绪）：记成「已取消且已丢掉」，下次重发会重新交。"""
+    with _lock:
+        _states[line_id] = (DROPPED, time.time())
+
+
 def state(line_id: str) -> Optional[str]:
+    """对外的状态：dropped 也报 cancelled。"""
     with _lock:
         st = _states.get(line_id)
-        return st[0] if st else None
+        if not st:
+            return None
+        return CANCELLED if st[0] == DROPPED else st[0]
 
 
 def reset() -> None:
