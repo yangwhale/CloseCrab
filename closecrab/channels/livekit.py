@@ -412,6 +412,7 @@ def _mark_queued(seg: str, core=None) -> None:  # noqa: ANN001
             row = app_chat_shadow.set_state(seg, "queued")
             if row:
                 livekit_out.publish_line_state(row)
+                log.info("排队中已推给 App: %s", seg)
     try:
         asyncio.get_running_loop().call_later(QUEUED_AFTER, _later)
     except RuntimeError:
@@ -446,6 +447,10 @@ class LiveKitChannel(Channel):
         self._bot_name = bot_name
         self._chat_seen: _SeenIds | None = None     # 懒建
         self._voice_seen: _SeenIds | None = None    # 跟文字分开记，两种流的 id 不该互相挡
+        # 正在收 / 正在转写、影子里还没有那一行的 `cc.voice` 流 id：`cc.line.get ccv-<id>` 回 pending，
+        # App 据此分清「服务端在处理」和「根本没收到」（Chris 12-17 13:54：语音显示发出、服务端没收到）。
+        # 读流在 livekit loop、转写在 BotCore loop，两边只做 add / discard / in，靠 GIL 足够。
+        self._voice_inflight: set[str] = set()
         self._tasks: set = set()                    # 读流的 task，留强引用防被 GC
         self._file_seen: _SeenIds | None = None     # cc.file.up 的流 id（10 分钟）
         self._upload_status: dict[str, tuple[str, float]] = {}   # att id → (ack 状态, 时刻)，cc.post 快速失败用
@@ -649,6 +654,10 @@ class LiveKitChannel(Channel):
             if p is not None and not p[0].done():
                 return app_files.dumps({"ok": True, "status": "pending"})
         s = app_chat_shadow.get()
+        if line_id.startswith("ccv-") and line_id[4:] in self._voice_inflight:
+            # 语音流在收 / 在转写：影子里还没有这一行 ⇒ pending（有了就照常回 line）
+            if s is None or s.get_line(line_id) is None:
+                return app_files.dumps({"ok": True, "status": "pending"})
         if s is None:
             return app_files.dumps({"ok": True, "status": "unknown"})
         if not s._loaded.is_set():
@@ -990,6 +999,7 @@ class LiveKitChannel(Channel):
                     seg = f"ccv-{clip_id}"
                     placeholder = "（没听到声音）" if no_voice else "（没识别出来）"
                     app_chat_shadow.record(seg, "user", "voice", placeholder, voice_ref=clip_id, state="rejected")
+                    self._voice_inflight.discard(clip_id)
                     app_queue.finish(seg)
                     if sender:
                         _publish_to_other_devices(f"🎤 {placeholder}", seg, sender)
@@ -1001,6 +1011,7 @@ class LiveKitChannel(Channel):
             seg = f"ccv-{clip_id or _seg_id('x')}"
             qblock, qprev = self._quote_parts(quote, text)
             app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id, quote=qprev)
+            self._voice_inflight.discard(clip_id)
             _mark_queued(seg, self._core)
             # 原件按 clip id 存一份（30 天 / 2000 段 / 1 GiB），别的设备补拉到这行时用 `cc.audio` 取。
             if clip_id:
@@ -1017,6 +1028,8 @@ class LiveKitChannel(Channel):
             await self._core.submit_from_channel(msg, self)
             return True
         finally:
+            if clip_id:
+                self._voice_inflight.discard(clip_id)
             try:
                 os.unlink(path)
             except OSError:
@@ -1028,6 +1041,21 @@ class LiveKitChannel(Channel):
         跟 `_deliver_chat` 同一个顺序：**先读完再判**（超上限也读完、只是不再攒），
         stream id 去重放在最后，被拒的不占 id，投递失败把 id 还回去。
         """
+        info0 = getattr(reader, "info", None)
+        sid0 = str(getattr(info0, "stream_id", "") or "")
+        # 同一个 id 已经在收（补发撞上第一次）⇒ 不是这次加的，这次失败也不能把它摘掉
+        mine = bool(sid0) and sid0 not in self._voice_inflight
+        if mine:
+            self._voice_inflight.add(sid0)
+        posted = False
+        try:
+            posted = await self._deliver_voice_inner(reader, sender)
+            return posted
+        finally:
+            if mine and not posted:
+                self._voice_inflight.discard(sid0)
+
+    async def _deliver_voice_inner(self, reader, sender: str) -> bool:  # noqa: ANN001
         buf = bytearray()
         over = False
         try:
@@ -1062,6 +1090,12 @@ class LiveKitChannel(Channel):
             self._voice_seen = _SeenIds()
         if sid and not self._voice_seen.admit(sid, time.monotonic()):
             log.info("App 语音 stream id 重复，忽略: %s", sid[:16])
+            return False
+        # 补发（App 按同一个 clip id 重发）：影子里已经有这一行 ⇒ 第一次其实到了，不再交给 bot 一遍。
+        # 去重表只记 10 分钟，影子按 id 记得更久。
+        shadow = app_chat_shadow.get()
+        if sid and shadow is not None and shadow.get_line(f"ccv-{sid}") is not None:
+            log.info("App 语音补发但影子里已有这一行，忽略: ccv-%s", sid[:16])
             return False
 
         suffix = _voice_suffix(str(getattr(info, "mime_type", "") or ""), str(getattr(info, "name", "") or ""))
