@@ -245,8 +245,9 @@ def _archive_app_voice(path: str, root: str | None = None, keep: int | None = No
         nums = [int(os.path.basename(f)[:3]) for f in glob.glob(os.path.join(out, "[0-9][0-9][0-9].json"))]
         seq = max(nums, default=0) + 1
         wav = os.path.join(out, f"{seq:03d}.wav")
-        subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", path,
-                        "-ac", "1", "-ar", "48000", wav], check=True, timeout=30)
+        # 绝对路径 + close_fds=False → posix_spawn，避开 macOS fork 带 gRPC 线程的崩溃（见 voice/livekit_out.py）
+        subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", path,
+                        "-ac", "1", "-ar", "48000", wav], check=True, timeout=30, close_fds=False)
         shutil.copyfile(path, os.path.join(out, f"{seq:03d}{os.path.splitext(path)[1] or '.m4a'}"))
         with wave.open(wav) as w:
             dur = w.getnframes() / w.getframerate()
