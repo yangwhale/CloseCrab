@@ -39,7 +39,8 @@ if [[ -d "$HOME/.nvm/versions/node" ]]; then
     NVM_NODE_DIR="$(ls -d "$HOME/.nvm/versions/node"/v* 2>/dev/null | sort -V | tail -1)"
     [[ -n "$NVM_NODE_DIR" ]] && export PATH="$NVM_NODE_DIR/bin:$PATH"
 fi
-export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$HOME/google-cloud-sdk/bin:/usr/local/bin:/snap/bin:$PATH"
+# /opt/homebrew/bin: Apple Silicon Mac 的 brew 前缀（launchd 起的时候 PATH 里没有）
+export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$HOME/google-cloud-sdk/bin:/usr/local/bin:/snap/bin:/opt/homebrew/bin:$PATH"
 
 # ── 2. 等依赖就绪 ────────────────────────────────────────────
 # Firestore 要 DNS + 元数据服务器发凭据。@reboot 跑得比网络早是常态，
@@ -47,7 +48,9 @@ export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$HOME/google-cloud-sdk/bin:/
 wait_for_network() {
     local deadline=$((SECONDS + 180))
     while (( SECONDS < deadline )); do
-        if getent hosts firestore.googleapis.com >/dev/null 2>&1; then
+        # macOS 没有 getent（缺了只会静默白等 180s），用 dscacheutil 兜底
+        if getent hosts firestore.googleapis.com >/dev/null 2>&1 \
+           || dscacheutil -q host -a name firestore.googleapis.com 2>/dev/null | grep -q '^ip'; then
             log "network ready (${SECONDS}s)"
             return 0
         fi

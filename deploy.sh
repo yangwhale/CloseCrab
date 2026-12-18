@@ -1696,6 +1696,11 @@ install_timeline() {
     fi
     chmod +x "$boot"
 
+    if [[ "$(uname)" == "Darwin" ]]; then
+        install_timeline_macos "$boot"
+        return $?
+    fi
+
     if crontab -l 2>/dev/null | grep -q "$marker"; then
         echo "  已存在 @reboot 条目, 跳过"
     else
@@ -1713,6 +1718,71 @@ install_timeline() {
 
     echo "  自检 (幂等, 已在跑的会跳过):"
     "$boot" --check 2>&1 | sed 's/^/    /' | head -5
+}
+
+# macOS 走 launchd，不走 crontab @reboot（2026-12-18 Tommy 重启后没起来）：
+#   - 那台 Mac 的 crontab 根本是空的，@reboot 从没装上；
+#   - 就算装上，仓库在 ~/Documents 下受 TCC 保护，后台起的 bash 读不了脚本，
+#     launchd 实测报 `Operation not permitted`（exit 126）。
+# 所以：① 用 LaunchAgent（登录时触发，RunAtLoad）；② 仓库在受保护目录就直接拒装并说明。
+# AbandonProcessGroup 必须开 —— 否则 boot-autostart 一退出，launchd 会把
+# launcher 拉起的 bot 整组收掉。
+install_timeline_macos() {
+    local boot="$1"
+    local label="com.closecrab.boot-autostart"
+    local plist="$HOME/Library/LaunchAgents/$label.plist"
+    local domain="gui/$(id -u)"
+    local real_dir
+    real_dir="$(cd "$SCRIPT_DIR" && pwd -P)"
+
+    case "$real_dir" in
+        "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Downloads"*|"$HOME/Library/Mobile Documents"*)
+            echo "  WARN: 仓库在 ${real_dir} —— macOS 隐私保护目录，launchd 起的进程读不了。"
+            echo "        把仓库挪出去（如 ~/CloseCrab）再跑 deploy，否则开机自启不会生效。"
+            return 0
+            ;;
+    esac
+    boot="$real_dir/scripts/boot-autostart.sh"
+
+    mkdir -p "$(dirname "$plist")"
+    cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$label</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$boot</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>$HOME</string>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/tmp/boot-autostart.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/boot-autostart.log</string>
+</dict>
+</plist>
+EOF
+    # 重新 bootstrap 让路径变更生效；RunAtLoad 会立刻跑一次，脚本幂等无副作用
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    if launchctl bootstrap "$domain" "$plist"; then
+        echo "  已装 LaunchAgent: ${plist}（登录时拉起 bot + cron-daemon）"
+    else
+        echo "  WARN: launchctl bootstrap 失败，手动跑: launchctl bootstrap $domain $plist"
+    fi
+    echo "  注意: LaunchAgent 在用户登录后才触发；停在登录界面时 bot 不会起。"
 }
 
 install_timeline
