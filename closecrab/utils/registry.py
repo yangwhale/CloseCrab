@@ -252,6 +252,41 @@ def _register_firestore(bot_name: str, cfg: dict, inbox_cfg: dict):
         log.warning(f"Firestore registry update error: {e}")
 
 
+def mark_offline(bot_name: str, timeout: float = 3.0) -> None:
+    """进程退出前把 registry 标成 offline（尽力而为，最多等 timeout 秒）。
+
+    以前只有 `launcher.sh stop` 会标 offline；bot 被关机 / SIGTERM / 崩溃带走时
+    registry 一直停在 online，`launcher.sh status` 看着一切正常（2026-12-18 Mac
+    重启后 Tommy 没起来，status 却显示 online）。
+
+    - 只在 registry 里的 hostname 还是本机时才改 —— bot 挪到别的机器后，
+      这台旧机器退出不能把新实例标掉。
+    - 放在 daemon 线程里跑、只等 timeout 秒：关机时网络可能已经在断，
+      不能让退出卡在 Firestore 上（launchd / systemd 等久了会直接 SIGKILL）。
+    """
+    import threading
+
+    def _do():
+        try:
+            from google.cloud import firestore
+            from ..constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
+            db = firestore.Client(project=FIRESTORE_PROJECT, database=FIRESTORE_DATABASE)
+            ref = db.collection("registry").document(bot_name)
+            snap = ref.get(timeout=timeout)
+            if snap.exists and (snap.to_dict() or {}).get("hostname") not in (None, socket.gethostname()):
+                log.info("mark_offline: registry 里 %s 已在别的机器上，不动", bot_name)
+                return
+            now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+            ref.set({"status": "offline", "last_seen": now}, merge=True, timeout=timeout)
+            log.info("Registry marked offline: %s", bot_name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("mark_offline 失败 (non-fatal): %s", e)
+
+    t = threading.Thread(target=_do, daemon=True, name="registry-offline")
+    t.start()
+    t.join(timeout)
+
+
 async def heartbeat_loop(bot_name: str, project: str = None, database: str = None):
     """Periodically update last_seen in Firestore registry."""
     try:
