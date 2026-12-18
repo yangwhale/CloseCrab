@@ -66,8 +66,9 @@ _is_running() {
         # kill -0 只说明这个 PID 有进程，不说明是这个 bot：重启后旧 PID 常被
         # 开机进程复用（2026-12-11 gLinux 实例：hulk 被判「已在跑」而没起来）。
         # 所以还要核对命令行里有 bot 名。
+        # 用 ps 而不是 /proc/$pid/cmdline —— macOS 没有 /proc，这一支在 Mac 上永远判「没在跑」。
         if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null \
-           && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE "(run\.sh|--bot) $bot_name( |$)"; then
+           && ps -o command= -p "$pid" 2>/dev/null | grep -qE "(run\.sh|--bot) $bot_name( |$)"; then
             return 0
         fi
     fi
@@ -76,7 +77,11 @@ _is_running() {
     # 机器重启后旧 PID 还可能被别的进程复用。只认 pidfile 会把活着的 bot
     # 判成「没在跑」，@reboot 一执行就起出第二个实例，同一条消息处理两遍。
     local live
-    live=$(pgrep -x -f "python3 -m closecrab --bot $bot_name" 2>/dev/null | head -1)
+    # 不能用 `pgrep -x -f "python3 -m closecrab ..."` 精确匹配：macOS 上 python3 是 framework
+    # 的 shim，进程命令行变成 …/Python.app/Contents/MacOS/Python -m closecrab …，
+    # 一条都对不上。两支都落空的结果是运行中的 bot 被判「没在跑」、再起一个，
+    # 两个 run.sh 靠 instance-lock 互相 SIGTERM 乒乓（2026-12-18 Mac 实际发生）。
+    live=$(pgrep -f -- "-m closecrab --bot $bot_name( |$)" 2>/dev/null | head -1)
     [[ -n "$live" ]] || return 1
 
     # 顺手把 pidfile 修回来，记的是**监管进程**（run.sh / 重启循环）而不是
