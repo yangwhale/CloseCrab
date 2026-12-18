@@ -2067,6 +2067,17 @@ class BotCore:
         except Exception as e:
             if not isinstance(worker, JetskiACPWorker):
                 raise
+            from ..utils.jetski_cert_watch import ensure_watch, is_enokey
+            jetski_bin = getattr(worker, "_jetski_bin", "")
+            enokey = bool(jetski_bin) and ensure_watch(self.bot_name, jetski_bin)
+            if enokey or is_enokey(e):
+                try:
+                    await worker.stop()
+                except Exception as stop_err:
+                    log.warning(f"Stopping failed Jetski worker: {stop_err}")
+                raise RuntimeError(
+                    "Jetski 暂时打不开：这台 cloudtop 的证书没刷新（多半刚重启过）。"
+                    "请在机器上跑 gcert，刷完自动恢复，会再发飞书通知。") from e
             log.error(f"Jetski worker failed to start, falling back to dsh: {e}",
                       exc_info=True)
         try:

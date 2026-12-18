@@ -851,6 +851,14 @@ def main():
              f"auth={len(cfg['allowed_user_ids'])} users, worker={worker_type}, "
              f"model={model_display}, stt={stt_engine_name}{team_info}")
 
+    if worker_type == "jetski":
+        try:
+            from .utils.jetski_cert_watch import ensure_watch
+            from .workers.jetski_acp import _resolve_jetski_bin
+            ensure_watch(bot_name, _resolve_jetski_bin())
+        except Exception as e:
+            log.warning(f"Jetski 证书检查失败 (non-fatal): {e}")
+
     # 映射 email 配置到通用环境变量
     email_cfg = cfg.get("email") or {}
     if email_cfg.get("user"):
