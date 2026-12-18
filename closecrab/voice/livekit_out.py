@@ -42,6 +42,7 @@ import json as _json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -969,9 +970,13 @@ _reply_audio_tasks: set = set()    # 留强引用防被 GC
 
 
 def _reply_audio_ffmpeg_cmd(src_pcm: str, dst_m4a: str) -> list[str]:
-    """落盘 PCM（48k/stereo/s16le）→ ALAC m4a，采样率 / 声道 / 位深不变（无损），moov 前置。"""
+    """落盘 PCM（48k/stereo/s16le）→ ALAC m4a，采样率 / 声道 / 位深不变（无损），moov 前置。
+
+    ffmpeg 用**绝对路径**：见 `_encode_reply_m4a` 里 posix_spawn 的说明。
+    """
     return [
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        shutil.which("ffmpeg") or "ffmpeg",
+        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "s16le", "-ar", str(_REPLY_AUDIO_SRC_RATE), "-ac", str(_REPLY_AUDIO_SRC_CHANNELS),
         "-i", src_pcm,
         "-c:a", "alac",
@@ -987,8 +992,14 @@ def _encode_reply_m4a(src_pcm: str) -> bytes | None:
     os.close(fd)
     try:
         # -nostdin ＋ stdin=DEVNULL：ffmpeg 碰终端会 SIGTTOU 挂起整个后台作业（见 18784a2）。
+        # close_fds=False + 绝对路径：让 subprocess 走 posix_spawn 而不是 fork+exec。
+        # macOS 上 fork 一个带 gRPC 线程的进程，子进程在 exec 前会撞上 libdispatch
+        # 「crashed on child side of fork pre-exec」→ rc=-5（SIGTRAP），这条回复音频就丢了
+        # （2026-12-11 / 12-13 / 12-16 日志与 DiagnosticReports 里的 Python-*.ips 一一对得上）。
+        # 这台 Python 没有 POSIX_SPAWN_CLOSEFROM，close_fds=True 会强制退回 fork；
+        # PEP 446 下 fd 默认不可继承，close_fds=False 不会把别的连接漏给 ffmpeg。
         r = subprocess.run(_reply_audio_ffmpeg_cmd(src_pcm, dst), stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=120)
+                           capture_output=True, timeout=120, close_fds=False)
         if r.returncode != 0:
             log.warning("回复音频编码失败 rc=%s: %s", r.returncode,
                         r.stderr.decode("utf-8", "replace")[-300:])

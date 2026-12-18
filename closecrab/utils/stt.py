@@ -82,12 +82,15 @@ def pcm_has_voice(samples, rate: int = VAD_RATE) -> bool:
 
 def decode_pcm16k(file_path: str):
     """任意音频 → 16 kHz 单声道 s16le 字节。失败返回 None。"""
+    import shutil
     import subprocess
     try:
+        # 绝对路径 + close_fds=False → 走 posix_spawn，避开 macOS fork 带 gRPC 线程的崩溃
+        # （详见 voice/livekit_out.py `_encode_reply_m4a`）。
         r = subprocess.run(
-            ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", file_path,
+            [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-loglevel", "error", "-i", file_path,
              "-ac", "1", "-ar", str(VAD_RATE), "-f", "s16le", "-"],
-            capture_output=True, timeout=30, check=True,
+            capture_output=True, timeout=30, check=True, close_fds=False,
         )
     except Exception as e:  # noqa: BLE001
         log.warning("解码失败: %s", e)
@@ -615,6 +618,7 @@ def archive_voice_corpus(ogg_path: str) -> None:
         return
     try:
         import json
+        import shutil as _shutil
         import subprocess
         import wave as _wave
         from datetime import datetime
@@ -627,9 +631,9 @@ def archive_voice_corpus(ogg_path: str) -> None:
 
         # 统一成 48k 单声道，跟 Discord 那条路的语料同规格，频谱才可比。
         subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-i", ogg_path,
+            [_shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error", "-i", ogg_path,
              "-ac", "1", "-ar", "48000", wav_path],
-            check=True, timeout=30,
+            check=True, timeout=30, close_fds=False,   # posix_spawn，见上方解码处注释
         )
         with _wave.open(wav_path) as w:
             dur = w.getnframes() / w.getframerate()
