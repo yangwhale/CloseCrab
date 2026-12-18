@@ -973,6 +973,14 @@ def main():
     if channel.restart_requested:
         log.info(f"Restart requested for '{bot_name}', exiting with code 42")
         exit_code = RESTART_EXIT_CODE
+    else:
+        # 非自重启的退出（SIGTERM / 关机 / 崩溃）：registry 标 offline，否则会一直显示 online。
+        # 自重启（42）几秒后就会重新 register，不标，免得 status 闪一下。
+        try:
+            from .utils.registry import mark_offline
+            mark_offline(bot_name)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"mark_offline 调用失败 (non-fatal): {e}")
 
     os._exit(exit_code)
 
