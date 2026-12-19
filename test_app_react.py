@@ -40,7 +40,7 @@ def test_whitelist_and_variation_selector():
     assert R.COMMON == ("👍", "✅", "❤️", "😂", "🎉", "❓", "❌")    # 第二期 ✅ 挪进常用
     assert R.canonical("❤") == "❤️" and R.canonical("❤️") == "❤️"
     assert R.canonical("💩") is None and R.canonical(None) is None and R.canonical("") is None
-    assert len(set(R.ALLOWED)) == len(R.ALLOWED) == 19
+    assert len(set(R.ALLOWED)) == len(R.ALLOWED) == 103
 
 
 def test_parse_request():

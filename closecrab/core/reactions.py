@@ -124,9 +124,27 @@ _STRAY_RE = re.compile(r"<\s*/?\s*react\b[^>]*>", re.IGNORECASE)
 
 #: bot 能挂的表情 → 飞书 emoji_type（都在官方表情列表里）。不在这里的只在 App 上挂，飞书不挂。
 FEISHU_TYPE: dict[str, str] = {
-    "👍": "THUMBSUP", "✅": "CheckMark", "❌": "CrossMark", "❤️": "HEART", "🎉": "PARTY",
-    "😂": "LOL", "🤔": "THINKING", "👌": "OK", "👏": "APPLAUSE", "🔥": "Fire", "💯": "Hundred",
-    "😮": "WOW", "😢": "CRY", "👎": "ThumbsDown", "❓": "WHAT", "💪": "MUSCLE",
+    "👍": "THUMBSUP", "✅": "CheckMark", "❤️": "HEART", "😂": "LOL", "🎉": "PARTY",
+    "❓": "WHAT", "❌": "CrossMark", "😏": "WITTY", "😎": "PROUD", "🤦": "FACEPALM",
+    "🤭": "CHUCKLE", "🍉": "EatingFood", "🐶": "HUSKY", "🤔": "THINKING", "👌": "OK",
+    "👏": "APPLAUSE", "🙏": "THANKS", "🔥": "Fire", "💯": "Hundred", "👀": "GLANCE",
+    "😅": "EMBARRASSED", "😮": "WOW", "😢": "CRY", "👎": "ThumbsDown", "💪": "MUSCLE",
+    "🙂": "SMILE", "😁": "BeamingFace", "😆": "LAUGH", "🤣": "LOL", "😊": "BLUSH",
+    "😉": "WINK", "😜": "TRICK", "😝": "TONGUE", "🥰": "LOVE", "😍": "OBSESSED",
+    "😘": "KISS", "😚": "SMOOCH", "🤗": "HUG", "🫡": "SaluteFace", "🤫": "SHHH",
+    "😇": "INNOCENTSMILE", "🤓": "SMART", "🤑": "MONEY", "🥳": "Partying", "🤩": "PRAISE",
+    "😋": "EatingFood", "🤤": "DROOL", "😌": "JOYFUL", "🙄": "LOOKDOWN", "😑": "SPEECHLESS",
+    "😐": "DULL", "😶": "SILENT", "😳": "XBLUSH", "😬": "EMBARRASSED", "🥺": "WRONGED",
+    "😔": "FROWN", "😞": "FROWN", "😭": "SOB", "😤": "HAUGHTY", "😠": "ANGRY",
+    "😡": "SCOWL", "🤯": "SHOCKED", "😱": "TERROR", "😨": "PETRIFIED", "😓": "ColdSweat",
+    "😰": "SWEAT", "😵": "DIZZY", "😷": "SICK", "🤢": "SICK", "🤮": "PUKE",
+    "🤧": "SICK", "😴": "SLEEP", "😪": "DROWSY", "🥱": "YAWN", "🤷": "Shrug",
+    "🤡": "ClownFace", "💀": "SKULL", "👋": "WAVE", "🤝": "SHAKE", "🤜": "FISTBUMP",
+    "✌️": "YEAH", "🫰": "FINGERHEART", "🙌": "HIGHFIVE", "✋": "MeMeMe", "☝️": "OneSecond",
+    "💔": "HEARTBROKEN", "💋": "LIPS", "🌹": "ROSE", "☀️": "GeneralSun", "🌙": "GeneralMoonRest",
+    "🍋": "Lemon", "☕": "Coffee", "🍺": "BEER", "🧋": "BubbleTea", "🎂": "CAKE",
+    "🎁": "GIFT", "🧧": "REDPACKET", "🏆": "Trophy", "💣": "BOMB", "🎆": "FIREWORKS",
+    "🎵": "Music", "🏀": "Basketball", "⚽": "Soccer",
 }
 
 

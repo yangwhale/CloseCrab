@@ -64,7 +64,7 @@ def test_app_trigger_table():
     # 会开一轮的正好是常用排那 7 个；网格里的都不触发
     assert set(RX.APP_TRIGGER) == set(R.COMMON)
     assert not set(RX.APP_TRIGGER) & set(R.MORE)
-    assert len(R.ALLOWED) == len(set(R.ALLOWED)) == 19
+    assert len(R.ALLOWED) == len(set(R.ALLOWED)) == 103
 
 
 def test_notice_wording():
@@ -151,6 +151,20 @@ def test_grid_emoji_only_recorded(env, shadow, room):  # noqa: F811
     shadow.record("ccr-a", "bot", "voice", "回复")
     assert _rpc(env, {"v": 1, "id": "ccr-a", "emoji": "🔥"})["ok"] is True
     assert room.local_participant.data[-1][0] == "cc.line.react"   # 照样记、照样广播
+    assert _flush(env) == [] and env.handled == []
+
+
+def test_expanded_catalog_roundtrip(env, shadow, room):  # noqa: F811
+    text = "开头" + "".join(R.ALLOWED) + "结尾"
+    shadow.record("ccr-mixed", "bot", "voice", text)
+    for e in R.MORE:
+        assert RX.parse(f'<react emoji="{e}"/>').emoji == e
+        req = {"id": "ccr-mixed", "emoji": e}
+        assert _rpc(env, req)["ok"]
+        assert e in shadow.get_line("ccr-mixed")["reactions"]
+        assert _rpc(env, {**req, "on": False})["ok"]
+        assert not shadow.get_line("ccr-mixed").get("reactions")
+    assert shadow.since(0)["lines"][0]["text"] == text
     assert _flush(env) == [] and env.handled == []
 
 
@@ -305,12 +319,27 @@ def test_feishu_react_to_user_only_real_messages():
     assert added == [("om_abc123", "HEART")]
     for mid in ("closecrab-app-1734", "om_abc:reaction:THUMBSUP:1", ""):    # 注入的 / reaction 合成的 / 没有
         assert _run(ch.react_to_user(m(mid), "❤️")) is False
-    assert _run(ch.react_to_user(m("om_abc"), "👀")) is False               # 飞书没有对应的不加
+    assert _run(ch.react_to_user(m("om_abc"), "unknown")) is False
     assert len(added) == 1
-    # 表里的代号都在飞书官方表情列表里（emojis-introduce，2025-02-18 版）
-    official = {"THUMBSUP", "CheckMark", "CrossMark", "HEART", "PARTY", "LOL", "THINKING", "OK", "APPLAUSE",
-                "Fire", "Hundred", "WOW", "CRY", "ThumbsDown", "WHAT", "Yes", "No", "LGTM", "MUSCLE"}
+    # https://open.feishu.cn/document/server-docs/im-v1/message-reaction/emojis-introduce
+    official = set("""
+        ANGRY APPLAUSE BEER BLUSH BOMB Basketball BeamingFace BubbleTea CAKE CHUCKLE
+        CRY CheckMark ClownFace Coffee ColdSweat CrossMark DIZZY DROOL DROWSY DULL
+        EMBARRASSED EatingFood FACEPALM FINGERHEART FIREWORKS FISTBUMP FROWN Fire GIFT GLANCE
+        GeneralMoonRest GeneralSun HAUGHTY HEART HEARTBROKEN HIGHFIVE HUG HUSKY Hundred INNOCENTSMILE
+        JOYFUL KISS LAUGH LGTM LIPS LOL LOOKDOWN LOVE Lemon MONEY
+        MUSCLE MeMeMe Music No OBSESSED OK OneSecond PARTY PETRIFIED PRAISE
+        PROUD PUKE Partying REDPACKET ROSE SCOWL SHAKE SHHH SHOCKED SICK
+        SILENT SKULL SLEEP SMART SMILE SMOOCH SOB SPEECHLESS SWEAT SaluteFace
+        Shrug Soccer TERROR THANKS THINKING THUMBSUP TONGUE TRICK ThumbsDown Trophy
+        WAVE WHAT WINK WITTY WOW WRONGED XBLUSH YAWN YEAH Yes
+    """.split())
+    assert set(RX.FEISHU_TYPE) == set(R.ALLOWED)
     assert set(RX.FEISHU_TYPE.values()) <= official
+    for e, name in zip("😏😎🤦🤭🍉🐶", ("WITTY", "PROUD", "FACEPALM", "CHUCKLE", "EatingFood", "HUSKY")):
+        assert RX.parse(f'<react emoji="{e}"/>').emoji == e
+        assert _run(ch.react_to_user(m("om_abc"), e)) is True
+        assert added[-1] == ("om_abc", name)
     assert {t for t in RX.FEISHU_TRIGGER} <= official
 
 
