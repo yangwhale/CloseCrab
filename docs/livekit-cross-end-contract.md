@@ -45,7 +45,7 @@
 | `cc.turn.step.detail` | `{log, n, r?, off?}` | `{ok, log, n, line, src, full, has_out, cmd_len, out_len, off, next, more, cmd_part, out_part}` ＋ 可选 `tool` / `pending` / `lines` / `omitted` / `err` / `note`；找不到 `error:"not_found"`；`n` 越界 `"bad_index"`；那一行不是工具调用 / 结果 `"not_tool"`；没给 log 或 n `"bad_request"` | ✅（步骤页点一行展开，2026-12-15）|
 | `cc.post` | `{cid, text?, atts:[att id…], quote?}`（atts ≤ 9，text ≤ 2000 字；text / atts 两样至少有一样；`quote` 见 **§5d**，2026-12-15 加，不合法只忽略引用、正文照发） | `{ok:true, id:"cca-<cid>", oseq, trev, ts, state}`（`oseq` / `trev` / `ts` / `state` 2026-12-16 晚加，`pipeline2`；老 App 只读 ok / id）；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14；带引用的纯文字也走它，App 引用第一期 2026-12-15）|
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
-| `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
+| `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 96 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 | `cc.attention` | `{}`（**2026-12-19 加**，App 闲置休眠的全局联动，`voice/app_attention.py`）。App 有用户操作时发给当前房间 bot 的嘴：Mac 看本 App 的键鼠事件、iPhone / iPad 前台时，**App 端节流 60 秒一次**。服务端记「用户最后活跃时刻」（服务端钟毫秒），写进属性 `cc.attention`（§2）。只认 App 用户调 | `{ok:true, t}`（t ＝ 记下的毫秒时刻）/ `{ok:false, error:"not_app"}`。老服务端回 1400（方法不存在），App 忽略 | ✅（`CCAttention`，2026-12-19）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
@@ -446,7 +446,7 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 `cc.line.react`（整份状态）发给所有 App；不在线的靠 `cc.history` 补拉。属性 `cc.caps` 带 `react`。
 
 - 只给 **bot 的行**（影子 side=bot：`ccr-` / `ccm-` / `ccf-`）点；一人可以点多个不同表情，再点撤回。
-- 白名单两端同一张表：常用 `👍 ✅ ❤️ 😂 🎉 ❓ ❌` ＋ 更多 `🤔 👌 👏 🙏 🔥 💯 👀 😅 😮 😢 👎 💪`（第二期 ✅ 从更多挪进常用，网格补 💪）。
+- 白名单两端同一张表：常用 `👍 ✅ ❤️ 😂 🎉 ❓ ❌` ＋ 更多 96 个（`CCReactionRules.catalog` / `app_react.ALLOWED`）。输入框插入的是普通 Unicode 文本，不走 `cc.react`；飞书回点走 `FEISHU_TYPE` 近义映射，例如 🍉 → EatingFood、🐶 → HUSKY。
 - 飞书原消息**不同步**用户在 App 上点的表情（理由见设计稿 §13.3：bot 身份加表情意思反了、App 段和飞书消息没有一一对应）。
 
 **第二期（2026-12-16 16:02）：bot 会响应，也会回点**
@@ -457,7 +457,7 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 | ❌ | 否决 / 不要这么做 —— 停下或撤回，简短确认，必要时问怎么改 |
 | ❓ | 没看懂 / 需要解释 —— 换个说法讲清楚 |
 | ❤️ 🎉 😂 | 情绪，不是指令 —— 简短回应一句 |
-| 网格里的 12 个 | 只记录，不开一轮 |
+| 网格里的 96 个 | 只记录，不开一轮 |
 
 - 触发：`cc.react` 成功且 `on=true` 才排队；**同一条回复 2 秒（`app_react.DEBOUNCE_SEC`）内连点合并成一条**，
   窗口从最后一下算；窗口里撤回的去掉、撤光了不开；发之前按影子现状再过一遍（别的设备撤了的不算）。
