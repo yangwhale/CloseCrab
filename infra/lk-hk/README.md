@@ -48,6 +48,15 @@ iptables -t nat -A POSTROUTING -o ens4 -p udp --sport 50000:60000 -j SNAT --to-s
 
 缺了这一条，信令能通，媒体不通。2026-12-12 已实测：去掉 SNAT 就不通。
 
+**`rtc.use_ice_lite: true`（2026-12-19 起）**：服务端只应答连通性检查、自己不再主动发。
+我们这里 NLB 直通加 DNAT，永远是客户端先发包，所以官方「NAT 后面可能连不上」那条警告不适用；
+设了 `node_ip` 本来也只报 NLB IP 这一个候选。实测闲置 App 连接保活包 1.91 → 0.98 个/秒（−49%），
+bot 连接只 −12%（bot 静音时仍持续发约 4.7 个 RTP 包/秒，ICE lite 管不到）。
+备份 `/etc/livekit/config.yaml.bak-icelite-20261219`，回滚 `/usr/local/sbin/lk-icelite-rollback.sh`。
+
+> **重启 livekit-server 要等约 90 秒**：停服务时 LiveKit 等房间里的人走光，常驻房间永远走不光，
+> systemd 等满默认 TimeoutStopSec（90 s）才强杀。这期间旧进程照常服务，客户端在强杀那一刻才断。
+
 **光有 SNAT 还不够，入站必须配一条 DNAT**（2026-12-12 晚 tommy 连不上时查出来的）：
 
 ```
