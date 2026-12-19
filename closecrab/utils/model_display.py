@@ -74,10 +74,23 @@ def shorten_model_name(raw: str) -> str:
         # 带变体名的（gemini-<版本>-<变体>[-<思考档>]）显示变体名，思考档缩成一个字母：
         # 「<变体> H」。Chris 12-13：要看出用的是哪个变体，不要笼统写「Gemini 4」。
         parts = m.group(3).split("-")
-        effort = {"high": "H", "medium": "M", "low": "L", "minimal": "Min"}.get(parts[-1]) if len(parts) > 1 else None
+        effort = _EFFORT_SHORT.get(parts[-1]) if len(parts) > 1 else None
         variant = "-".join(parts[:-1] if effort else parts).capitalize()
         return f"{variant}{' ' + effort if effort else ''}{suffix}"
+    # GPT 带变体名（gpt-<版本>-<变体>[-<思考档>]）：只留变体名 + 思考档，如 gpt-6.3-astra-medium → Astra M。
+    m = re.fullmatch(r"gpt-\d+(?:\.\d+)?-([a-z][a-z0-9-]*)", base)
+    if m:
+        parts = m.group(1).split("-")
+        effort = _EFFORT_SHORT.get(parts[-1]) if len(parts) > 1 else None
+        stem = parts[:-1] if effort else parts
+        if stem and stem[0] not in _GPT_GENERIC_TIERS:
+            variant = "-".join(stem).capitalize()
+            return f"{variant}{' ' + effort if effort else ''}{suffix}"
     return name
+
+
+_EFFORT_SHORT = {"xhigh": "XH", "high": "H", "medium": "M", "low": "L", "minimal": "Min", "max": "Max"}
+_GPT_GENERIC_TIERS = {"mini", "nano", "turbo", "pro", "codex"}
 
 
 #: worker_type → 状态行上的两字母简称（飞书进度卡片底部、App 底部那行共用）。

@@ -58,11 +58,16 @@ def test_worker_short_names():
 def test_unlisted_gemini_names_stay_short():
     from closecrab.utils.model_display import shorten_model_name as s
     assert s("gemini-4-alpha-high") == "Alpha H"         # 变体名 + 思考档首字母
+    assert s("gemini-4-neon-xhigh") == "Neon XH"
     assert s("gemini-4-alpha") == "Alpha"
     assert s("gemini-4-flash") == "G4F"                  # 标准档位按 G + 版本 + 后缀
     assert s("gemini-3.5-flash-lite") == "G35FL"
     assert s("gemini-4.1-pro-preview") == "G41P-prev"
     assert s("claude-opus-5-5[1m]@default") == "Opus 5.5"
+    assert s("gpt-6.3-astra-medium") == "Astra M"
+    assert s("gpt-6.3-astra-xhigh") == "Astra XH"
+    assert s("gpt-6.2-sol-high") == "Sol H"
+    assert s("gpt-5-mini") == "gpt-5-mini"
 
 
 def test_feishu_footer_uses_shared_worker_table():
