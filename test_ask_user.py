@@ -131,6 +131,8 @@ def make_core(monkeypatch, reply, published):
     core._user_task_locks = {}
     core._workers = {}
     core._pending_ask = {}
+    core._open_ask = {}
+    core._interrupted_turns = set()
     core._save_active_sessions = lambda: None
 
     import pathlib
@@ -186,6 +188,21 @@ def test_next_user_message_clears_wait(monkeypatch):
     assert pub[-1]["wait"] == ""
 
 
+def test_inbox_turn_keeps_unanswered_wait(monkeypatch):
+    # 别的 bot 的 inbox 回执不算 Chris 回话：它结束时把 Chris 还没回答的按钮放回去（2026-12-19 22:22）
+    pub = []
+    core, w = make_core(monkeypatch, "继续吗？<ask-user>继续吗|继续::继续跑|停::先停下</ask-user>", pub)
+    run_turn(core)
+    assert pub[-1]["wait"] == "继续吗"
+    w.reply = "收到 tommy 的进度。"
+    run_turn(core, "[channel: text]\n[from: Inbox · tommy]\n进度：跑到第 2 组")
+    assert pub[-1]["wait"] == "继续吗" and pub[-1]["on"] is False
+    # Chris 自己的下一条消息才清
+    w.reply = "好的。"
+    run_turn(core, "继续跑")
+    assert pub[-1]["wait"] == ""
+
+
 def test_bg_result_stripped_and_sets_wait(monkeypatch):
     from closecrab.core import bot as B
     from closecrab.voice import livekit_out
@@ -193,6 +210,8 @@ def test_bg_result_stripped_and_sets_wait(monkeypatch):
     monkeypatch.setattr(livekit_out, "publish_state", lambda p: pub.append(dict(p)))
     core = B.BotCore.__new__(B.BotCore)
     core._user_task_locks = {}
+    core._pending_ask = {}
+    core._open_ask = {}
 
     class Ch:
         async def send_to_user(self, uk, text):
