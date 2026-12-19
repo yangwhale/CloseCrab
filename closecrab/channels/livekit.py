@@ -90,7 +90,7 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
-from ..voice import app_audio, app_chat_shadow, app_files, app_quote, app_react, livekit_out
+from ..voice import app_attention, app_audio, app_chat_shadow, app_files, app_quote, app_react, livekit_out
 from ..core import app_queue
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
@@ -699,6 +699,7 @@ class LiveKitChannel(Channel):
         caller = str(getattr(data, "caller_identity", "") or "")
         if not _app_sender_ok(caller):
             return _json.dumps({"ok": False, "error": "bad_request"})
+        app_attention.note("cc.turn.stop", caller)
         core = self._core
         fut = self._post(core.interrupt_worker(core.session_key()), "停止这一轮")
         if fut is None:
@@ -752,6 +753,7 @@ class LiveKitChannel(Channel):
         req, err = app_react.parse_request(getattr(data, "payload", ""))
         if err or not _app_sender_ok(caller):
             return _json.dumps({"ok": False, "error": err or "bad_request"})
+        app_attention.note("cc.react", caller)
         row, err = app_chat_shadow.set_reaction(req["id"], req["emoji"], req["on"])
         if row is None:
             log.info("cc.react %s %s → %s", req["id"], req["emoji"], err)
@@ -983,6 +985,7 @@ class LiveKitChannel(Channel):
             # 语音助手 / 别的 bot 也可能往这个 topic 写，不是错误，只留 debug。
             log.debug("lk.chat 丢弃：发送方 %r 不是 app 用户", sender)
             return False
+        app_attention.note("lk.chat")          # 用户在关注（`app_attention`）
         text = (text or "").strip()
         if not text:
             return False
@@ -1166,6 +1169,7 @@ class LiveKitChannel(Channel):
         if not _app_sender_ok(sender):
             log.debug("cc.voice 丢弃：发送方 %r 不是 app 用户", sender)
             return False
+        app_attention.note("cc.voice")         # 用户在关注（`app_attention`）
         if self._core_loop() is None:
             log.warning("收到 App 语音但 bot 主通道还没就绪，丢弃")
             return False
@@ -1339,6 +1343,7 @@ class LiveKitChannel(Channel):
         req, err = self.parse_post(getattr(data, "payload", ""))
         if err or not _app_sender_ok(caller):
             return app_files.dumps({"ok": False, "error": err or "bad_request"})
+        app_attention.note("cc.post", caller)   # 发消息本身就是「用户在关注」（手机闲置计时复位，`app_attention`）
         cid = req["cid"]
         now = time.monotonic()
         for k in [k for k, (_f, t) in self._posts.items() if now - t > _CHAT_DEDUP_TTL]:
