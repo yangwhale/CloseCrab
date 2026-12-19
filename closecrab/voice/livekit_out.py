@@ -47,7 +47,7 @@ import tempfile
 import threading
 import time
 
-from . import app_audio, app_chat_shadow, avatar_link, livekit_registry, playstate
+from . import app_attention, app_audio, app_chat_shadow, avatar_link, livekit_registry, playstate
 
 log = logging.getLogger("closecrab.voice.livekit_out")
 #: 同一个 logger 的别名 —— `publish_reply_text` 的参数 `log`（日志 id）把模块名 `log` 遮住了。
@@ -721,6 +721,8 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         飞书卡片按钮、语音 / 文字口令换算成同一条 RPC 后也进那里 —— 不再各有一套判断。"""
         async def _h(data) -> str:  # noqa: ANN001
             body, who = _body_who(data)
+            # 播放控制是用户动作（任何一台 App 上按的）：记一笔「用户在关注」，手机闲置计时复位（`app_attention`）。
+            app_attention.note(f"cc.playback.{method}", who)
             if method == "seek":
                 # 入参校验在这里回清楚的错误文字（App 会打日志），执行仍在 rpc。
                 if "sec" in body:
@@ -1528,6 +1530,8 @@ async def _session(cfg: dict, identity: str) -> None:
     app_audio.register_audio_rpc(room)
     # 回复语音本地按序播放：App 回 got / done（见 `_register_reply_rpc`）。
     _register_reply_rpc(room)
+    # 用户最后活跃时刻（`cc.attention` RPC ＋ 同名属性，App 闲置休眠的全局联动，见 `app_attention`）。
+    app_attention.register(room)
 
     # 有人进房间：把服务端播放状态重发一遍（新设备 / 断线重连的立刻对齐，不用等下一次变化）。
     @room.on("participant_connected")
