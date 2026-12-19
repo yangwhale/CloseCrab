@@ -77,6 +77,15 @@ def shorten_model_name(raw: str) -> str:
         effort = _EFFORT_SHORT.get(parts[-1]) if len(parts) > 1 else None
         variant = "-".join(parts[:-1] if effort else parts).capitalize()
         return f"{variant}{' ' + effort if effort else ''}{suffix}"
+    # 不带版本号的 Gemini 变体（gemini-<变体>-<思考档>）：如 gemini-helium-medium → Helium M。
+    m = re.fullmatch(r"gemini-([a-z][a-z0-9-]*)", base)
+    if m:
+        parts = m.group(1).split("-")
+        effort = _EFFORT_SHORT.get(parts[-1]) if len(parts) > 1 else None
+        stem = parts[:-1] if effort else parts
+        if effort and stem and stem[0] not in _GEMINI_GENERIC_TIERS:
+            variant = "-".join(stem).capitalize()
+            return f"{variant} {effort}{suffix}"
     # GPT 带变体名（gpt-<版本>-<变体>[-<思考档>]）：只留变体名 + 思考档，如 gpt-6.3-astra-medium → Astra M。
     m = re.fullmatch(r"gpt-\d+(?:\.\d+)?-([a-z][a-z0-9-]*)", base)
     if m:
@@ -90,6 +99,7 @@ def shorten_model_name(raw: str) -> str:
 
 
 _EFFORT_SHORT = {"xhigh": "XH", "high": "H", "medium": "M", "low": "L", "minimal": "Min", "max": "Max"}
+_GEMINI_GENERIC_TIERS = {"flash", "pro", "ultra", "nano"}
 _GPT_GENERIC_TIERS = {"mini", "nano", "turbo", "pro", "codex"}
 
 
