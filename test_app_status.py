@@ -68,6 +68,9 @@ def test_unlisted_gemini_names_stay_short():
     assert s("gpt-6.3-astra-xhigh") == "Astra XH"
     assert s("gpt-6.2-sol-high") == "Sol H"
     assert s("gpt-5-mini") == "gpt-5-mini"
+    assert s("gemini-helium-medium") == "Helium M"
+    assert s("gemini-helium-xhigh") == "Helium XH"
+    assert s("gemini-flash-next") == "gemini-flash-next"
 
 
 def test_feishu_footer_uses_shared_worker_table():
