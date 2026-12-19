@@ -111,6 +111,10 @@ class BotCore:
         #: user_key -> (摘要, 推荐答案, 按钮字)。这一轮 bot 举手且带了推荐答案时记下，
         #: 让 channel 在发完正文之后补一张带按钮的卡（飞书，`pop_pending_ask`）。每轮结尾覆盖。
         self._pending_ask: dict[str, tuple[str, list[str], list[str]]] = {}
+        #: Chris 还没回答的那个举手（App 上的按钮）。别的 bot 的 inbox 轮、后台汇报轮不算 Chris 回话，
+        #: 它们结束时把这份按钮恢复回去；只有 Chris 自己的下一条消息才清（2026-12-19 22:22：
+        #: tommy 的 inbox 回执一来，Chris 那边的选择按钮就被新一轮的空状态冲掉了）。
+        self._open_ask: dict[str, tuple[str, list[str], list[str]]] = {}
         # user_key -> asyncio.Lock (防并发 get_or_create)
         self._locks: dict[str, asyncio.Lock] = {}
         # user_key -> asyncio.Lock (整个 handle_message turn 串行化)
@@ -833,6 +837,10 @@ class BotCore:
         # 这一轮的「任务」就是用户那句话（去掉 channel / 时间那些前缀）。
         agent_state.begin_turn(task=_pure_text)
         agent_state.log = turn_log_id
+        # 别的 bot 派来的（inbox）不算 Chris 回话：他没回答的那个举手留着，这一轮结束时恢复。
+        _from_bot = "[from: Inbox" in (msg.content or "")[:300]
+        if not _from_bot:
+            self._open_ask.pop(user_key, None)
         # 上一轮还在跑的后台子 agent 接过来（它在这一轮里跑完时，通知要对得上它），
         # 并且记下这一轮的状态 —— 这一轮结束后，两轮之间的子 agent 事件由它收（`_on_idle_sub_event`）。
         agent_state.adopt_background(getattr(self, "_last_agent_state", None))
@@ -1102,6 +1110,14 @@ class BotCore:
                     agent_state.waiting_for = _ask
                     agent_state.wait_options = list(_ask_opts)
                     agent_state.wait_labels = list(_ask_labels)
+                    self._open_ask[user_key] = (_ask, list(_ask_opts), list(_ask_labels))
+                elif _from_bot and user_key in self._open_ask:
+                    # inbox 轮自己没举手：把 Chris 还没回答的按钮放回去（只放 App 状态，
+                    # 飞书那张按钮卡当时已经发过，不重发）。
+                    _oa, _oo, _ol = self._open_ask[user_key]
+                    agent_state.waiting_for = _oa
+                    agent_state.wait_options = list(_oo)
+                    agent_state.wait_labels = list(_ol)
                 # ⚠️ 不在下一轮**开头**清：channel 发完正文才来取，而这期间同一个 user_key 的下一轮
                 #    （例如别的 bot 的 inbox 回执）可能已经拿到锁开跑 —— 开头一清，按钮卡就被吞了
                 #    （2026-10-06 实测：卡片没出来）。改成每轮**结尾**覆盖：有就记、没有就清。
@@ -1483,6 +1499,7 @@ class BotCore:
             # 先记下推荐答案，channel 发完正文立刻 pop 出来补按钮卡（飞书）。
             # 早先后台回复只把按钮推给 app，飞书上看不到按钮（2026-11-09）。
             self._pending_ask[user_key] = (ask, list(_parsed.options), list(_parsed.labels))
+            self._open_ask[user_key] = (ask, list(_parsed.options), list(_parsed.labels))
         if self._channel and text.strip():
             await self._channel.send_to_user(user_key, text)
         if not ask:
