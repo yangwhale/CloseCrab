@@ -571,9 +571,16 @@ def _gate(open_: bool, why: str) -> bool:
     整天不停。客户端于是永远觉得「有声音在放」：手机不能歇，iOS 也一直以为我们在播
     （耳机按键永远发 pause 就是这么来的）。
 
-    `LocalAudioTrack.mute()` 是真停。实测订阅端：6 秒 30 包 → mute 后 1 包 →
+    `LocalAudioTrack.mute()` **对订阅端是真停，对上行不是**。实测订阅端：6 秒 30 包 → mute 后 1 包 →
     unmute 立刻恢复。**不撤轨、不重新协商**，SFU 还会给客户端发「这条轨静音了」
     的信令，客户端可以据此停掉自己的音频引擎。
+
+    ⚠️ 更正（2026-12-19 lk-hk 抓包）：上面「6 秒 30 包」≈ 5 包/秒是 DTX 的速率，不是 50 包/秒 ——
+    DTX 其实一直是开着的（SDK 默认，`ListParticipants` 显示 disable_dtx=false、mime audio/red）。
+    `mute()` 在 Rust SDK 里只是 `set_enabled(false)` ＋ 通知 SFU：WebRTC 规则是禁用的音轨照样编码发送，
+    所以 bot **上行一直在发**约 4.75 包/秒（每 420 ms 一大一小两个舒适噪声包，音频电平扩展 = -127 dBov），
+    只是 SFU 不再转发给 App（App 下行 0 包）。真要停上行只能 unpublish；7 个 bot 合计只省约 47 包/秒、
+    约 4 KB/s，且每次重新发布有重协商成本，12-19 评估后未做。
 
     数字人接管出口时（`_sink` 非 None）本地轨根本不用，一直关着。
     """
