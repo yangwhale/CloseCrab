@@ -24,6 +24,12 @@ LiveKit 的东西单独放进 `livekit` 这个库，签发机器的服务账号�
 | `connected` | 这一刻本体那张嘴连没连在房间里 |
 | `host` | 跑在哪台机器上 |
 | `last_seen` | 心跳，每分钟写一次。将来要判「真在线」看它 |
+| `display_name` | （可缺）App 上显示的名字，抄自主库 `bots/{bot}.display_name`（2026-12-20，见 `bot_profile`） |
+| `avatar` | （可缺）头像，一个 emoji，抄自主库 `bots/{bot}.avatar`；App 改头像（RPC `cc.profile.set`）时重抄 |
+| `profile_rev` | （可缺）上面两项最后一次改的毫秒时间 |
+
+后三项只有启动登记和 App 改名片时写，心跳不碰。主库里没有的字段这里**删掉**；
+读主库失败时一个都不写（宁旧勿空）。签发服务在 `/api/rooms` 里把它们原样带给 App。
 
 **不放任何密钥。** LiveKit 那对 key 只在 SFU 机器本地和 `config/livekit`（主库）里。
 
@@ -59,18 +65,23 @@ def _db():
 
 
 def _write(room: str, fields: dict) -> None:
+    """merge 写一份；值为 `None` 的字段删掉（名片字段清空时用）。"""
     try:
         from google.cloud import firestore
+        doc = {k: (firestore.DELETE_FIELD if v is None else v) for k, v in fields.items()}
         _db().collection(COLLECTION).document(room).set(
-            {**fields, "last_seen": firestore.SERVER_TIMESTAMP}, merge=True)
+            {**doc, "last_seen": firestore.SERVER_TIMESTAMP}, merge=True)
     except Exception as e:
         log.warning("写 LiveKit 名单失败 (room=%s, non-fatal): %s", room, e)
 
 
-def register(bot: str, room: str, is_connected: Callable[[], bool]) -> None:
-    """语音客户端起来时调：登记 enabled=true，并起一条每分钟的心跳。"""
+def register(bot: str, room: str, is_connected: Callable[[], bool], extra: dict | None = None) -> None:
+    """语音客户端起来时调：登记 enabled=true，并起一条每分钟的心跳。
+
+    `extra`：一起写的名片字段（`bot_profile.registry_fields()`，`None` 值 ＝ 删除该字段）。
+    """
     global _hb_thread
-    _write(room, {"bot": bot, "room": room, "enabled": True,
+    _write(room, {**(extra or {}), "bot": bot, "room": room, "enabled": True,
                   "connected": bool(is_connected()), "host": socket.gethostname()})
     with _lock:
         if _hb_thread is not None and _hb_thread.is_alive():
@@ -84,6 +95,12 @@ def register(bot: str, room: str, is_connected: Callable[[], bool]) -> None:
         _hb_thread = threading.Thread(target=_beat, daemon=True, name="livekit-registry-hb")
         _hb_thread.start()
     log.info("LiveKit 名单已登记 room=%s（库 %s）", room, DATABASE)
+
+
+def update(room: str, fields: dict) -> None:
+    """App 改了名片（`bot_profile`）：只写这几个字段（`None` ＝ 删除）。"""
+    if room and fields:
+        _write(room, fields)
 
 
 def stop_heartbeat(room: str | None = None) -> None:

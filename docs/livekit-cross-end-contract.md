@@ -47,6 +47,7 @@
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
 | `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 | `cc.attention` | `{}`（**2026-12-19 加**，App 闲置休眠的全局联动，`voice/app_attention.py`）。App 有用户操作时发给当前房间 bot 的嘴：Mac 看本 App 的键鼠事件、iPhone / iPad 前台时，**App 端节流 60 秒一次**。服务端记「用户最后活跃时刻」（服务端钟毫秒），写进属性 `cc.attention`（§2）。只认 App 用户调 | `{ok:true, t}`（t ＝ 记下的毫秒时刻）/ `{ok:false, error:"not_app"}`。老服务端回 1400（方法不存在），App 忽略 | ✅（`CCAttention`，2026-12-19）|
+| `cc.profile.set` | `{v:1, avatar?, display_name?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`voice/bot_profile.py`）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`if_unset:true` ＝ 迁移用，服务端已有头像就不改（先到先得） | `{ok:true, applied, profile:{rev, display_name?, avatar?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值）；`error:"bad_request"` / `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在 | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
@@ -469,6 +470,30 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
   `core/reactions.parse`），挂到触发这一轮的用户消息上：App 那行（`metadata["app_line"]`，影子 user 行 `reactions` ＋
   `cc.line.react {by:"bot", hint}`）、飞书原消息（`om_…`，`_add_reaction`，表情换成官方 emoji_type `core/reactions.FEISHU_TYPE`）、
   Discord 原消息（`add_reaction`）。钉钉只剥。飞书私聊里说的话同步到 App 的那行（`ccu-`）两边都挂。
+
+## 5f. bot 名片：显示名 ＋ 头像 emoji（服务端 `closecrab/voice/bot_profile.py` ＋ 签发服务 `/api/rooms`，2026-12-20）
+
+**问题**：中文显示名是 App 里写死的对照表，头像 emoji 存在每台设备的 UserDefaults —— 加一个 bot 要发版，
+在一台设备上选的头像别的设备看不到（Chris 12-20 20:26「正常这东西应该注册在 Firestore 里」）。
+
+**数据流**（**不做实时广播**，Chris 20:30：「别为这个再做一套通知和接收」）：
+
+    主库 bots/{bot}.display_name / .avatar / .profile_rev        ← 真身（人工填 / RPC 写回）
+      → bot 启动登记 LiveKit 库 rooms/{room} 时一起抄过去          （livekit_registry.register(extra=…)）
+      → 签发服务 /api/rooms 每项带上                               （lk-hk 只读 livekit 库，不碰主库）
+      → App 启动 / 回前台 / 刷新房间列表时拉到，缓存在本机
+
+| `/api/rooms` 每项新增的键 | 含义 |
+|---|---|
+| `display_name` | （可缺）显示名。没有 ⇒ App 退回房间名首字母大写 |
+| `avatar` | **总是出现**，一个 emoji 或 `null`。键在不在用来分辨「新签发服务说没设头像」和「老签发服务不知道头像」—— 后者不能拿来清本机缓存 |
+| `profile_rev` | （可缺）名片最后一次改的毫秒时间 |
+
+- **改**：App 给这个房间的嘴发 `cc.profile.set`（§1），bot 写回主库和 rooms；App 本机立刻显示新值，**别的设备下次拉名单时更新**。
+  没连着的房间 App 先记成「待推」，连上后再发。
+- **迁移**：App 升级后把本机设过的 emoji 用 `if_unset:true` 推一次；几台设备都有本地值时先到先得，之后以服务端为准、本机只做缓存。
+- **只有 emoji**：图片头像不同步（Chris 20:30），设过图片的设备上图片照旧盖在 emoji 上面；活脸（`CCFaceSkin`）也仍是每台设备各自的。
+- 主库里没有的名片字段，登记时把 rooms 里的同名字段删掉；读主库失败时一个都不写（宁旧勿空）。改主库后要 bot 重启（或 App 改一次）才会抄到 rooms。
 
 ## 怎么选：RPC / 属性 / 数据消息
 

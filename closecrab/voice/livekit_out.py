@@ -47,7 +47,7 @@ import tempfile
 import threading
 import time
 
-from . import app_attention, app_audio, app_chat_shadow, avatar_link, livekit_registry, playstate
+from . import app_attention, app_audio, app_chat_shadow, avatar_link, bot_profile, livekit_registry, playstate
 
 log = logging.getLogger("closecrab.voice.livekit_out")
 #: 同一个 logger 的别名 —— `publish_reply_text` 的参数 `log`（日志 id）把模块名 `log` 遮住了。
@@ -1539,6 +1539,8 @@ async def _session(cfg: dict, identity: str) -> None:
     _register_reply_rpc(room)
     # 用户最后活跃时刻（`cc.attention` RPC ＋ 同名属性，App 闲置休眠的全局联动，见 `app_attention`）。
     app_attention.register(room)
+    # App 改头像（以后也可能改显示名）：RPC `cc.profile.set`，写回主库和 LiveKit 库（见 `bot_profile`）。
+    bot_profile.register(room)
 
     # 有人进房间：把服务端播放状态重发一遍（新设备 / 断线重连的立刻对齐，不用等下一次变化）。
     @room.on("participant_connected")
@@ -1705,7 +1707,9 @@ def start(bot_name: str, config: dict | None = None) -> bool:
     # 登记到 LiveKit 自己的名单库（签发服务只读它，见 `livekit_registry`）。
     global _room_name
     _room_name = cfg["room"]
-    livekit_registry.register(bot_name, cfg["room"], is_connected)
+    # 名片（显示名 ＋ 头像 emoji）：从主库读一次，登记时一起抄进 LiveKit 库，App 随房间名单拿到（见 `bot_profile`）。
+    bot_profile.init(bot_name, cfg["room"])
+    livekit_registry.register(bot_name, cfg["room"], is_connected, extra=bot_profile.registry_fields())
     return True
 
 

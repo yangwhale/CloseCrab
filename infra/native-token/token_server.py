@@ -6,7 +6,8 @@
 **逐项照抄它的行为**，App 代码不用改：
 
 - ``POST /api/token?room=<房间>``  ← app/api/token/route.ts
-- ``GET  /api/rooms``              ← app/api/rooms/route.ts
+- ``GET  /api/rooms``              ← app/api/rooms/route.ts（2026-12-20 起每项多带名片：
+  ``display_name`` / ``avatar`` / ``profile_rev``，见 ``room_entry``；老 App 忽略多出的键）
 - ``/api/avatar/persona/...``      → 404（数字人已归档；App 里调用它的
   ``CCPersona`` 没有任何调用方，而且它本身把 404 当「没设过形象图」）
 
@@ -107,29 +108,70 @@ _rooms_lock = threading.Lock()
 _rooms_cache: list | None = None
 
 
-def _fetch_livekit_bots() -> list:
+# 名片字段（2026-12-20，Chris 20:26 / 20:30）：bot 登记时从主库 `bots/{bot}` 抄进 `rooms/{room}`
+# （`closecrab/voice/bot_profile.py`），这里原样带给 App。这台机器仍然只读 `livekit` 库。
+PROFILE_FIELDS = ("display_name", "avatar", "profile_rev")
+_rooms_meta: dict = {}
+
+
+def _fs_scalar(v: dict):
+    """Firestore REST 的一个值 → Python。只认名片会用到的三种，别的当没有。"""
+    if "stringValue" in v:
+        return v["stringValue"]
+    if "integerValue" in v:
+        try:
+            return int(v["integerValue"])
+        except (TypeError, ValueError):
+            return None
+    if "doubleValue" in v:
+        return int(v["doubleValue"])
+    return None
+
+
+def parse_rooms_page(d: dict) -> tuple[list, dict]:
+    """一页 Firestore 列表结果 → (enabled 的房间名, {房间: 名片})。名片只放有值的字段。"""
+    names, meta = [], {}
+    for doc in d.get("documents", []):
+        fields = doc.get("fields", {})
+        if fields.get("enabled", {}).get("booleanValue") is not True:
+            continue
+        name = doc["name"].rsplit("/", 1)[-1]
+        names.append(name)
+        m = {}
+        for k in PROFILE_FIELDS:
+            val = _fs_scalar(fields.get(k) or {})
+            if isinstance(val, str):
+                val = val.strip()
+            if val not in (None, ""):
+                m[k] = val
+        meta[name] = m
+    return names, meta
+
+
+def _fetch_livekit_bots() -> tuple[list, dict]:
     req = urllib.request.Request(_META, headers={"Metadata-Flavor": "Google"})
     with urllib.request.urlopen(req, timeout=5) as r:
         token = json.load(r)["access_token"]
+    mask = "".join(f"mask.fieldPaths={k}&" for k in ("enabled",) + PROFILE_FIELDS)
     url = (f"https://firestore.googleapis.com/v1/projects/{FIRESTORE_PROJECT}/databases/"
-           f"{LIVEKIT_ROOMS_DATABASE}/documents/rooms?mask.fieldPaths=enabled&pageSize=300")
-    names = []
+           f"{LIVEKIT_ROOMS_DATABASE}/documents/rooms?{mask}pageSize=300")
+    names, meta = [], {}
     while url:
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(req, timeout=10) as r:
             d = json.load(r)
-        for doc in d.get("documents", []):
-            if doc.get("fields", {}).get("enabled", {}).get("booleanValue") is True:
-                names.append(doc["name"].rsplit("/", 1)[-1])
+        n, m = parse_rooms_page(d)
+        names += n
+        meta.update(m)
         nxt = d.get("nextPageToken")
         url = (url.split("&pageToken=")[0] + f"&pageToken={nxt}") if nxt else None
-    return sorted(names)
+    return sorted(names), meta
 
 
 def _refresh_rooms_once() -> None:
-    global _rooms_cache
+    global _rooms_cache, _rooms_meta
     try:
-        names = _fetch_livekit_bots()
+        names, meta = _fetch_livekit_bots()
     except Exception as e:                       # noqa: BLE001
         log.warning("从 Firestore 刷新房间名单失败，沿用旧名单：%s", e)
         return
@@ -137,6 +179,34 @@ def _refresh_rooms_once() -> None:
         if names != _rooms_cache:
             log.info("房间名单：%s", ",".join(names) or "（空）")
         _rooms_cache = names
+        _rooms_meta = meta
+
+
+def room_profile(name: str) -> dict:
+    with _rooms_lock:
+        return dict(_rooms_meta.get(name) or {})
+
+
+def room_entry(name: str, live, profile: dict) -> dict:
+    """`/api/rooms` 里的一项。老 App 只解码 name / online / ready / participants，多出的键忽略。
+
+    `avatar` **总是出现**（没有就是 null）：新 App 靠「键在不在」分辨「新签发服务说没有头像」
+    和「老签发服务根本不知道头像」—— 后者不能拿来清掉本机缓存。`display_name` 没有就不出现。
+    """
+    info = live.get(name) if live is not None else None
+    entry = {
+        "name": name,
+        # null = 没查到 SFU，别让客户端把「不知道」画成「离线」
+        "online": None if live is None else info is not None,
+        "ready": None if live is None else bool((info or {}).get("speaker")),
+        "participants": info["participants"] if info else None,
+        "avatar": profile.get("avatar"),
+    }
+    if profile.get("display_name"):
+        entry["display_name"] = profile["display_name"]
+    if profile.get("profile_rev"):
+        entry["profile_rev"] = profile["profile_rev"]
+    return entry
 
 
 _last_forced = 0.0
@@ -391,16 +461,7 @@ class Handler(BaseHTTPRequestHandler):
         if not allowed:
             return self._send(500, json_body={"error": "ALLOWED_ROOMS 未配置"})
         live = live_rooms(allowed)
-        rooms = []
-        for name in allowed:
-            info = live.get(name) if live is not None else None
-            rooms.append({
-                "name": name,
-                # null = 没查到 SFU，别让客户端把「不知道」画成「离线」
-                "online": None if live is None else info is not None,
-                "ready": None if live is None else bool((info or {}).get("speaker")),
-                "participants": info["participants"] if info else None,
-            })
+        rooms = [room_entry(name, live, room_profile(name)) for name in allowed]
         return self._send(200, json_body={"rooms": rooms, "at": int(time.time() * 1000)})
 
 
