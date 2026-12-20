@@ -20,64 +20,155 @@ No Discord or Channel dependencies.
 
 import logging
 import re
+import threading
 from pathlib import Path
 
 log = logging.getLogger("closecrab.utils.stt")
 
-# ── 整段静音判定（STT 之前） ─────────────────────────────────────────────
+# ── 整段静音判定（STT 之前）：Silero VAD ────────────────────────────────
 #
 # 2026-12-07 实测：App 按住说话只开了麦没说话，Gemini 把这段静音「转写」成一大段
 # 介绍 Claude Code 的解说词 —— 大模型做语音识别的典型幻觉：没有人声时它照样要输出点什么。
-# 所以在调 STT 之前先看一眼能量，整段没有人声就直接判「没听到声音」，不让模型有机会编。
+# 所以在调 STT 之前先判一次「这段里有没有人说话」，没有就直接判「没听到声音」，不让模型有机会编。
 #
-# 判据只用能量（不引新依赖、不做真正的 VAD），两条都满足才算「有人声」：
-#   1. 最响的那些帧（95 分位）不低于 VOICE_MIN_DBFS —— 排除静音和底噪；
-#   2. 最响帧比最安静帧（10 分位）高出 VOICE_MIN_DYNAMIC_DB —— 排除「一直很响但没起伏」的
-#      稳态噪声（风扇、白噪声）。人说话有音节起伏、句间停顿，帧能量的起伏远大于这个数。
-# 宁可放过（交给 STT，提示词那层还会兜），不可错杀：判不了（解码失败）时一律当有声。
+# 2026-12-20 起用 Silero VAD（LiveKit `livekit-plugins-silero` 自带的 `silero_vad.onnx`）判，
+# 替掉原来的能量门（20 ms 帧 p95 ≥ -45 dBFS 且 p95−p10 ≥ 4 dB）。能量门拦不住手机录的静音：
+# 自动增益把安静房间的底噪放大到 p95 过门槛，真正判无人声全靠转写模型返回空。
+# 离线对照（12-07～12-20 的 App 语音：转写非空 492 段、能量门放过但转写为空 6 段、
+# 短按却被转写成整段讲稿的幻觉 4 段）下，现在这套参数：
+#   空 6/6、幻觉 4/4 全拦下，误拦真内容 2/492（「谢谢」1.3 s、「进度如何了」3.0 s）。
+# 插件默认参数（不拉增益、进入门 0.5）误拦 19/492，其中有 24～55 s 的长段 —— 偏小声的录音
+# Silero 概率上不去，所以**先把增益拉到统一电平、再用 0.35 的进入门**。
+#
+# 只用 onnxruntime 直接读模型文件，**不 import livekit.agents**（那一下 RSS 涨 100 MB 以上）；
+# 判定状态机照抄插件 `vad.py` 的 `_main_task`（平滑 0.35、退出门 = 进入门 − 0.15、
+# 连续 0.05 s 记开始、连续静音 0.55 s 记结束）。10 s 录音推理约 35 ms，单线程。
+# Silero 用不了（别的机器没装 `deploy.sh --voice`、模型文件缺失）就**不拦**，当有声送转写，
+# 打 warning —— 不退回能量门。真没人声时转写模型也会返回空，只是多一次调用。
 
-#: 帧长。20 ms 是语音处理的惯用帧长，一个音节 100–300 ms，能分辨出起伏。
-VAD_FRAME_MS = 20
-#: 95 分位帧 RMS 低于这个当没有人声。正常对着手机说话帧 RMS 在 -30 ~ -10 dBFS；
-#: 安静房间的底噪在 -60 ~ -50 dBFS。-45 留在两者中间，偏向放过。
-VOICE_MIN_DBFS = -45.0
-#: 95 分位比 10 分位至少高这么多 dB 才算有起伏。稳态噪声的帧能量起伏只有 1–3 dB。
-#: 2026-12-09 08:17 / 08:19 实测：Chris 在嘈杂环境里说话，底噪很响（p10 约 -22 dBFS），
-#: 两段正常说话的起伏只有 7.4 / 7.6 dB，被 8 dB 门槛误判成「无人声」直接丢掉。
-#: 降到 4 dB：仍高于稳态噪声的 1–3 dB；真没人声时 chirp_3 会返回空，这道门只是省一次调用。
-VOICE_MIN_DYNAMIC_DB = 4.0
-#: 解码采样率。只看能量，16 kHz 足够。
+#: 解码采样率。Silero 只收 8k / 16k；chirp3 / T1 也用它。
 VAD_RATE = 16000
+#: 送 Silero 前把 20 ms 帧 RMS 的 95 分位拉到这个电平（只放大不缩小）…
+SILERO_TARGET_DBFS = -20.0
+#: …最多放大这么多 dB。离线对照里那 6 段转写为空的录音放大后 Silero 仍检出 0 s，放大没把底噪变成人声。
+SILERO_MAX_GAIN_DB = 30.0
+#: 平滑后概率 ≥ 这个算进入「在说话」（插件默认 0.5）。
+SILERO_ACTIVATION = 0.35
+#: 检出的语音段加起来短于这个（秒）⇒ 无人声。
+SILERO_MIN_SPEECH_SECONDS = 0.2
+#: 以下照插件默认。
+_SILERO_DEACTIVATION = max(SILERO_ACTIVATION - 0.15, 0.01)
+_SILERO_MIN_SPEECH_START = 0.05
+_SILERO_MIN_SILENCE = 0.55
+_SILERO_ALPHA = 0.35
+_SILERO_WINDOW = 512          # 16 kHz 下 32 ms 一窗
+_SILERO_CONTEXT = 64
+_GAIN_FRAME_MS = 20
+
+_silero_lock = threading.Lock()
+_silero_sess = None
+_silero_err: str | None = None
 
 
-def _percentile(sorted_vals: list, q: float) -> float:
-    if not sorted_vals:
-        return float("-inf")
-    i = min(len(sorted_vals) - 1, max(0, int(round(q * (len(sorted_vals) - 1)))))
-    return sorted_vals[i]
+def _silero_model_path() -> str:
+    """模型文件：`SILERO_VAD_ONNX` 环境变量优先，否则用 livekit-plugins-silero 包里那份。
+    用 `find_spec` 找包目录 —— 不执行插件的 `__init__`（它会拉起整个 livekit.agents）。"""
+    import os
+    env = os.environ.get("SILERO_VAD_ONNX")
+    if env:
+        return env
+    import importlib.util
+    spec = importlib.util.find_spec("livekit.plugins.silero")
+    if spec is None or not spec.submodule_search_locations:
+        raise FileNotFoundError("没装 livekit-plugins-silero")
+    return os.path.join(list(spec.submodule_search_locations)[0], "resources", "silero_vad.onnx")
 
 
-def frame_dbfs(samples, rate: int = VAD_RATE, frame_ms: int = VAD_FRAME_MS) -> list:
-    """s16 采样序列 → 每帧 RMS 的 dBFS（满幅 32768 = 0 dBFS；全零帧记 -120）。"""
-    import math
-    n = max(1, rate * frame_ms // 1000)
-    out = []
-    for i in range(0, len(samples) - n + 1, n):
-        acc = 0
-        for v in samples[i:i + n]:
-            acc += v * v
-        rms = math.sqrt(acc / n)
-        out.append(20 * math.log10(rms / 32768.0) if rms > 0 else -120.0)
-    return out
+def _silero_session():
+    """懒加载 ONNX session（全进程一份，线程安全）。加载失败返回 None，原因记在 `_silero_err`，之后不再重试。"""
+    global _silero_sess, _silero_err
+    if _silero_sess is not None or _silero_err is not None:
+        return _silero_sess
+    with _silero_lock:
+        if _silero_sess is not None or _silero_err is not None:
+            return _silero_sess
+        try:
+            import os
+            import onnxruntime as ort
+            path = _silero_model_path()
+            if not os.path.isfile(path):
+                raise FileNotFoundError(f"模型文件不存在: {path}")
+            opts = ort.SessionOptions()
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            _silero_sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"], sess_options=opts)
+            log.info("Silero VAD 已加载: %s", path)
+        except Exception as e:  # noqa: BLE001
+            _silero_err = f"{type(e).__name__}: {e}"
+            log.warning("Silero VAD 加载失败（静音判定停用，所有语音直接送转写）: %s", _silero_err)
+    return _silero_sess
 
 
-def pcm_has_voice(samples, rate: int = VAD_RATE) -> bool:
-    """纯函数：这段 s16 单声道采样里有没有人声（按上面两条能量判据）。"""
-    db = sorted(frame_dbfs(samples, rate))
-    if not db:
-        return False
-    loud, quiet = _percentile(db, 0.95), _percentile(db, 0.10)
-    return loud >= VOICE_MIN_DBFS and (loud - quiet) >= VOICE_MIN_DYNAMIC_DB
+def _p95_frame_dbfs(x) -> float:
+    """int16 numpy 数组 → 20 ms 帧 RMS dBFS 的 95 分位（不到一帧返回 -120）。"""
+    import numpy as np
+    n = VAD_RATE * _GAIN_FRAME_MS // 1000
+    k = len(x) // n
+    if k == 0:
+        return -120.0
+    rms = np.sqrt((x[: k * n].astype(np.float64).reshape(k, n) ** 2).mean(axis=1))
+    db = np.where(rms > 0, 20 * np.log10(np.maximum(rms, 1e-12) / 32768.0), -120.0)
+    db.sort()
+    return float(db[min(k - 1, max(0, int(round(0.95 * (k - 1)))))])
+
+
+def silero_speech(pcm: bytes) -> dict | None:
+    """16 kHz 单声道 s16le → Silero 检出结果；Silero 用不了返回 None。
+
+    返回 `{"dur", "speech", "segments", "pmax", "gain_db"}`：总时长、语音段加起来的秒数、段数、
+    平滑前的最高概率、送模型前加的增益。
+    """
+    sess = _silero_session()
+    if sess is None:
+        return None
+    import numpy as np
+    x = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
+    gain_db = min(max(SILERO_TARGET_DBFS - _p95_frame_dbfs(x), 0.0), SILERO_MAX_GAIN_DB)
+    f = x.astype(np.float32) * np.float32(10 ** (gain_db / 20))
+    f = np.clip(f, -32768, 32767).astype(np.int16).astype(np.float32) / 32767.0   # 插件按 int16 max 归一
+    state = np.zeros((2, 1, 128), dtype=np.float32)
+    ctx = np.zeros((1, _SILERO_CONTEXT), dtype=np.float32)
+    sr = np.array(VAD_RATE, dtype=np.int64)
+    win_s = _SILERO_WINDOW / VAD_RATE
+    smooth = None
+    speaking, sp_acc, sil_acc, start, t = False, 0.0, 0.0, 0.0, 0.0
+    pmax, segs = 0.0, []
+    for i in range(0, len(f) - _SILERO_WINDOW + 1, _SILERO_WINDOW):
+        inp = np.concatenate([ctx, f[None, i:i + _SILERO_WINDOW]], axis=1)
+        out, state = sess.run(None, {"input": inp, "state": state, "sr": sr})
+        ctx = inp[:, -_SILERO_CONTEXT:]
+        p = float(out.item())
+        pmax = max(pmax, p)
+        smooth = p if smooth is None else _SILERO_ALPHA * smooth + (1 - _SILERO_ALPHA) * p
+        t += win_s
+        if smooth >= SILERO_ACTIVATION or (speaking and smooth > _SILERO_DEACTIVATION):
+            sp_acc += win_s
+            sil_acc = 0.0
+            if not speaking and sp_acc >= _SILERO_MIN_SPEECH_START:
+                speaking, start = True, t - sp_acc
+        else:
+            sil_acc += win_s
+            sp_acc = 0.0
+            if speaking and sil_acc >= _SILERO_MIN_SILENCE:
+                speaking = False
+                segs.append((start, t - sil_acc))
+    if speaking:
+        segs.append((start, t))
+    return {"dur": len(x) / VAD_RATE, "speech": sum(b - a for a, b in segs), "segments": len(segs),
+            "pmax": pmax, "gain_db": gain_db}
 
 
 def decode_pcm16k(file_path: str):
@@ -99,26 +190,27 @@ def decode_pcm16k(file_path: str):
     return pcm[: len(pcm) // 2 * 2]
 
 
-def pcm_voice_verdict(pcm: bytes) -> bool:
-    """s16le 字节判有没有人声，**每段都打一行日志**（时长、p95、p10、结论）—— 判错时复盘靠它。"""
-    import array
-    samples = array.array("h")
-    samples.frombytes(pcm)
-    db = sorted(frame_dbfs(samples))
-    voiced = pcm_has_voice(samples)
-    log.info("静音判定：%s (%.1fs, p95=%.1f dBFS, p10=%.1f dBFS, 门槛 p95>=%.0f 且起伏>=%.0f dB)",
-             "有声" if voiced else "无人声", len(samples) / VAD_RATE,
-             _percentile(db, 0.95), _percentile(db, 0.10), VOICE_MIN_DBFS, VOICE_MIN_DYNAMIC_DB)
+def pcm_voice_verdict(pcm: bytes):
+    """s16le 字节判有没有人声。True / False；Silero 用不了返回 None（调用方当有声）。
+    **每段都打一行日志**（时长、语音秒数、段数、最高概率、结论）—— 判错时复盘靠它。"""
+    try:
+        r = silero_speech(pcm)
+    except Exception as e:  # noqa: BLE001
+        log.warning("静音判定：Silero 推理出错，不拦、直接送转写 (%.1fs): %s", len(pcm) / 2 / VAD_RATE, e)
+        return None
+    if r is None:
+        log.warning("静音判定：Silero 不可用，不拦、直接送转写 (%.1fs): %s", len(pcm) / 2 / VAD_RATE, _silero_err)
+        return None
+    voiced = r["speech"] >= SILERO_MIN_SPEECH_SECONDS
+    log.info("静音判定：%s (%.1fs, 语音 %.2fs / %d 段, 最高概率 %.2f, 增益 +%.0f dB, 门槛 语音>=%.1fs)",
+             "有声" if voiced else "无人声", r["dur"], r["speech"], r["segments"], r["pmax"], r["gain_db"],
+             SILERO_MIN_SPEECH_SECONDS)
     return voiced
 
 
 def audio_has_voice(file_path: str):
-    """解码音频文件判有没有人声。返回 True / False；判不了（ffmpeg 失败等）返回 None，调用方当有声处理。
-
-    ⚠️ 2026-12-07 实测这道能量门**拦不住手机录的静音**：手机麦克风的自动增益把安静房间的底噪
-    放大到 p95 过 -45、起伏也过 8 dB。所以它只是「省一次调用」的前置，真正判无人声靠
-    chirp_3（静音、白噪声都返回空，见 `_transcribe_chirp3`）。
-    """
+    """解码音频文件判有没有人声。返回 True / False；判不了（ffmpeg 失败、Silero 用不了）返回 None，
+    调用方当有声处理。"""
     pcm = decode_pcm16k(file_path)
     if pcm is None:
         return None
@@ -257,7 +349,7 @@ class STTEngine:
         """先判有没有人声，再转写。返回 `(文字, 状态)`，状态是：
 
         - `"ok"`：转出了文字
-        - `"no_voice"`：没人声 —— 能量判据判出整段静音（**不调 STT**），或者 STT 按提示词返回了空
+        - `"no_voice"`：没人声 —— Silero 判出整段没人说话（**不调 STT**），或者 STT 按提示词返回了空
         - `"failed"`：主引擎和 fallback 全都抛了异常
 
         飞书语音消息和 App 按住说话（`cc.voice`）都走这个。调用方对 `no_voice` 回一句
