@@ -318,12 +318,18 @@ class BotVoiceClient:
             m._flush_hints_from_queue()                        # noqa: SLF001
 
     def user_message(self, text: str, source: str = "") -> bool:
-        """用户发来一条新消息（打字 / 按住说话 / 点选项）。此刻暂停着 ⇒ 解除暂停、丢掉旧的排队段，
-        新回复照常立刻播（Chris 2026-12-14 22:49，见 `discord_voice_sidecar.user_returned`）。返回动没动。
+        """用户发来一条新消息（打字 / 按住说话 / 点选项）。**12-20 起什么都不做、恒返回 False**：
+        新消息不丢旧回复（见下方注释）。原来（12-14 22:49）是暂停着就解除暂停、丢掉旧的排队段。
 
         播放口令（「继续」「暂停」…）和单独一个「停」不算「人回来了」—— 前者本身就是在控制播放，
         后者是急停任务。sidecar 没加载过（从没出过声）就什么都不做。
         """
+        # ⛔ 2026-12-20 17:45 起不再丢（Chris 拍板统一规则）：新消息**永远不丢旧回复**——
+        #    在放的放完、停着的等恢复，新回复排在后面；只有明确点「停止」/「跳过」才丢。
+        #    原因：按住说话会自动暂停（App `CCPTTPause`），连着按时上一条的转写恰好落在下一次按住造成的
+        #    暂停里，旧规则把停着的段整段扔掉、松手的「继续」无段可放。「跳过」按钮上线后，「去下一条」有了
+        #    明确的入口，暂停不再兼任「换话题」。`discord_voice_sidecar.user_returned` 保留不删，不再从这里调。
+        return False
         if not counts_as_user_return(text):
             return False
         m = sys.modules.get(_SIDECAR_MOD)
