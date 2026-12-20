@@ -435,3 +435,14 @@ def test_user_message_hooks_are_wired():
     assert 0 < i_hook < i_pending, "点选项（交互式回复）也算人回来了：钩子要在拦截之前"
     core = open("closecrab/core/bot.py", encoding="utf-8").read()
     assert "user_message(msg.content" in core
+
+
+def test_user_message_never_drops_old_reply_since_1220(monkeypatch):
+    """12-20 17:45 统一规则：新消息永远不丢旧回复，user_message 不再调 user_returned。"""
+    import sys, types
+    from closecrab.voice import bot_voice_client as bvc
+    called = []
+    fake = types.SimpleNamespace(user_returned=lambda src="": called.append(src) or True)
+    monkeypatch.setitem(sys.modules, bvc._SIDECAR_MOD, fake)
+    assert bvc.get_client().user_message("你好，接着说", "livekit:test") is False
+    assert called == []

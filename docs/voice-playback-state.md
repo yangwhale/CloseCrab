@@ -214,7 +214,7 @@ Chris 的场景：Mac 和手机都是新 App、都有文件 → `local`，两台
 |---|---|
 | 暂停 ＝ 整个队列停 | 不变：状态 `paused`，`wait_playout` / `wait_local_done` 接着等，钟停 |
 | 两段之间暂停 → 下一段先停住 | 不变（`_hold_next`），状态带 `hold`，下一段 `start(paused=True)` |
-| 暂停时发新消息 → 解除暂停、丢旧段 | 不变（`user_returned`），`is_paused_for_user` 多认状态 `paused` |
+| 暂停时发新消息 → ~~解除暂停、丢旧段~~ | **2026-12-20 起不丢**：新消息永远不丢旧回复，在放的放完、停着的等恢复，新回复排后面；只有点「停止」/「跳过」才丢（`bot_voice_client.user_message` 恒返回 False，`user_returned` 保留未调用） |
 | 跳过本段 | 不变；状态 `idle` 后下一段 `start` |
 | 看门狗、断点补完、补不全不推 | 不变：缺字的段永远走 live（`choose_mode` 要求合成完整） |
 | 锁屏 / 耳机 / 手表 | 都经 `CCLocalReplyPlayer.perform` → synced 时转 `CCPlaySyncDriver.perform` → 改状态 |
