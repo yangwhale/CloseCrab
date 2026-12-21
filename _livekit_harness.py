@@ -71,10 +71,13 @@ class FakeVoiceClient:
         self.listeners = listeners or {"discord": False, "livekit": False}
         self.said = []        # say_route 的 (text, fid)
         self.turn_logs = []   # say_route 的 turn_log（跟 said 一一对应）
+        self.displays = []    # say_route 的 display（推 App 显示的那份；跟 said 一一对应）
         self.hints = []       # say 的 (text, zello_fallback)
 
-    def say_route(self, text, fid="", backend="", *, zello_fallback=True, turn_log=None):
+    def say_route(self, text, fid="", backend="", *, zello_fallback=True, turn_log=None,
+                  display=None):
         self.said.append((text, fid))
+        self.displays.append(display)
         self.turn_logs.append(turn_log)
         return self.route
 

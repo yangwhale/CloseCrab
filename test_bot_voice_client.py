@@ -185,8 +185,18 @@ def test_say_goes_to_unified_player(mods):
     c = client_with(FakePlayback())
     assert c.say("[happy] 你好", fid="f1", backend="qwen3") is True
     assert mods.dvs.calls == [("stream_speak_text", ("[happy] 你好",),
-                               {"fid": "f1", "backend": "qwen3", "turn_log": None})]
+                               {"fid": "f1", "backend": "qwen3", "turn_log": None,
+                                "display": None})]
     assert mods.zsv.calls == []        # 播放器收下了就不碰 Zello
+
+
+def test_say_route_passes_display_text_to_player(mods):
+    """显示和念分两份（2026-12-21）：念的给 TTS，`display` 原样交给播放器去推 App。"""
+    c = client_with(FakePlayback())
+    full = "[casually] 跑这行：\n\n```bash\nls\n```"
+    assert c.say_route("[casually] 跑这行：", fid="f2", display=full) == "player"
+    assert mods.dvs.calls[-1] == ("stream_speak_text", ("[casually] 跑这行：",),
+                                  {"fid": "f2", "backend": "", "turn_log": None, "display": full})
 
 
 def test_say_falls_back_to_zello_when_player_declines(mods):

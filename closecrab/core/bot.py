@@ -457,21 +457,28 @@ class BotCore:
         返回哪条路收下了（``"player"`` / ``"zello"`` / ``""``），见 `speak_text`。
         通道显示完回复再调它（飞书：回复卡片 patch 完之后），声音和画面的先后照旧。
         """
-        from .speech import pick_reply_speech
+        from .speech import pick_reply_display, pick_reply_speech
         mode = speech if speech is not None else msg.metadata.get("speech")
         text = pick_reply_speech(result or "", mode)
         if not text:
             return ""
-        return await self.speak_text(text, user_key=msg.user_id, msg=msg)
+        # 显示和念分两份（Chris 12-21 22:34：语音模式回复里的代码块 App 里一行都没有）：
+        # 念的照旧过滤，推 App 的是跟飞书卡片同一份的完整回复，见 `pick_reply_display`。
+        display = pick_reply_display(result or "", mode) or None
+        return await self.speak_text(text, user_key=msg.user_id, msg=msg, display=display)
 
     async def speak_text(self, text: str, *, user_key: str = "",
-                         msg: Optional[UnifiedMessage] = None) -> str:
+                         msg: Optional[UnifiedMessage] = None,
+                         display: Optional[str] = None) -> str:
         """念一段（正式回复那一档：带 fid，落盘可重播、上进度条、推 App）。
 
         原来是飞书的 `_send_voice_summary` 前半段，一个字没改：先滤（只念带情绪标签的段落，
         漏标签的补 [casually]）→ 新 fid → `say_route` → 判有没有真人在流式听 →
         告诉各通道「这段在播」。返回哪条路收下了：``"player"``（统一播放器，App 的回复
         文字和整段音频也由它推）/ ``"zello"`` / ``""``（一个出口都不在线）。
+
+        `display`：推 App 聊天框 / 影子行的那份文字（完整回复，含代码块 / 表格）。
+        不给就跟原来一样用念的那份（过滤后的）—— 提示、后台回报这些本来就只有一份。
         """
         import time as _time
         from .speech import heard_live, keep_tagged_paragraphs_for_tts
@@ -488,7 +495,7 @@ class BotCore:
         try:
             from ..voice.bot_voice_client import get_client
             vc = get_client()
-            route = vc.say_route(text, fid=fid, turn_log=turn_log)
+            route = vc.say_route(text, fid=fid, turn_log=turn_log, display=display)
         except Exception:
             log.debug("say_route 失败", exc_info=True)
         streaming = route == "player"

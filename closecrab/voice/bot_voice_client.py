@@ -271,7 +271,8 @@ class BotVoiceClient:
         return bool(self.say_route(text, fid, backend, zello_fallback=zello_fallback))
 
     def say_route(self, text: str, fid: str = "", backend: str = "", *,
-                  zello_fallback: bool = True, turn_log: str | None = None) -> str:
+                  zello_fallback: bool = True, turn_log: str | None = None,
+                  display: str | None = None) -> str:
         """同 `say`，但告诉你是哪条路收下的：``"player"`` / ``"zello"`` / ``""``。
 
         飞书判「有没有真人在流式听」要分这两条路（`_heard_live`）：
@@ -279,10 +280,14 @@ class BotVoiceClient:
 
         `turn_log`：这段回复属于哪一轮（日志 id，空串＝不属于任何一轮，None＝调用方不知道）。
         播放器收下时连同回复文字一起推给 App，见 `livekit_out.publish_reply_text`。
+
+        `display`：推给 App 显示的那份（完整回复，含代码块 / 表格）；None ＝ 跟念的同一份。
+        只念 `text`。Zello 那条不推 App，用不到它。
         """
         took = False
         try:
-            took = bool(_dvs().stream_speak_text(text, fid=fid, backend=backend, turn_log=turn_log))
+            took = bool(_dvs().stream_speak_text(text, fid=fid, backend=backend, turn_log=turn_log,
+                                                 display=display))
         except Exception:
             log.debug("统一播放器 say 失败", exc_info=True)
         if took:

@@ -872,13 +872,65 @@ def run_in_room(fn) -> bool:  # noqa: ANN001
         return False
 
 
-_TAG_RE = re.compile(r"\[[^\[\]\n]{1,24}\]\s*")
+#: 念给 TTS 的情感标签（`[casually]`、`[thinking]` …）。2026-12-21 起 App 收到的是完整回复
+#: （含代码块 / 链接 / 任务列表），所以三样不当标签：后面紧跟 `(` 的（markdown 链接 `[文字](url)`）、
+#: 空白开头的（`[ ]` 复选框、shell 的 `[ -f x ]`）、`[x]` 复选框。代码块 / 行内代码里一律不动（见 `_reply_line`）。
+_TAG_RE = re.compile(r"\[(?![\s\]])(?![xX]\])[^\[\]\n]{1,24}\](?!\()[ \t]*")
+#: 围栏代码块的开 / 关行（CommonMark 子集，跟 App 的 CCMarkdownBlocks 一致：``` / ~~~ ≥3、缩进 ≤3）。
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")
+
+
+def _strip_tags_prose(line: str) -> str:
+    """一行正文：剥情感标签（行内代码里的不动）、行内连续空白并成一个（行首缩进保留）。"""
+    out, pos = [], 0
+    for m in _INLINE_CODE_RE.finditer(line):
+        out.append(_TAG_RE.sub("", line[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_TAG_RE.sub("", line[pos:]))
+    s = "".join(out)
+    indent = s[:len(s) - len(s.lstrip(" \t"))]
+    return indent + re.sub(r"[ \t]+", " ", s[len(indent):]).rstrip()
 
 
 def _reply_line(text: str) -> str:
-    """App 聊天框左边显示的那条回复：把念给 TTS 的情感标签剥掉。"""
-    s = re.sub(r"[ \t]+", " ", _TAG_RE.sub("", text))
-    return re.sub(r"\n\s*\n\s*", "\n\n", s).strip()
+    """App 聊天框左边显示的那条回复：把念给 TTS 的情感标签剥掉。
+
+    2026-12-21 起推给 App 的是完整回复（`speech.pick_reply_display`），不再是给 TTS 滤过的那份，
+    所以这里要认 markdown：围栏代码块原样（缩进、空行、方括号都不动），正文里只剥标签、并空白，
+    连续空行并成一个。
+    """
+    if not text:
+        return ""
+    lines: list[str] = []
+    fence = ""          # 当前所在代码块的开围栏（如 "```"）；空＝在正文里
+    blank = False
+    for raw in text.splitlines():
+        if fence:
+            lines.append(raw)
+            m = _FENCE_RE.match(raw)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not raw.strip()[len(m.group(1)):].strip():
+                fence = ""
+            continue
+        m = _FENCE_RE.match(raw)
+        if m and not (m.group(1)[0] == "`" and "`" in raw.strip()[len(m.group(1)):]):
+            fence = m.group(1)
+            lines.append(raw.rstrip())
+            blank = False
+            continue
+        s = _strip_tags_prose(raw)
+        if not s.strip():
+            if not blank and lines:
+                lines.append("")
+            blank = True
+            continue
+        lines.append(s)
+        blank = False
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines).strip("\n").lstrip()
 
 
 #: 回复的附加信息（数据包，reliable）：`{"v":1, "fid", "log"?, "queued"}`。App 拿它
