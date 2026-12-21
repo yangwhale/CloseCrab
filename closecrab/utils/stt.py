@@ -56,6 +56,14 @@ SILERO_MAX_GAIN_DB = 30.0
 SILERO_ACTIVATION = 0.35
 #: 检出的语音段加起来短于这个（秒）⇒ 无人声。
 SILERO_MIN_SPEECH_SECONDS = 0.2
+#: Silero 判「无人声」时的复核（2026-12-21 22:00，Chris：「明明是有声音的」）：
+#: 外接麦录的两段（最高概率 0.35 / 0.61、检出 0.00 / 0.10 s）被拦，实际有话、转写也能出字。
+#: 这类录音响度够（20 ms 帧 RMS 高于 -35 dBFS 的累计 0.76–0.80 s），只是 Silero 打分偏低。
+#: 所以「Silero 说没人声，但响的帧累计够长、概率也不是零」就照样送转写 —— 真没人声时转写会返回空，
+#: 代价只是多一次调用。testdata/stt_silence 的四段反例这个量最多 0.34 s（敲击），留了余量。
+SILERO_RESCUE_LOUD_DBFS = -35.0
+SILERO_RESCUE_LOUD_SECONDS = 0.6
+SILERO_RESCUE_MIN_PMAX = 0.25
 #: 以下照插件默认。
 _SILERO_DEACTIVATION = max(SILERO_ACTIVATION - 0.15, 0.01)
 _SILERO_MIN_SPEECH_START = 0.05
@@ -168,7 +176,27 @@ def silero_speech(pcm: bytes) -> dict | None:
     if speaking:
         segs.append((start, t))
     return {"dur": len(x) / VAD_RATE, "speech": sum(b - a for a, b in segs), "segments": len(segs),
-            "pmax": pmax, "gain_db": gain_db}
+            "pmax": pmax, "gain_db": gain_db, "loud": _loud_seconds(x)}
+
+
+def _loud_seconds(x, dbfs: float = None) -> float:
+    """int16 numpy 数组里 20 ms 帧 RMS 高于 `dbfs` 的帧累计秒数（原始电平，不加增益）。"""
+    import numpy as np
+    dbfs = SILERO_RESCUE_LOUD_DBFS if dbfs is None else dbfs
+    n = VAD_RATE * _GAIN_FRAME_MS // 1000
+    k = len(x) // n
+    if k == 0:
+        return 0.0
+    rms = np.sqrt((x[: k * n].astype(np.float64).reshape(k, n) ** 2).mean(axis=1))
+    thr = 32768.0 * 10 ** (dbfs / 20)
+    return float((rms > thr).sum()) * _GAIN_FRAME_MS / 1000
+
+
+def silero_rescue(r: dict) -> bool:
+    """Silero 判无人声时要不要照样送转写：响的帧累计够长、最高概率不是零。"""
+    return (r.get("speech", 0.0) < SILERO_MIN_SPEECH_SECONDS
+            and r.get("loud", 0.0) >= SILERO_RESCUE_LOUD_SECONDS
+            and r.get("pmax", 0.0) >= SILERO_RESCUE_MIN_PMAX)
 
 
 def decode_pcm16k(file_path: str):
@@ -202,10 +230,12 @@ def pcm_voice_verdict(pcm: bytes):
         log.warning("静音判定：Silero 不可用，不拦、直接送转写 (%.1fs): %s", len(pcm) / 2 / VAD_RATE, _silero_err)
         return None
     voiced = r["speech"] >= SILERO_MIN_SPEECH_SECONDS
-    log.info("静音判定：%s (%.1fs, 语音 %.2fs / %d 段, 最高概率 %.2f, 增益 +%.0f dB, 门槛 语音>=%.1fs)",
-             "有声" if voiced else "无人声", r["dur"], r["speech"], r["segments"], r["pmax"], r["gain_db"],
+    rescued = not voiced and silero_rescue(r)
+    log.info("静音判定：%s (%.1fs, 语音 %.2fs / %d 段, 最高概率 %.2f, 增益 +%.0f dB, 响 %.2fs, 门槛 语音>=%.1fs)",
+             "有声" if voiced else ("无人声但响度够，照样送转写" if rescued else "无人声"),
+             r["dur"], r["speech"], r["segments"], r["pmax"], r["gain_db"], r.get("loud", 0.0),
              SILERO_MIN_SPEECH_SECONDS)
-    return voiced
+    return voiced or rescued
 
 
 def audio_has_voice(file_path: str):
