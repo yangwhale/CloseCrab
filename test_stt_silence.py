@@ -354,3 +354,16 @@ def test_every_clip_logged(caplog):
     assert len(msgs) == 2 and "有声" in msgs[0] and "无人声" in msgs[1]
     for m in msgs:
         assert "语音" in m and "段" in m and "最高概率" in m, m
+
+
+def test_silero_rescue_loud_but_low_score_1221():
+    """12-21 22:00：外接麦两段 Silero 最高概率 0.35 / 0.61、检出 0.00 / 0.10 s，响的帧 0.80 / 0.76 s —— 要送转写。"""
+    from closecrab.utils.stt import silero_rescue
+    assert silero_rescue({"speech": 0.0, "pmax": 0.35, "loud": 0.80})
+    assert silero_rescue({"speech": 0.10, "pmax": 0.61, "loud": 0.76})
+    # 敲击：响的帧只有 0.34 s → 不救
+    assert not silero_rescue({"speech": 0.0, "pmax": 0.6, "loud": 0.34})
+    # 响但模型完全不认（概率近零，比如持续噪声）→ 不救
+    assert not silero_rescue({"speech": 0.0, "pmax": 0.05, "loud": 3.0})
+    # 本来就判有声的不走复核
+    assert not silero_rescue({"speech": 1.0, "pmax": 0.9, "loud": 2.0})
