@@ -156,6 +156,24 @@ def pick_reply_speech(result: str, speech) -> str:  # noqa: ANN001
     return ""
 
 
+def pick_reply_display(result: str, speech) -> str:  # noqa: ANN001
+    """这一轮回复**给眼睛看**的那份（推 App 聊天框 / 影子行）；跟 `pick_reply_speech` 配对用。
+
+    Chris 12-21 22:34：语音模式下回复里的代码块，App 里那条回复一行都没有，飞书卡片里是全的。
+    根因：App 那条回复文字原来就是**念给 TTS 的那份**（`keep_tagged_paragraphs_for_tts`
+    丢了代码块 / 表格 / 分隔线；文字模式还会被 `markdown_to_speech` 去掉格式、只剩
+    `<voice-summary>`）。现在显示和念分两份：念的照旧过滤，显示的跟飞书卡片同一份 ——
+    剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块（顺序同 `pick_reply_speech`），
+    代码块 / 表格 / 链接 / 「📎 已发到 App」提示行都留着。情绪标签由 `livekit_out._reply_line` 剥。
+    不念（`pick_reply_speech` 会返回 "" 的那些模式）返回 ""。
+    """
+    if speech not in (SPEECH_VOICE, SPEECH_SUMMARY) or not result:
+        return ""
+    text, _voice_file = extract_voice_file(result)
+    text, _voice_text = extract_voice_summary(text)
+    return text.strip()
+
+
 def heard_live(*, streaming: bool, zello_took: bool,
                discord_connected: bool, livekit_listener: bool) -> bool:
     """这条回复有没有**真人正在流式听**。决定要不要让通道发播放控制卡片。

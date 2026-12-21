@@ -3197,7 +3197,7 @@ def _publish_reply_text_now(text: str, fid: str, turn_log: str | None) -> None:
 
 
 def stream_speak_text(text: str, fid: str = "", backend: str = "",
-                      turn_log: str | None = None) -> bool:
+                      turn_log: str | None = None, display: str | None = None) -> bool:
     """【飞书/LiveKit 线程调用】流式直生 TTS 推给**所有在线出口**念。线程安全。
 
     一个出口都不在线 / sidecar 未启动 → 静默返回 False (不主动建连, 不费劲)。
@@ -3244,7 +3244,8 @@ def stream_speak_text(text: str, fid: str = "", backend: str = "",
         return False
     # 收下了：文字现在就发，不等排到它念（见 `_publish_reply_text_now`）。
     # `turn_log`：这段属于哪一轮（空串＝不属于任何一轮，None＝调用方不知道），随文字一起给 App。
-    _publish_reply_text_now(text, fid, turn_log)
+    # `display`：给 App 看的完整回复（含代码块 / 表格，2026-12-21）；没给就用念的这份。
+    _publish_reply_text_now(display if display and display.strip() else text, fid, turn_log)
     try:
         if fid and _feishu_ref is not None and _feishu_loop is not None and _feishu_chat_id:
             _notify_feishu_voice_card(fid)
