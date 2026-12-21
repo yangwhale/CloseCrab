@@ -157,6 +157,72 @@ _VOICE_ARCHIVE_ROOT = os.path.expanduser("~/voice-regression/audio")
 #: reliable，只发给那位发送方。
 _TRANSCRIPT_TOPIC = "cc.voice.transcript"
 
+# ── 按住说话带上输入框里的附件和字（Chris 12-21 13:08：「我先把图拖进去，然后输入语音，一松手语音就出去了，
+#    我希望这个时候把图和语音一块发出去」） ─────────────────────────────────────────────
+#
+# 新 App 看 `cc.caps` 里有 `voiceatts` 才带：`cc.voice` 字节流 attributes 多两个可缺的键 ——
+#   cc.atts  JSON 数组：输入框托盘里那几个附件的 att id（附件照旧走 `cc.file.up` 各传各的，这里只是引用）
+#   cc.text  输入框里打的字（可缺）
+# 服务端转写的同时等附件到齐（最多 `_VOICE_ATTS_WAIT` 秒，跟 `cc.post` 同一个等法），然后把
+# 「转写 ＋ 打的字 ＋ 每个附件一行 `[Attached …]`」合成**一条**交给 BotCore。
+# 附件没到齐不吞语音：照发，正文末尾说一句缺了几个，App 那边也出一行提示。
+# 没人声 / 转写失败：带着附件或字的话，附件和字照常按 `cc.post` 的格式发一条（不能因为语音是静音就把图也丢了）。
+# 老 App 不带这两个键 ⇒ 跟原来逐字一样；老服务端不认 ⇒ 新 App 不带（看 caps），退回原来的两条。
+
+_VOICE_ATTS_ATTR = "cc.atts"
+_VOICE_TEXT_ATTR = "cc.text"
+#: 带附件的语音最多等附件这么久（从收下语音算，跟转写并行）。同 `cc.post` 的 `app_files.POST_WAIT`。
+_VOICE_ATTS_WAIT = 30.0
+
+
+def _parse_voice_bundle(attrs) -> tuple[list, str]:  # noqa: ANN001
+    """`cc.voice` 的 attributes → `(附件 id 列表, 输入框文字)`。不合法的部分各自丢掉（记 warning），不拒整段语音：
+    id 不合法的那个不要、超过 9 个只留前 9 个、字超 2000 只是不带字（截半句交给 bot 比不交更糟）。"""
+    attrs = attrs or {}
+    ids: list = []
+    raw = attrs.get(_VOICE_ATTS_ATTR)
+    if raw:
+        try:
+            arr = _json.loads(raw)
+        except Exception:  # noqa: BLE001
+            arr = None
+        if not isinstance(arr, list):
+            log.warning("App 语音带的 cc.atts 不是数组，忽略（%d 字节）", len(str(raw)))
+            arr = []
+        for a in arr:
+            if app_files.valid_id(a):
+                ids.append(a)
+            else:
+                log.warning("App 语音带的附件 id 不合法，丢掉: %r", str(a)[:70])
+        ids = list(dict.fromkeys(ids))
+        if len(ids) > app_files.MAX_ATTS:
+            log.warning("App 语音带了 %d 个附件，只留前 %d 个", len(ids), app_files.MAX_ATTS)
+            ids = ids[:app_files.MAX_ATTS]
+    text = attrs.get(_VOICE_TEXT_ATTR)
+    text = text.strip() if isinstance(text, str) else ""
+    if len(text) > app_files.TEXT_MAX_CHARS:
+        log.warning("App 语音带的输入框文字 %d 字超上限，不带", len(text))
+        text = ""
+    return ids, text
+
+
+def _missing_atts_line(n: int) -> str:
+    """附件没到齐时正文末尾那句（交给 bot，也是 App 上那行提示的意思）。"""
+    return f"[另有 {n} 个附件没收到（上传失败或超时），这条只带了收到的部分]"
+
+
+def _voice_bundle_content(transcript: str, typed: str, attached_lines: list, suffix: str, now_hkt: str,
+                          quote_block: str = "", missing: int = 0) -> str:
+    """带附件 / 字的那段语音交给 bot 的那条：头三行同 `_voice_content`（`[from: …]` 后面再带「· 图片 N 张」）；
+    正文先转写、再输入框里的字、再每个附件一行 `[Attached …]`（跟 `cc.post` 同一种写法），缺附件末尾一句。"""
+    parts = [t for t in [transcript.strip(), typed.strip()] if t] + list(attached_lines)
+    if missing:
+        parts.append(_missing_atts_line(missing))
+    body = "\n".join(parts)
+    if quote_block:
+        body = app_quote.with_body(quote_block, body)
+    return f"[channel: voice]\n[当前时间: {now_hkt}]\n[from: CloseCrab App · 按住说话{suffix}]\n{body}"
+
 
 class _SeenIds:
     """TTL 内同一个 id 只放行一次。只在 livekit 线程的 loop 里用，不加锁。"""
@@ -1034,12 +1100,15 @@ class LiveKitChannel(Channel):
         return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
 
     async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "", sender: str = "",  # noqa: ANN001
-                            quote: Optional[dict] = None) -> bool:
+                            quote: Optional[dict] = None, atts: Optional[list] = None, typed: str = "") -> bool:
         """【BotCore 的 loop】存档 → 转写 → 交给 BotCore。失败要说出来。返回是否交出去了。临时文件最后删。
 
         `notify(status, text)`：转写一出结果就调（回传给 App 聊天框，见 `_publish_transcript`），
         ok / no_voice / failed 都调；异常不影响主流程。
-        `quote`：这段语音带的引用（`cc.voice` attribute `cc.quote`，已过 `parse_quote`）。转写失败 / 没人声时跟着作废。
+        `quote`：这段语音带的引用（`cc.voice` attribute `cc.quote`，已过 `parse_quote`）。转写失败 / 没人声时跟着作废
+        （除非带着附件或字 —— 那时照常跟着那一条走）。
+        `atts` / `typed`：输入框里一起带过来的附件 id 和字（`cc.atts` / `cc.text`，见 `_parse_voice_bundle`）。
+        转写的同时等附件到齐，合成**一条**交给 bot；没人声 / 转写失败时附件和字照常作为一条发。
         """
         def _tell_app(status: str, text: str) -> None:
             if notify is None:
@@ -1049,6 +1118,10 @@ class LiveKitChannel(Channel):
             except Exception as e:  # noqa: BLE001
                 log.warning("转写结果回传回调异常: %s", e)
 
+        att_ids = list(atts or [])
+        # 附件跟转写并行地等（App 托盘一出现就在传，多半早到了）
+        att_wait = (asyncio.ensure_future(self._await_atts(att_ids, _VOICE_ATTS_WAIT, stop_on_failed=False))
+                    if att_ids else None)
         try:
             wav = None
             try:
@@ -1069,6 +1142,17 @@ class LiveKitChannel(Channel):
             if status == "ok" and not text:
                 status = "no_voice"
             _tell_app(status, text)
+            got: list = []
+            missing: list = []
+            if att_wait is not None:
+                metas, missing = await att_wait
+                got = [metas[i] for i in att_ids if i in metas]
+                if missing:
+                    log.warning("App 语音 ccv-%s 带的附件没到齐：缺 %s", clip_id[:8], missing)
+                    self._tell_missing_atts(len(missing))
+            if status != "ok" and (got or typed):
+                # 语音没听到 / 没识别出来，但一起带了附件或字：那几样照常作为一条发（不能因为语音是静音就把图也丢了）
+                return await self._voice_bundle_without_speech(status, clip_id, sender, quote, got, typed, len(missing))
             if status != "ok":
                 # 没人声（静音判据或 STT 返回空）和转写失败分开说；两种都**不交给 bot** ——
                 # 2026-12-07 一段静音被转写成一大段无关解说词，交进去 bot 就认真回答了一段幻觉。
@@ -1093,7 +1177,12 @@ class LiveKitChannel(Channel):
             # 影子：转写记一份，语音只记 clip id（音频不进 Firestore）。App 本地有这个 clip 就不重复画。
             seg = f"ccv-{clip_id or _seg_id('x')}"
             qblock, qprev = self._quote_parts(quote, text)
-            app_chat_shadow.record(seg, "user", "voice", text, voice_ref=clip_id, quote=qprev)
+            pub = [app_files.public_att(m) for m in got]
+            said = "\n".join(t for t in (text, typed) if t)
+            # 带附件的：影子正文用 `cc.post` 同一种兜底写法（「[图片] 名 转写」），老 App 画成「图 ＋ 说明」
+            shadow_text = app_files.human_text(pub, said) if pub else said
+            app_chat_shadow.record(seg, "user", "voice", shadow_text, voice_ref=clip_id, quote=qprev,
+                                   atts=pub or None)
             self._voice_inflight.discard(clip_id)
             _mark_queued(seg, self._core)
             # 原件按 clip id 存一份（30 天 / 2000 段 / 1 GiB），别的设备补拉到这行时用 `cc.audio` 取。
@@ -1103,11 +1192,24 @@ class LiveKitChannel(Channel):
                 except Exception as e:  # noqa: BLE001
                     log.warning("App 语音原件按 clip id 存档异常: %s", e)
             if sender:
-                _publish_to_other_devices(f"🎤 {text}", seg, sender, quote=qprev)
-            content = _voice_content(text, _hkt_now(), qblock)
+                if pub:
+                    self._publish_post_to_others(app_files.human_text(pub, f"🎤 {said}"), seg, pub, sender, qprev)
+                else:
+                    _publish_to_other_devices(f"🎤 {said}", seg, sender, quote=qprev)
+            if att_ids or typed:
+                native_av = self._native_av()
+                content = _voice_bundle_content(text, typed, [app_files.attached_line(m, native_av=native_av) for m in got],
+                                                app_files.header_suffix(pub), _hkt_now(), qblock, len(missing))
+                log.info("App 语音 ccv-%s 带 %d 个附件%s 合成一条交给 bot", clip_id[:8], len(pub),
+                         f"、{len(typed)} 字" if typed else "")
+            else:
+                content = _voice_content(text, _hkt_now(), qblock)
+            display = app_files.human_text(pub, said) if pub else said
 
             def _voice_msg():
-                m = self._make_msg(content, text, voice=True, source="closecrab-app-voice", app_line=seg)
+                m = self._make_msg(content, display, voice=True, source="closecrab-app-voice", app_line=seg)
+                if pub:
+                    m.metadata["attachments"] = list(pub)
                 if qprev:
                     m.metadata["quote"] = qprev
                 return m
@@ -1116,12 +1218,66 @@ class LiveKitChannel(Channel):
             await self._core.submit_from_channel(_voice_msg(), self)
             return True
         finally:
+            if att_wait is not None and not att_wait.done():
+                att_wait.cancel()
             if clip_id:
                 self._voice_inflight.discard(clip_id)
             try:
                 os.unlink(path)
             except OSError:
                 pass
+
+    def _tell_missing_atts(self, n: int) -> None:
+        """【BotCore 的 loop】带附件的语音有附件没到：App 聊天里一行居中提示，别的通道也写一行（不念）。"""
+        line = f"⚠️ 有 {n} 个附件没收到（上传失败或超时），语音照常发了"
+        try:
+            _publish_line(line, _seg_id("ccn"), source="notice")
+        except Exception as e:  # noqa: BLE001
+            log.warning("缺附件提示发不到 App: %s", e)
+        self._spawn_core(self._core.notify_session(self._core.session_key(), line, self))
+
+    def _spawn_core(self, coro) -> None:  # noqa: ANN001
+        """【BotCore 的 loop】起一个不等结果的任务（提示类，失败只记一笔）。"""
+        try:
+            t = asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()
+            return
+        t.add_done_callback(lambda f: f.cancelled() or (f.exception() and log.warning("提示任务异常: %s", f.exception())))
+
+    async def _voice_bundle_without_speech(self, status: str, clip_id: str, sender: str, quote: Optional[dict],
+                                           got: list, typed: str, missing: int) -> bool:
+        """【BotCore 的 loop】语音没人声 / 没识别出来，但一起带了附件或字：照 `cc.post` 的格式把它们作为一条交给 bot。
+        影子里还是那一行 `ccv-<clip>`（App 本机那条就是它，核对得上），正文写明语音没听到。"""
+        no_voice = status == "no_voice"
+        placeholder = "（没听到声音）" if no_voice else "（没识别出来）"
+        seg = f"ccv-{clip_id or _seg_id('x')}"
+        pub = [app_files.public_att(m) for m in got]
+        qblock, qprev = self._quote_parts(quote, typed)
+        native_av = self._native_av()
+        extra = [app_files.attached_line(m, native_av=native_av) for m in got]
+        if not no_voice:
+            extra.append("[另有一段语音没识别出来]")
+        if missing:
+            extra.append(_missing_atts_line(missing))
+        content = _post_content(typed, extra, app_files.header_suffix(pub), _hkt_now(), qblock)
+        shown = "\n".join(t for t in (f"🎤 {placeholder}", typed) if t)
+        shadow_text = app_files.human_text(pub, shown) if pub else shown
+        app_chat_shadow.record(seg, "user", "voice", shadow_text, voice_ref=clip_id, quote=qprev, atts=pub or None)
+        if clip_id:
+            self._voice_inflight.discard(clip_id)
+        _mark_queued(seg, self._core)
+        if sender:
+            if pub:
+                self._publish_post_to_others(shadow_text, seg, pub, sender, qprev)
+            else:
+                _publish_to_other_devices(shadow_text, seg, sender, quote=qprev)
+        display = app_files.human_text(pub, typed) if pub else typed
+        log.info("App 语音 ccv-%s %s，带的 %d 个附件%s 照常作为一条交给 bot", clip_id[:8],
+                 "没人声" if no_voice else "没识别出来", len(pub), f"、{len(typed)} 字" if typed else "")
+        self._remember_resubmit(seg, lambda: self._submit_post(content, display, pub, qprev, seg))
+        await self._submit_post(content, display, pub, qprev, seg)
+        return True
 
     async def _deliver_voice(self, reader, sender: str) -> bool:  # noqa: ANN001
         """读完一段 `cc.voice` 字节流，过滤后落临时文件，交给 BotCore 的 loop 转写并处理。返回是否投递了。
@@ -1213,8 +1369,9 @@ class LiveKitChannel(Channel):
             quote = app_quote.parse_quote(raw_quote)
             if quote is None:
                 log.warning("App 语音带的引用不合法，忽略（%d 字节）", len(str(raw_quote)))
+        att_ids, typed = _parse_voice_bundle(getattr(info, "attributes", None))
         coro = self._voice_to_bot(path, notify=lambda st, tx: _publish_transcript(sender, sid, st, tx),
-                                  clip_id=sid, sender=sender, quote=quote)
+                                  clip_id=sid, sender=sender, quote=quote, atts=att_ids, typed=typed)
         if self._post(coro, "App 语音") is None:
             if sid:
                 self._voice_seen.forget(sid)
@@ -1223,7 +1380,8 @@ class LiveKitChannel(Channel):
             except OSError:
                 pass
             return False
-        log.info("App 语音 → bot (from=…%s): %d 字节 %s", sender[-8:], len(buf), suffix)
+        log.info("App 语音 → bot (from=…%s): %d 字节 %s%s", sender[-8:], len(buf), suffix,
+                 f"，带 {len(att_ids)} 个附件" if att_ids else "")
         log.info("App 语音读流用时: ccv-%s %.2f s（%d 字节）", sid[:8], time.time() - t_read0, len(buf))
         return True
 
@@ -1367,20 +1525,7 @@ class LiveKitChannel(Channel):
         cid, ids, text = req["cid"], req["atts"], req["text"]
         if self._core_loop() is None:
             return app_files.dumps({"ok": False, "error": "not_ready"})
-        metas: dict[str, dict] = {}
-        deadline = time.monotonic() + app_files.POST_WAIT
-        while True:
-            for i in ids:
-                if i not in metas:
-                    m = app_files.find_meta(i)
-                    if m is not None:
-                        metas[i] = m
-            missing = [i for i in ids if i not in metas]
-            # 已经明确失败的（too_big / failed）不用等满 30 秒
-            failed = [i for i in missing if self._upload_status.get(i, ("", 0))[0] in ("too_big", "failed", "bad_sender")]
-            if not missing or failed or time.monotonic() >= deadline:
-                break
-            await asyncio.sleep(0.2)
+        metas, missing = await self._await_atts(ids, app_files.POST_WAIT)
         if missing:
             log.warning("cc.post cid=%s 缺附件 %s", cid, missing)
             return app_files.dumps({"ok": False, "error": "missing", "ids": missing})
@@ -1404,6 +1549,30 @@ class LiveKitChannel(Channel):
         log.info("App 消息 (cc.post) → bot (from=…%s): %d 个附件，%d 字%s", caller[-8:], len(atts), len(text),
                  f"，引用 {qprev['kind']} {qprev['id']}" if qprev else "")
         return app_files.dumps(post_ack(seg, row))
+
+    async def _await_atts(self, ids: list, wait: float, *, stop_on_failed: bool = True) -> tuple[dict, list]:
+        """等这几个附件落进仓库，最多 `wait` 秒。返回 `(id → meta, 还缺的 id)`。
+        `stop_on_failed`：有一个已经明确失败（too_big / failed / bad_sender）就不再等 —— `cc.post` 要据此马上回 missing；
+        带附件的语音传 False：`failed`（读流断了）App 会重传，接着等；只有缺的全是重传也没用的（too_big / bad_sender）才提前收手。
+        `cc.post`（livekit loop）和带附件的语音（BotCore 的 loop）都用；只读文件系统和 `_upload_status`。"""
+        metas: dict[str, dict] = {}
+        deadline = time.monotonic() + wait
+        while True:
+            for i in ids:
+                if i not in metas:
+                    m = app_files.find_meta(i)
+                    if m is not None:
+                        metas[i] = m
+            missing = [i for i in ids if i not in metas]
+            if not missing or time.monotonic() >= deadline:
+                break
+            st = [self._upload_status.get(i, ("", 0))[0] for i in missing]
+            if stop_on_failed and any(x in ("too_big", "failed", "bad_sender") for x in st):
+                break           # 已经明确失败的（too_big / failed）不用等满 30 秒
+            if not stop_on_failed and all(x in ("too_big", "bad_sender") for x in st):
+                break
+            await asyncio.sleep(0.2)
+        return metas, missing
 
     async def _submit_post(self, content: str, display: str, atts: list,
                            quote: Optional[dict] = None, seg: str = "") -> None:
