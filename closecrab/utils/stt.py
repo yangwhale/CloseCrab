@@ -133,7 +133,14 @@ def _p95_frame_dbfs(x) -> float:
     return float(db[min(k - 1, max(0, int(round(0.95 * (k - 1)))))])
 
 
-def silero_speech(pcm: bytes) -> dict | None:
+#: 第一遍判无人声时再跑一遍，增益拉得更狠（2026-12-21 22:37，Chris：「他是轻声说话的」）：
+#: 117 那段轻声「那个 Tommy 活得好好的呢，你去派他干活」第一遍（拉到 -20 dBFS、+11 dB）检出 0 s，
+#: 拉到 -10 dBFS（+21 dB）检出 1.34 s。testdata 四段反例两遍都是 0 s。
+SILERO_LOUD_TARGET_DBFS = -10.0
+SILERO_LOUD_MAX_GAIN_DB = 40.0
+
+
+def silero_speech(pcm: bytes, target_dbfs: float = None, max_gain_db: float = None) -> dict | None:
     """16 kHz 单声道 s16le → Silero 检出结果；Silero 用不了返回 None。
 
     返回 `{"dur", "speech", "segments", "pmax", "gain_db"}`：总时长、语音段加起来的秒数、段数、
@@ -144,7 +151,9 @@ def silero_speech(pcm: bytes) -> dict | None:
         return None
     import numpy as np
     x = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
-    gain_db = min(max(SILERO_TARGET_DBFS - _p95_frame_dbfs(x), 0.0), SILERO_MAX_GAIN_DB)
+    target_dbfs = SILERO_TARGET_DBFS if target_dbfs is None else target_dbfs
+    max_gain_db = SILERO_MAX_GAIN_DB if max_gain_db is None else max_gain_db
+    gain_db = min(max(target_dbfs - _p95_frame_dbfs(x), 0.0), max_gain_db)
     f = x.astype(np.float32) * np.float32(10 ** (gain_db / 20))
     f = np.clip(f, -32768, 32767).astype(np.int16).astype(np.float32) / 32767.0   # 插件按 int16 max 归一
     state = np.zeros((2, 1, 128), dtype=np.float32)
@@ -230,6 +239,17 @@ def pcm_voice_verdict(pcm: bytes):
         log.warning("静音判定：Silero 不可用，不拦、直接送转写 (%.1fs): %s", len(pcm) / 2 / VAD_RATE, _silero_err)
         return None
     voiced = r["speech"] >= SILERO_MIN_SPEECH_SECONDS
+    if not voiced:
+        try:
+            r2 = silero_speech(pcm, SILERO_LOUD_TARGET_DBFS, SILERO_LOUD_MAX_GAIN_DB)
+        except Exception as e:  # noqa: BLE001
+            log.warning("静音判定：第二遍（拉大增益）推理出错，按第一遍: %s", e)
+            r2 = None
+        if r2 is not None and r2["speech"] >= SILERO_MIN_SPEECH_SECONDS:
+            log.info("静音判定：第一遍无人声（语音 %.2fs、最高概率 %.2f、增益 +%.0f dB），拉大增益后有声"
+                     "（语音 %.2fs / %d 段、最高概率 %.2f、增益 +%.0f dB）—— 轻声说话",
+                     r["speech"], r["pmax"], r["gain_db"], r2["speech"], r2["segments"], r2["pmax"], r2["gain_db"])
+            return True
     rescued = not voiced and silero_rescue(r)
     log.info("静音判定：%s (%.1fs, 语音 %.2fs / %d 段, 最高概率 %.2f, 增益 +%.0f dB, 响 %.2fs, 门槛 语音>=%.1fs)",
              "有声" if voiced else ("无人声但响度够，照样送转写" if rescued else "无人声"),

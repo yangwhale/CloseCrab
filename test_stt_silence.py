@@ -367,3 +367,10 @@ def test_silero_rescue_loud_but_low_score_1221():
     assert not silero_rescue({"speech": 0.0, "pmax": 0.05, "loud": 3.0})
     # 本来就判有声的不走复核
     assert not silero_rescue({"speech": 1.0, "pmax": 0.9, "loud": 2.0})
+
+
+def test_second_pass_louder_gain_constants_1221():
+    """12-21 22:37 轻声那段：第二遍增益目标比第一遍高、上限更大。"""
+    from closecrab.utils import stt
+    assert stt.SILERO_LOUD_TARGET_DBFS > stt.SILERO_TARGET_DBFS
+    assert stt.SILERO_LOUD_MAX_GAIN_DB >= stt.SILERO_MAX_GAIN_DB
