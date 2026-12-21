@@ -326,6 +326,90 @@ def test_skipped_segment_is_replayable_from_buffer(rig, tmp_path):
     assert (tmp_path / "A.pcm").stat().st_size == 10 * SEC
 
 
+# ── ③′ 最后一段也能跳（Chris 12-21 13:49）────────────────────────────────
+# 「下一个的那个按钮，如果是最后一个，现在是灰掉的。你应该哪一条都可以点，最后一条就等于直接播完，
+#  直接让它结束播放。」—— 后面没段时跳过 ＝ 这段结束、状态回空闲，不重播、不跳到别处、不报错。
+
+def _last_skip(rig, monkeypatch, *, paused: bool, local: bool):
+    from closecrab.voice import playstate
+    if local:
+        rig.ready.add("A")
+        monkeypatch.setattr(rig.M, "_current_apps", lambda: ["app1"])
+        rig.M.forget_reply_acks()
+
+    async def go():
+        async with Run(rig, start=not local) as R:
+            await R.say("A", secs=10)
+            if local:
+                await R.until(lambda: ("push", "A") in rig.ev, what="A 合成完推给 App")
+                R.start()
+                await R.until(lambda: ("turn", "A", "local") in rig.ev, what="A 轮到、App 本地播")
+            else:
+                await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await R.until(lambda: playstate.STATE.snapshot().get("fid") == "A", what="状态换成 A")
+            await asyncio.sleep(0.2)
+            if paused:
+                if local:
+                    rig.M.note_local_pause("A", "app1", True)
+                    playstate.STATE.pause()
+                else:
+                    rig.P.pause()
+                await asyncio.sleep(0.2)
+            ver0 = playstate.STATE.snapshot()["ver"]
+            assert rig.D.pending_reply_count() == 0, "后面没段"
+            assert rig.D.request_skip("A") is True, "最后一段也能跳，不报错"
+            t0 = time.monotonic()
+            await R.until(lambda: playstate.STATE.snapshot()["st"] == playstate.IDLE
+                          and rig.D._current_reply_fid == "", what="状态回空闲")
+            dt = time.monotonic() - t0
+            await asyncio.sleep(0.3)
+            snap = playstate.STATE.snapshot()
+            return dt, R.now(), snap, ver0, R.begun()
+    try:
+        dt, now, snap, ver0, begun = run(go())
+    finally:
+        rig.M.forget_reply_acks()
+    assert dt < 1.0, "立刻结束，不等这段播完"
+    assert not now[1], "播放器不再放（停着的也停掉）"
+    assert snap["st"] == "idle" and snap["ver"] > ver0, "状态回空闲、版本号涨了（照常推给各端）"
+    assert begun == ["A"], "不重播、不跳到别处"
+    assert ("turn", "A", "skip") in rig.ev, "告诉 App 这段不播了（别的设备上那份也停）"
+    assert "A" not in rig.D._skip_fids, "跳过标记收干净，以后能重播"
+
+
+def test_skip_last_segment_while_playing_ends_playback(rig, monkeypatch):
+    _last_skip(rig, monkeypatch, paused=False, local=False)
+
+
+def test_skip_last_segment_while_paused_ends_playback(rig, monkeypatch):
+    _last_skip(rig, monkeypatch, paused=True, local=False)
+
+
+def test_skip_last_local_segment_while_playing_ends_playback(rig, monkeypatch):
+    _last_skip(rig, monkeypatch, paused=False, local=True)
+
+
+def test_skip_last_local_segment_while_paused_ends_playback(rig, monkeypatch):
+    _last_skip(rig, monkeypatch, paused=True, local=True)
+
+
+def test_skip_last_segment_then_new_reply_plays_normally(rig):
+    """最后一段跳掉以后，之后来的回复照常开播（不留「先停住」之类的残留）。"""
+    async def go():
+        async with Run(rig) as R:
+            await R.say("A", secs=10)
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            rig.P.pause()
+            await asyncio.sleep(0.1)
+            assert rig.D.request_skip("") is True
+            await R.until(lambda: not R.now()[1], what="A 停掉")
+            await R.say("B")
+            await R.until(lambda: R.now()[0] == "B", what="B 轮到")
+            await asyncio.sleep(0.2)
+            return R.now()
+    assert run(go()) == ("B", True, False)
+
+
 # ── ④ 用户发了新消息 ─────────────────────────────────────────────────────
 
 def test_new_reply_during_pause_silent_then_user_message_unpauses(rig):

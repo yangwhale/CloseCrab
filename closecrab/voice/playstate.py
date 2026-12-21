@@ -40,7 +40,7 @@ IDLE = "idle"
 LOCAL = "local"
 LIVE = "live"
 
-#: 队列里最多带几个 fid（数据包不要太大；App 只拿它画「待播」和置灰 ⏭）。
+#: 队列里最多带几个 fid（数据包不要太大；App 只拿它画「待播」。12-21 起 ⏭ 不再按队列置灰）。
 QUEUE_MAX = 20
 
 
