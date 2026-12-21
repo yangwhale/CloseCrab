@@ -27,11 +27,11 @@
 | `cc.playback.pause` | `{fid?}` 不传＝当前段；**带 fid（2026-12-14 晚）只在播放器正放着这段时才动播放器**，另记「这台 App 把这段停着」（轮到 App 本地播的段，`wait_local_done` 停着的时间不算超时）。**12-14 22:49 起暂停 ＝ 整个队列停**：播放器里没在放时（两段之间）记「下一段先停住」；点名的段服务端已不在管（App 晚了一拍）按不点名处理 | `{ok}`（带 fid 恒 true） | ✅ |
 | `cc.playback.resume` | `{fid?}` 同上，记「放开了」；12-14 22:49 起一律取消「下一段先停住」 | `{ok}`（带 fid 恒 true） | ✅ |
 | `cc.playback.stop` | — | `{ok}` | ✅ |
-| `cc.playback.skip` | `{fid?}` 不传＝当前段（**2026-12-14 22:49 加**）。这段结束（可重播），队列里的下一段立刻开播；暂停着按 ＝ 跳过＋继续；两段之间暂停着按 ＝ 取消「下一段先停住」 | `{ok}`（没有可跳的段 false） | ✅ |
+| `cc.playback.skip` | `{fid?}` 不传＝当前段（**2026-12-14 22:49 加**）。这段结束（可重播），队列里的下一段立刻开播；暂停着按 ＝ 跳过＋继续；**后面没段（最后一段）也能跳 ＝ 直接播完、状态回 idle，不重播不跳别处**（12-21 13:49）；两段之间暂停着按 ＝ 取消「下一段先停住」 | `{ok}`（没有可跳的段 false） | ✅ |
 | `cc.playback.replay` | `{fid?}` 不传＝当前段。**2026-12-15 起改服务端播放状态**：这段排到播放队列最前面、当前段让路，房间里每台设备一起放（见 `docs/voice-playback-state.md`）；是当前段就倒回 0 秒。服务端重播缓存（7 天）没了 → `ok:false` | `{ok}` | ✅ |
 | `cc.playback.seek` | `{delta}` **比例** −1…1；或 `{sec}` 秒数（**2026-12-15 加**，±3600 以内，新 App 用） | `{ok}` | ✅ |
 | `cc.playback.state` | `{}`（**2026-12-15 加**）。拉一次服务端播放状态；调过的 App 记为「认服务端状态」（`choose_mode` 才敢让多台各自本地放）。也是校时样本：回包 `now` 当成落在发出 / 收到的中点 | `{ok, state, now}`，`state` 同数据包 `cc.playback.state` | ✅（`CCPlaySyncDriver`）|
-| `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?, queued}`（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；App 的 ⏭ 据此置灰） | ✅ |
+| `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?, queued}`（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；12-21 起 App 的 ⏭ **不再**据此置灰，有当前段就能按） | ✅ |
 | `cc.history` | `{since_seq?, limit?}`；或 `{mode:"latest", limit?, before_oseq?, before_id?}`（`pipeline2`，按 `oseq` 从新往旧翻页） | `{ok, lines[], more, last_seq, head_seq}`；latest：`{ok, lines[]（页内升序）, more, head_seq, oldest_oseq?, oldest_id?}`，下一页带 `before_oseq=oldest_oseq, before_id=oldest_id`，翻完从 `head_seq` 起 `since_seq` 增量。行多出 `oseq` / `trev` / `rrev` / `state?`（见 §5） | ✅（`CCChatSync`，2026-12-10）；latest 待新 App |
 | `cc.line.cancel` | `{id}`（行 id，`cca-` / `ccv-`） | `{ok:true, status:"cancelled"\|"running"\|"done"\|"unknown"}` / `{ok:false, error:"bad_request"}` | ✅ App 取消一条还在排队的消息（12-17 加，`core/app_queue`）。cancelled ＝ 摘掉、**不交给 bot**，影子状态 `cancelled` 并推 `cc.line.state`；running ＝ 正在处理（App 提示长按「处理中」卡片停）；done ＝ 已处理完；unknown ＝ 这个进程没收过（太老 / 重启过）。取消和「拿到锁开跑」在同一把锁里判，不会两头都成 |
 | `cc.line.resubmit` | `{id}`（已取消的那条，`cca-` / `ccv-`） | `{ok:true, status:"resubmitted"\|"queued"\|"running"\|"done"\|"unknown"}` / `{ok:false, error:"bad_request"\|"not_ready"}` | ✅ App「已取消 · 重发」（12-17 加，`core/app_queue.requeue`）。服务端记着最近 200 条怎么交给 bot，原样**用同一个编号**再交一遍（行位置不变），影子状态改回 `received` 并推 `cc.line.state`，之后照常 queued / submitted；unknown ＝ 进程重启过或太老，App 提示重新发。caps `resubmit` 有才出入口 |

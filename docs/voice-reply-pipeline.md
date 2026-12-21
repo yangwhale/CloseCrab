@@ -36,6 +36,7 @@
    - **跳过本段**（`cc.playback.skip {fid?}`；App 气泡 ⏭、耳机「下一曲」/ AirPods 双击）＝ 这段结束、下一段立刻开播；
      暂停着按 ＝ 跳过＋继续（也取消「下一段先停住」）。被跳过的段发 `cc.reply.turn skip`，App 停掉它本地那份；
      落盘文件等合成完补齐（`_complete_buf_later`），之后照样能重播。
+     后面没段（最后一段）也能跳 ＝ 直接播完、状态回 idle，不重播、不跳到别处；App 的 ⏭ 不再按「后面有没有段」置灰（Chris 12-21 13:49）。
    - **用户发了新消息**（飞书 / App 打字、按住说话、点选项、真人 inbox）**而此刻暂停着** ⇒ 人回来了
      （`discord_voice_sidecar.user_returned`，入口在 `feishu._handle_message_async` 交互回复拦截之前和
      `BotCore.submit_from_channel`）：停着的那段和**这条消息之前**排着的段全部不播（各发 `cc.reply.turn skip`，
