@@ -201,3 +201,18 @@ def test_hint_is_flushed_by_reply_in_real_queue():
         assert [it.fid for it in q._queue] == ["f1"]
     finally:
         D._speak_queue = orig
+
+
+def test_gesture_confirm():
+    """头部手势回答（12-22 22:47）：`lk.chat` 带 cc.gesture 时念「好，<短标签>」；不带不念。"""
+    said = []
+    orig = L._say_extmic_hint
+    L._say_extmic_hint = lambda line: said.append(line) or line
+    try:
+        assert L._say_gesture_confirm({"cc.gesture": "nod", "cc.optl": "就这么改"}) == "好，就这么改"
+        assert L._say_gesture_confirm({"cc.gesture": "shake"}) == "好的"
+        assert L._say_gesture_confirm({"cc.gesture": "wink"}) == ""
+        assert L._say_gesture_confirm(None) == ""
+        assert said == ["好，就这么改", "好的"]
+    finally:
+        L._say_extmic_hint = orig

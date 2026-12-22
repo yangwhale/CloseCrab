@@ -242,6 +242,32 @@ def _say_extmic_hint(ack: str) -> str:
     return ack
 
 
+# ── 头部手势回答（Chris 12-22 22:47）：bot 在等回话（`cc.bot.state` 的 wait/opts）时 App 武装 10 秒，
+#    AirPods 点头＝选第一个推荐答案、摇头＝选第二个，照快捷回复那样 `lk.chat` 发出去，文本流 attributes 多带
+#    `cc.gesture`（nod / shake）和 `cc.optl`（那个按钮的短标签）。服务端照常交给 bot，另外按中间提示那一档念一句确认。
+#    不带这两个键 ⇒ 跟原来一样；老服务端不认 ⇒ 忽略。
+
+_GESTURE_ATTR = "cc.gesture"
+_GESTURE_LABEL_ATTR = "cc.optl"
+_GESTURE_NAMES = {"nod": "点头", "shake": "摇头"}
+
+
+def _say_gesture_confirm(attrs) -> str:  # noqa: ANN001
+    """`lk.chat` 带 `cc.gesture` 时念一句确认（「好，<短标签>」）。返回念的那句；不带 / 不合法 / 没念返回空串。"""
+    a = attrs or {}
+    g = str(a.get(_GESTURE_ATTR, "") or "").strip()
+    if g not in _GESTURE_NAMES:
+        return ""
+    label = str(a.get(_GESTURE_LABEL_ATTR, "") or "").strip()[:12]
+    line = f"好，{label}" if label else "好的"
+    log.info("头部手势回答（%s）: %s", _GESTURE_NAMES[g], label or "（没带标签）")
+    try:
+        return _say_extmic_hint(line)
+    except Exception as e:  # noqa: BLE001
+        log.warning("头部手势确认念不出来: %s", e)
+        return ""
+
+
 async def _say_understand_ack(text: str) -> None:
     """转写出来后并行要一句理解复述（`voice/understand_ack.py`），回来了就按中间提示那一档念：
     正式回复在播 / 在排队就丢，排着没念的被正式回复清掉，所以晚到不会撞上。三秒没回来不念。"""
@@ -1129,6 +1155,7 @@ class LiveKitChannel(Channel):
         app_chat_shadow.record(seg, "user", "app", text)
         _publish_to_other_devices(text, seg, sender)
         log.info("App 文字 → bot (from=…%s): %s", sender[-8:], text[:60])
+        _say_gesture_confirm(getattr(getattr(reader, "info", None), "attributes", None))
         return True
 
     # ── 按住说话 ──────────────────────────────────────────────────────────
