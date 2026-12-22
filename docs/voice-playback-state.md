@@ -55,6 +55,7 @@ Mac 本地放（`CCPlaybackRules` 的 `.localPlay`），手机听不到。
 |---|---|---|
 | 轮到一段 | `_play_job` | `start(fid, seq, mode, dur?, paused=hold)` |
 | 重播某段（含旧段） | `request_replay` → 队列最前面插一条 → `_play_replay` | 当前段让路（`_skip_fids`），`start(fid, 新 seq, mode, dur)` |
+| 重播 / 继续时正念着开场白或提示音（没有 fid） | `request_replay` 记 `_yield_transient` | 提示音让路，点了马上放（2026-12-22 16:08 真机等了 6 秒）；还排着时又点一次，起点以最后一次为准 |
 | 重播当前段 | `request_replay` | 播放器倒回 0（直播段只倒读句柄），`seek_to(0)` ＋ `resume` |
 | 暂停 / 继续 | `playback.pause/resume` | 播放器咬着当前段就一起停；local 段播放器不经手，只停状态（钟停）。两段之间按暂停 → `hold` |
 | ±N 秒 | `playback.seek` / `seek_seconds` | 播放器咬着就以播放器位置为准，否则按状态的总长换算 |

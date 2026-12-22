@@ -2311,6 +2311,8 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
             if _tts_interrupted:
                 log.info("TTS 被打断(barge-in), 停止生成: %dc已写, %s", wrote, text[:30])
                 break
+            if not fid and _yield_transient:
+                break
             if t_first_pcm is None:
                 t_first_pcm = _time.monotonic()
                 log.info("TTS 延迟: TTFB=%.0fms (text→首帧PCM), %dc, %s",
@@ -2349,8 +2351,12 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
 
     # 等这一段真的播完再返回，后一条语音才不会盖住它。
     # 上限比音频本身多 10s：暂停期间位置不动，不给上限的话整条 TTS 队列会一直卡着。
+    yielding = lambda: not fid and _yield_transient      # noqa: E731
     if wrote > 0 and not _tts_interrupted:
-        await playback.wait_playout(wrote / 4 / 48000 + 10.0)
+        await playback.wait_playout(wrote / 4 / 48000 + 10.0, skip=yielding)
+    if yielding():
+        log.info("提示音让路（用户点了重播 / 继续）: %s", text[:30])
+        playback.stop()
 
 
 # ─── 回复语音合成流水线（2026-12-14，设计见 docs/voice-reply-pipeline.md）──────────────────
@@ -2736,6 +2742,7 @@ def request_replay(fid: str, pos: float = 0.0) -> bool:
         if item is not None:
             dq.remove(item)
             dq.appendleft(item)
+            item.start_pos = pos      # 以最后一次点的为准：先点「继续」又点「重播」⇒ 从头
         else:
             q.put_nowait(_SpeakItem(text="", fid=fid, is_reply=True, enqueue_time=_time.monotonic(),
                                     replay=True, start_pos=pos))
@@ -2744,6 +2751,9 @@ def request_replay(fid: str, pos: float = 0.0) -> bool:
         c = _current_reply_fid
         if c and c != fid:
             _skip_fids[c] = "重播别的段"
+        elif not c and _current_speak_task is not None and not _reply_in_flight:
+            global _yield_transient
+            _yield_transient = True   # 正念着提示音 / 开场白：让路，点了马上放
         _refresh_state_queue()
         log.info("重播 fid=%s：排到最前面%s", fid, f"，当前段 {c} 让路" if c and c != fid else "")
     try:
@@ -3088,6 +3098,10 @@ async def regenerate_reply_pcm(text: str) -> bytes:
 
 _current_speak_task: "asyncio.Task | None" = None
 
+#: 正在念的提示音 / 开场白（没有 fid，`_skip_fids` 认不到它）要给用户点的重播 / 继续让路。每条开念前清零。
+#: 2026-12-22 16:08 真机：开场白念着时点搁置的气泡，等它念完 6 秒才出声，Chris 以为没点上、又连点两下重播。
+_yield_transient: bool = False
+
 
 async def _speak_consumer():
     """单 consumer loop: 从队列取 item，串行生成+播放。
@@ -3112,10 +3126,11 @@ async def _speak_consumer():
             continue
         if queue_wait > 50:
             log.info("TTS 排队等待: %.0fms, %s", queue_wait, item.text[:30])
-        global _reply_in_flight
+        global _reply_in_flight, _yield_transient
         try:
             _current_speak_task = asyncio.current_task()
             _reply_in_flight = item.is_reply
+            _yield_transient = False
             if item.replay:
                 await _play_replay(item.fid, item.start_pos)
             else:
