@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
@@ -116,7 +117,7 @@ async def understand(text: str, *, timeout: float = TIMEOUT_S) -> str:
         "primary": asyncio.ensure_future(_ask(*PRIMARY, text, key, RECORD_S)),
         "backup": asyncio.ensure_future(_ask(*BACKUP, text, key, RECORD_S)),
     }
-    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "input": text, "limit_s": timeout, "used": None}
+    rec = {"ts": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S+08:00"), "input": text, "limit_s": timeout, "used": None}
 
     reply, used = "", None
     try:
