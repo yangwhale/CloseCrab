@@ -249,6 +249,79 @@ def test_ptt_pause_does_not_downgrade_manual(S):
     assert run(go()) == "manual"
 
 
+# ── ⑥ 真机 12-22 16:08：开场白念着时点搁置的气泡 ─────────────────────────────────
+
+def _hint(S, monkeypatch, secs):
+    async def tts(text):
+        for _ in range(secs):
+            await asyncio.sleep(0.01)
+            yield b"\x01" * 48000 * 4
+    monkeypatch.setattr(S.D, "_gemini_tts_stream", tts)
+    monkeypatch.setattr(S.D, "_resolve_tts_backend", lambda b="": "gemini")
+
+
+async def _shelve_then_opener(R, S):
+    await _start(R, S)
+    S.vc.rpc("pause", {})
+    pos = S.st.position()
+    S.vc.user_message(MSG, "livekit:test")
+    await R.until(lambda: S.D._current_reply_fid == "", what="A 让路")
+    await S.D._enqueue_speak("[thinking] 我先看看", "")          # 开场白：没有 fid
+    await R.until(lambda: S.D._current_speak_task is not None and S.player.is_busy(), what="开场白在念")
+    await asyncio.sleep(0.1)
+    return pos
+
+
+def test_opener_yields_to_shelved_resume(S, monkeypatch):
+    """开场白念着时点继续：马上放，不等它念完（真机等了 6 秒）。"""
+    _hint(S, monkeypatch, 60)
+
+    async def go():
+        async with Run(S) as R:
+            pos = await _shelve_then_opener(R, S)
+            t0 = asyncio.get_running_loop().time()
+            assert S.vc.rpc("resume", {"fid": "A"}) is True
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 接着放")
+            took = asyncio.get_running_loop().time() - t0
+            return pos, took, S.st.snapshot()
+    pos, took, snap = run(go())
+    assert took < 0.6, f"等了 {took:.1f}s"
+    assert snap["fid"] == "A" and snap["pos"] >= pos - 0.05
+
+
+def test_replay_after_resume_while_queued_starts_from_zero(S, monkeypatch):
+    """点了继续还没轮到，又点重播：以最后一次为准，从头放。"""
+    _hint(S, monkeypatch, 60)
+
+    async def go():
+        async with Run(S) as R:
+            await _shelve_then_opener(R, S)
+            S.vc.rpc("resume", {"fid": "A"})
+            await asyncio.sleep(0)                          # 只让它排进队列，还没轮到
+            S.vc.rpc("replay", {"fid": "A"})
+            await R.until(lambda: S.st.snapshot()["fid"] == "A" and S.st.snapshot()["st"] == "playing", what="A 开播")
+            return S.st.snapshot()["pos"]
+    assert run(go()) == 0
+
+
+def test_next_opener_not_affected_by_old_yield(S, monkeypatch):
+    """让过一次路以后，后面的开场白照常念完。"""
+    _hint(S, monkeypatch, 60)
+
+    async def go():
+        async with Run(S) as R:
+            await _shelve_then_opener(R, S)
+            S.vc.rpc("resume", {"fid": "A"})
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 接着放")
+            S.vc.rpc("skip", {})
+            await R.until(lambda: S.st.snapshot()["st"] == "idle" and S.D._current_speak_task is None, what="A 跳过")
+            await S.D._enqueue_speak("再来一句", "")
+            await R.until(lambda: S.player.is_busy(), what="开场白在念")
+            await asyncio.sleep(0.4)
+            return S.player.is_busy()
+    assert run(go()) is True
+
+
 # ── 纯逻辑：意图换算 / 卡片 ────────────────────────────────────────────────
 
 def test_command_for_shelved_and_ptt():

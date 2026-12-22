@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """两种暂停的随机操作测试（Chris 2026-12-22 16:07：「这个逻辑比较复杂，我怕你给改坏了，咱们多测测」）。
 
-随机穿插：手动暂停 / 继续、按住说话按下 / 松手、发新消息（带新回复）、点搁置的气泡、重播、跳过、±秒。每一串做完放开暂停，查：
+随机穿插：手动暂停 / 继续、按住说话按下 / 松手、发新消息（带新回复）、点搁置的气泡、重播、跳过、±秒、开场白。每一串做完放开暂停，查：
   ① 不卡死：队列放空、状态回空闲；② 不丢段：每段回复都轮到过，除非用户点了跳过；
   ③ 按住说话停着来新消息，停着的段不变；④ 手动停着来新消息，停着的段进搁置、位置对。
 种子固定，失败时打印整串操作。跑更多：FUZZ_SEEDS=300 python3 -m pytest -q test_voice_pause_fuzz.py
@@ -13,14 +13,15 @@ import random
 import pytest
 
 from test_voice_pause_queue import Run, rig, run  # noqa: F401
-from test_voice_pause_source import MSG, PTT, S  # noqa: F401
+from test_voice_pause_source import MSG, PTT, S, _hint  # noqa: F401
 
 SEEDS = int(os.environ.get("FUZZ_SEEDS", "12"))
 BASE = int(os.environ.get("FUZZ_BASE", "0"))
 
 
 @pytest.mark.parametrize("seed", range(BASE, BASE + SEEDS))
-def test_random_ops_never_stuck_never_lose(S, seed):  # noqa: F811
+def test_random_ops_never_stuck_never_lose(S, seed, monkeypatch):  # noqa: F811
+    _hint(S, monkeypatch, 3)
     rnd = random.Random(seed)
     ops, said, skipped = [], [], set()
 
@@ -41,7 +42,7 @@ def test_random_ops_never_stuck_never_lose(S, seed):  # noqa: F811
             for _ in range(rnd.randint(8, 18)):
                 await asyncio.sleep(rnd.choice([0, 0.02, 0.12, 0.3]))
                 snap = S.st.snapshot()
-                op = rnd.choice(["pause", "resume", "press", "release", "msg", "msg", "shelf", "replay", "skip", "seek"])
+                op = rnd.choice(["pause", "resume", "press", "release", "msg", "msg", "shelf", "replay", "skip", "seek", "opener"])
                 ops.append(f"{op} [{snap['fid']} {snap['st']} {snap['pause_by']} hold={snap['hold']} 搁置={list(snap['shelved'])}]")
                 if op in ("pause", "resume"):
                     cmd = S.ps.command_for(op, None, snap)
@@ -77,6 +78,8 @@ def test_random_ops_never_stuck_never_lose(S, seed):  # noqa: F811
                 elif op == "skip" and snap["fid"] and snap["st"] != "idle":
                     skipped.add(snap["fid"])
                     S.vc.rpc("skip", {"fid": snap["fid"]})
+                elif op == "opener":
+                    await S.D._enqueue_speak("我先看看", "")
                 elif op == "seek" and snap["st"] != "idle":
                     S.vc.rpc("seek", {"sec": rnd.choice([-1, 1])})
             ops.append("收尾：放开")
