@@ -39,6 +39,9 @@ log = logging.getLogger("closecrab.core.self_restart")
 
 MARKER = ".self_restart"
 GREET = ".restart_greet"
+#: 有意重启前写下、boot 后读：聊天里补一行「重启完成」（Chris 12-22 17:14：App 上重启没有任何状态）。
+#: 跟 `.restart_greet` 分开：那个要跑一轮 LLM、而且不一定有；这个只是一行字，每次有意重启都有。
+NOTICE = ".restart_notice"
 
 #: boot 后这段时间内拒绝自重启，防无限循环。重启后的续接轮也是真 LLM 轮，它要是又写
 #: marker 而没有冷却就会循环自杀；exit 42 不算崩溃，run.sh 的「连崩 >10 次」拦不住。
@@ -60,6 +63,51 @@ RequestRestart = Callable[[], Union[None, Awaitable[None]]]
 
 def marker_path(state_dir: Optional[Path]) -> Optional[Path]:
     return Path(state_dir) / MARKER if state_dir else None
+
+
+def write_notice(state_dir: Optional[Path], chat_id: str = "") -> None:
+    """马上要退出了：记下此刻，boot 后 `take_notice` 算断开了多久。失败不挡重启。"""
+    if not state_dir:
+        return
+    try:
+        (Path(state_dir) / NOTICE).write_text(json.dumps({"chat_id": chat_id, "ts": time.time()}))
+    except OSError as e:
+        log.warning("写 %s 失败: %s", NOTICE, e)
+
+
+def take_notice(state_dir: Optional[Path]) -> Optional[dict]:
+    """boot 时读一次就删。没有 / 读不懂返回 None（崩溃重启不会有这个文件）。"""
+    if not state_dir:
+        return None
+    p = Path(state_dir) / NOTICE
+    try:
+        raw = p.read_text()
+        p.unlink()
+        info = json.loads(raw)
+        return info if isinstance(info, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def done_text(info: dict, version: str = "", now: Optional[float] = None) -> str:
+    """「✅ 重启完成（断开 11 秒，版本 61dc433）」。时间对不上（时钟跳了、隔了很久）就不写秒数。"""
+    try:
+        gap = int((now if now is not None else time.time()) - float(info.get("ts")))
+    except (TypeError, ValueError):
+        gap = -1
+    parts = ([f"断开 {gap} 秒"] if 0 <= gap <= 600 else []) + ([f"版本 {version}"] if version else [])
+    return "✅ 重启完成" + (f"（{'，'.join(parts)}）" if parts else "")
+
+
+def code_version() -> str:
+    """此刻代码的短提交号；拿不到就空。"""
+    import subprocess
+    try:
+        r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5,
+                           cwd=str(Path(__file__).resolve().parent))
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def pending(state_dir: Optional[Path]) -> bool:
@@ -174,14 +222,15 @@ async def consume_marker(
         f"user={user_key[:12] if user_key else '-'}, chat={'yes' if chat_id else 'none'})"
     )
     if note and write_greet:
-        await _say("🔄 自重启中…（留言已存，重启后续接任务）")
+        await _say("🔄 准备重启，等语音念完就断开…（留言已存，重启后接着做）")
     elif note:
         # 这个通道 boot 时没有续接轮（Discord / 钉钉），留言只能当场交给用户
         await _say(f"🔄 自重启中…（这个通道重启后不会自动续接，留言：{note[:300]}）")
     else:
-        await _say("🔄 自重启中…")
+        await _say("🔄 准备重启，等语音念完就断开…")
 
     await _wait_voice_idle()
+    write_notice(state_dir, chat_id)
 
     res = request_restart()
     if hasattr(res, "__await__"):

@@ -101,8 +101,20 @@ class _Chan:
         self._loop = None
         self.sent: list[str] = []
 
+        self.app: list[str] = []
+
     async def _async_send_text(self, chat_id, text):
         self.sent.append(text)
+
+    async def _fanout(self, kind, text, **kw):
+        self.app.append(text)
+
+    async def _say_restart_status(self, text, chat_id):
+        from closecrab.channels.feishu import FeishuChannel
+        await FeishuChannel._say_restart_status(self, text, chat_id)
+
+    def _self_restart_target(self, *a):
+        return "ou_x", "oc_x"
 
 
 def _bind(chan):
@@ -156,3 +168,40 @@ def test_marker内容坏掉也要删也不能崩(tmp_path):
     asyncio.run(_bind(chan)("u1", "c1"))
     assert not (tmp_path / ".self_restart").exists()
     assert chan._restart_requested is True      # 没 note 照样该重启
+
+
+# ── 重启状态两边都看得到（Chris 12-22 17:14：App 上重启没有任何状态）──────────────────
+
+def test_准备重启和重启完成飞书和App各一行(tmp_path, monkeypatch):
+    from closecrab.channels.feishu import FeishuChannel
+    from closecrab.core import self_restart as sr
+    from closecrab.voice import livekit_out
+    monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
+    monkeypatch.setattr(sr, "code_version", lambda: "abc1234")
+    _write_marker(tmp_path)
+    ch = _Chan(tmp_path, boot_ago=_cooldown() + 60)
+    asyncio.run(_bind(ch)("ou_x", "oc_x"))
+    assert ch._restart_requested
+    assert len(ch.app) == 1 and "准备重启" in ch.app[0] and ch.app == ch.sent
+    assert (tmp_path / ".restart_notice").exists()
+
+    boot = _Chan(tmp_path, boot_ago=0)                  # 新进程
+    asyncio.run(FeishuChannel._post_restart_notice(boot))
+    assert len(boot.app) == 1 and boot.app == boot.sent
+    assert boot.app[0].startswith("✅ 重启完成（断开 ") and "版本 abc1234" in boot.app[0]
+    asyncio.run(FeishuChannel._post_restart_notice(boot))
+    assert len(boot.app) == 1, "只报一次；崩溃重启没有这个文件，不报"
+
+
+def test_冷却拒绝时不留重启完成标记(tmp_path):
+    _write_marker(tmp_path)
+    ch = _Chan(tmp_path, boot_ago=1)
+    asyncio.run(_bind(ch)("ou_x", "oc_x"))
+    assert not (tmp_path / ".restart_notice").exists()
+
+
+def test_重启完成那行的写法():
+    from closecrab.core.self_restart import done_text
+    assert done_text({"ts": 100}, "61dc433", now=111.6) == "✅ 重启完成（断开 11 秒，版本 61dc433）"
+    assert done_text({"ts": 100}, "", now=99999) == "✅ 重启完成"
+    assert done_text({}, "61dc433") == "✅ 重启完成（版本 61dc433）"

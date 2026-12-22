@@ -2676,6 +2676,11 @@ class FeishuChannel(Channel):
                 await loop.run_in_executor(
                     None, self._inbox.mark_done, record_id, "restarting"
                 )
+            from ..core import self_restart as _sr
+            _chat = self._self_restart_target()[1]
+            await self._say_restart_status("🔄 正在重启…", _chat)
+            await asyncio.sleep(0.5)
+            _sr.write_notice(self._state_path, _chat)
             self._restart_requested = True
             loop.stop()  # 让 run_forever() 退出，触发 run.sh 重启
             return
@@ -4528,8 +4533,7 @@ class FeishuChannel(Channel):
         from ..core import self_restart as _sr
 
         async def _notify(text: str) -> None:
-            if chat_id:
-                await self._async_send_text(chat_id, text)
+            await self._say_restart_status(text, chat_id)
 
         def _request() -> None:
             self._restart_requested = True
@@ -4539,10 +4543,40 @@ class FeishuChannel(Channel):
         await _sr.consume_marker(
             self._state_path, self._boot_time,
             user_key=user_key, chat_id=chat_id,
-            notify=_notify if chat_id else None,
+            notify=_notify,
             request_restart=_request,
             cooldown=_SELF_RESTART_COOLDOWN,
         )
+
+    async def _say_restart_status(self, text: str, chat_id: str) -> None:
+        """重启状态写一行：飞书 ＋ 会话挂着的其他通道（App 聊天里的提示行）。不念、不跑 LLM。
+
+        Chris 12-22 17:14：重启时只有飞书看得到状态，App 上什么都没有。"""
+        try:
+            await self._fanout("notice", text, origin="notice")
+        except Exception as e:  # noqa: BLE001
+            log.warning("重启状态同步到其他通道失败: %s", e)
+        if chat_id:
+            await self._async_send_text(chat_id, text)
+
+    async def _post_restart_notice(self) -> None:
+        """boot 后补一行「重启完成」。有意重启才有（`core/self_restart.write_notice`）；App 那路连上房间再发，最多等 20 秒
+        （没连上也发：影子里记着，App 重连后补拉得到）。"""
+        from ..core import self_restart as _sr
+        info = _sr.take_notice(self._state_path)
+        if info is None:
+            return
+        loop = asyncio.get_running_loop()
+        text = _sr.done_text(info, await loop.run_in_executor(None, _sr.code_version))
+        from ..voice import livekit_out
+        deadline = loop.time() + 20.0
+        while not livekit_out.is_connected() and loop.time() < deadline:
+            await asyncio.sleep(0.2)
+        chat_id = str(info.get("chat_id") or "") or self._self_restart_target()[1]
+        try:
+            await self._say_restart_status(text, chat_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("「重启完成」发不出去: %s", e)
 
     def _self_restart_target(self, user_key: str = "", chat_id: str = "") -> tuple[str, str]:
         """后台汇报轮 / 空闲兜底这类拿不到本轮 chat 的地方，补一个续接目标。
@@ -4694,7 +4728,10 @@ class FeishuChannel(Channel):
             if self._allowed_open_ids and user_key not in self._allowed_open_ids:
                 await self._async_send_text(chat_id, "Not authorized.")
                 return
-            await self._async_send_text(chat_id, "Restarting bot...")
+            await self._say_restart_status("🔄 正在重启…", chat_id)
+            await asyncio.sleep(0.5)        # App 那行在另一个线程发，给它一点时间，别跟着进程一起没了
+            from ..core import self_restart as _sr
+            _sr.write_notice(self._state_path, chat_id)
             log.info(f"Restart requested by {user_key}")
             # 留个条：boot 时读它 → 暖 worker + 主动报到，不用用户先开口
             if self._state_path:
@@ -6362,6 +6399,9 @@ class FeishuChannel(Channel):
                 self._inbox.set_notify_handler(self._on_inbox_notify)
             self._inbox.start(loop)
             log.info("Inbox started")
+
+        # 有意重启：聊天里补一行「重启完成」（飞书 ＋ App）
+        self._restart_notice_task = asyncio.ensure_future(self._post_restart_notice(), loop=loop)
 
         # /restart 后主动报到 + 暖 worker（读 .restart_greet marker）
         self._restart_greet_task = asyncio.ensure_future(
