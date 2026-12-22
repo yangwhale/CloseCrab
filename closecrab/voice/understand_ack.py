@@ -1,11 +1,14 @@
-"""理解复述（understand ack）—— 转写一出来，并行让一个快模型用一句口语回应「我听懂了你要我干什么」。
+"""理解复述（understand ack）—— 转写一出来，并行让快模型用一句口语回应「我听懂了你要我干什么」。
 
-Chris 2026-12-22 20:37 定：转写结果并行丢给 Sonnet 5.6（思考关掉），回一句熟人随口应一声的话，念完再接
-主任务的正式回复；主任务不等它。三秒没回来就不念。
+Chris 2026-12-22：
+- 20:37 转写结果并行丢给 Sonnet 5.6（思考关掉），回一句熟人随口应一声的话，主任务不等它；三秒没回来就不念。
+- 20:50 改成**同时调两个**：主选 Sonnet 5.6，备选 Gemini 3 Flash。Sonnet 三秒内回来用 Sonnet；到三秒还没回来，
+  用 Gemini 的（它约 1 秒）。每一次两边的耗时和原文都记下来（`LOG_PATH`），过一阵统计 Sonnet 超三秒的次数、
+  超了实际用多久、两边回复质量差多少。三秒的上限先不动（20:47）。
 
-选型依据（同日实测，本机 LiteLLM，八段 Chris 原话、三个模型并排）：Gemini 3.6 Flash 约 1 秒但常听岔
-（「挨个调下来不用等」理解反了、「uint8」听成 UEO）；Sonnet 5.6 约 1–2.7 秒，八段都听对、口吻最像随口应。
-保温（复用连接）实测无收益，所以每次直接发请求。
+选型依据（同日实测，本机 LiteLLM，八段 Chris 原话并排）：Sonnet 5.6 约 1.4–2.7 秒、八段都听对、能复述细节；
+Gemini 3 Flash 约 1 秒、方向对但细节少；Haiku 4.5 会把自己当主任务（「我没看到你之前的问题」）；
+Gemini 3.6 Flash 几处听岔；2.5 Flash Lite 一半是「哦，知道了」。保温（复用连接）实测无收益。
 
 念的时候走中间提示那一档（`livekit._say_extmic_hint`）：正式回复在播 / 在排队就丢，排着没念的会被正式回复清掉，
 所以晚到不会跟正式回复撞上。
@@ -14,17 +17,22 @@ Chris 2026-12-22 20:37 定：转写结果并行丢给 Sonnet 5.6（思考关掉�
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
+import time
 
 import aiohttp
 
 log = logging.getLogger("closecrab.voice.understand_ack")
 
-MODEL = os.environ.get("CLOSECRAB_ACK_MODEL", "claude-sonnet-5-6")
+PRIMARY = (os.environ.get("CLOSECRAB_ACK_MODEL", "claude-sonnet-5-6"), {"reasoning_effort": "none"})
+BACKUP = (os.environ.get("CLOSECRAB_ACK_BACKUP_MODEL", "gemini-3-flash-preview"), {"reasoning_effort": "none"})
 ENDPOINT = os.environ.get("CLOSECRAB_ACK_ENDPOINT", "http://127.0.0.1:18000/v1/chat/completions")
-TIMEOUT_S = 3.0
+LOG_PATH = os.path.expanduser(os.environ.get("CLOSECRAB_ACK_LOG", "~/.closecrab/understand_ack.jsonl"))
+TIMEOUT_S = 3.0      # 念不念的上限
+RECORD_S = 15.0      # 超时后还接着等多久，只为记下真实耗时
 MIN_CHARS = 6        # 「好」「停」「继续」这种太短的不复述
 MAX_CHARS = 40       # 模型偶尔超长，超了就不念
 
@@ -46,36 +54,89 @@ def clean(reply: str) -> str:
     return s
 
 
-async def understand(text: str, *, timeout: float = TIMEOUT_S) -> str:
-    """让快模型复述一句。超时 / 出错 / 不合格返回空串（调用方就不念）。"""
-    text = (text or "").strip()
-    if len(text) < MIN_CHARS:
-        return ""
-    key = os.environ.get("LITELLM_KEY") or os.environ.get("LITELLM_MASTER_KEY", "")
-    if not key:
-        log.info("理解复述跳过：没有 LITELLM_KEY")
-        return ""
-    body = {
-        "model": MODEL,
-        "max_tokens": 120,
-        "reasoning_effort": "none",
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}],
-    }
-    loop = asyncio.get_running_loop()
-    t0 = loop.time()
+def _key() -> str:
+    return os.environ.get("LITELLM_KEY") or os.environ.get("LITELLM_MASTER_KEY", "")
+
+
+async def _ask(model: str, extra: dict, text: str, key: str, timeout: float) -> dict:
+    """调一个模型。返回 {model, secs, raw, text, status}；status ∈ ok / empty / http_N / timeout / error。"""
+    body = {"model": model, "max_tokens": 120,
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}], **extra}
+    t0 = time.monotonic()
+    out = {"model": model, "secs": None, "raw": "", "text": "", "status": "error"}
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
             async with s.post(ENDPOINT, json=body, headers={"Authorization": f"Bearer {key}"}) as r:
                 if r.status != 200:
-                    log.info("理解复述 HTTP %s，不念", r.status)
-                    return ""
+                    out["status"] = f"http_{r.status}"
+                    return out
                 data = await r.json()
-        reply = clean(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+        raw = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+        out.update(raw=raw, text=clean(raw), status="ok" if clean(raw) else "empty")
     except asyncio.TimeoutError:
-        log.info("理解复述超过 %.1f 秒，不念", timeout)
-        return ""
+        out["status"] = "timeout"
     except Exception as e:  # noqa: BLE001
-        log.warning("理解复述失败: %s", e)
+        out["status"] = "error"
+        out["raw"] = str(e)[:200]
+    finally:
+        out["secs"] = round(time.monotonic() - t0, 3)
+    return out
+
+
+def _append_log(rec: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:  # noqa: BLE001
+        log.warning("理解复述记录写不进去: %s", e)
+
+
+async def _record_when_done(rec: dict, tasks: dict) -> None:
+    """两边都跑完（或到 RECORD_S）再写一行，Sonnet 超时的真实耗时也记得到。"""
+    done = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    for name, res in zip(tasks, done):
+        rec[name] = res if isinstance(res, dict) else {"status": "error", "raw": str(res)[:200]}
+    _append_log(rec)
+
+
+async def understand(text: str, *, timeout: float = TIMEOUT_S) -> str:
+    """同时问主选和备选；主选 `timeout` 内回来用主选，否则用备选（到 `timeout` 时已回来的话）。
+    都没有返回空串（调用方就不念）。每次两边的结果都异步记进 `LOG_PATH`。"""
+    text = (text or "").strip()
+    if len(text) < MIN_CHARS:
         return ""
-    log.info("理解复述 %.2fs: %s", loop.time() - t0, reply or "（空/超长，不念）")
+    key = _key()
+    if not key:
+        log.info("理解复述跳过：没有 LITELLM_KEY")
+        return ""
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    tasks = {
+        "primary": asyncio.ensure_future(_ask(*PRIMARY, text, key, RECORD_S)),
+        "backup": asyncio.ensure_future(_ask(*BACKUP, text, key, RECORD_S)),
+    }
+    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "input": text, "limit_s": timeout, "used": None}
+
+    reply, used = "", None
+    try:
+        p = await asyncio.wait_for(asyncio.shield(tasks["primary"]), timeout)
+        if p["status"] == "ok":
+            reply, used = p["text"], "primary"
+    except asyncio.TimeoutError:
+        pass
+    if not reply:
+        b = tasks["backup"]
+        left = timeout - (loop.time() - t0)
+        if not b.done() and left > 0:
+            try:
+                await asyncio.wait_for(asyncio.shield(b), left)
+            except asyncio.TimeoutError:
+                pass
+        if b.done() and not b.cancelled() and b.result()["status"] == "ok":
+            reply, used = b.result()["text"], "backup"
+    rec["used"] = used
+    rec["decided_s"] = round(loop.time() - t0, 3)
+    asyncio.ensure_future(_record_when_done(rec, tasks))
+    log.info("理解复述 %.2fs 用 %s: %s", rec["decided_s"], used or "无", reply or "（不念）")
     return reply
