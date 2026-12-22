@@ -206,6 +206,39 @@ def _parse_voice_bundle(attrs) -> tuple[list, str]:  # noqa: ANN001
     return ids, text
 
 
+# ── 外接麦模式的即时应答（Chris 12-22 12:00 / 12:03：插着外接麦时锁屏只拿麦克风，发一句话希望马上有个响应；
+#    不用模型、简单稳定优先，照 Zello 那套） ───────────────────────────────────────────────────────
+#
+# App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。服务端转写出文字（有人声）后
+# 立刻从 `instant_ack` 词库挑一句念出去 —— 走统一播放器的**中间提示**那一档（不带 fid）：正式回复在播 / 在排队
+# 时直接丢；排在队里还没念的会被随后入队的正式回复清掉（`_flush_hints_from_queue`）。没人声 / 转写失败不念。
+# 不带这个键 ⇒ 跟原来逐字一样；老服务端不认这个键 ⇒ 忽略，不影响。
+
+_VOICE_EXTMIC_ATTR = "cc.extmic"
+
+
+def _voice_extmic(attrs) -> bool:  # noqa: ANN001
+    """`cc.voice` 的 attributes 里有没有 `cc.extmic=1`（App 外接麦模式开着）。"""
+    return str((attrs or {}).get(_VOICE_EXTMIC_ATTR, "") or "").strip() == "1"
+
+
+def _say_instant_ack(text: str) -> str:
+    """念一句即时应答（中间提示那一档，低优先级）。返回念的那句；被闸门挡下 / 没出口返回空串。"""
+    from ..voice.bot_voice_client import get_client
+    from ..voice.instant_ack import pick_instant_ack
+    ack = pick_instant_ack(text)
+    vc = get_client()
+    ok, why = vc.hint_allowed()
+    if not ok:
+        log.info("即时应答（外接麦）不念（%s）: %s", why, ack)
+        return ""
+    if not vc.say(ack, zello_fallback=False):
+        log.info("即时应答（外接麦）没有出口在线，不念: %s", ack)
+        return ""
+    log.info("即时应答（外接麦）: %s", ack)
+    return ack
+
+
 def _missing_atts_line(n: int) -> str:
     """附件没到齐时正文末尾那句（交给 bot，也是 App 上那行提示的意思）。"""
     return f"[另有 {n} 个附件没收到（上传失败或超时），这条只带了收到的部分]"
@@ -1100,7 +1133,8 @@ class LiveKitChannel(Channel):
         return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
 
     async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "", sender: str = "",  # noqa: ANN001
-                            quote: Optional[dict] = None, atts: Optional[list] = None, typed: str = "") -> bool:
+                            quote: Optional[dict] = None, atts: Optional[list] = None, typed: str = "",
+                            extmic: bool = False) -> bool:
         """【BotCore 的 loop】存档 → 转写 → 交给 BotCore。失败要说出来。返回是否交出去了。临时文件最后删。
 
         `notify(status, text)`：转写一出结果就调（回传给 App 聊天框，见 `_publish_transcript`），
@@ -1109,6 +1143,7 @@ class LiveKitChannel(Channel):
         （除非带着附件或字 —— 那时照常跟着那一条走）。
         `atts` / `typed`：输入框里一起带过来的附件 id 和字（`cc.atts` / `cc.text`，见 `_parse_voice_bundle`）。
         转写的同时等附件到齐，合成**一条**交给 bot；没人声 / 转写失败时附件和字照常作为一条发。
+        `extmic`：App 外接麦模式开着（`cc.extmic=1`）—— 转写出文字就先念一句即时应答，见 `_say_instant_ack`。
         """
         def _tell_app(status: str, text: str) -> None:
             if notify is None:
@@ -1142,6 +1177,11 @@ class LiveKitChannel(Channel):
             if status == "ok" and not text:
                 status = "no_voice"
             _tell_app(status, text)
+            if extmic and status == "ok":
+                try:
+                    _say_instant_ack(text)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("即时应答（外接麦）失败: %s", e)
             got: list = []
             missing: list = []
             if att_wait is not None:
@@ -1370,8 +1410,10 @@ class LiveKitChannel(Channel):
             if quote is None:
                 log.warning("App 语音带的引用不合法，忽略（%d 字节）", len(str(raw_quote)))
         att_ids, typed = _parse_voice_bundle(getattr(info, "attributes", None))
+        extmic = _voice_extmic(getattr(info, "attributes", None))
         coro = self._voice_to_bot(path, notify=lambda st, tx: _publish_transcript(sender, sid, st, tx),
-                                  clip_id=sid, sender=sender, quote=quote, atts=att_ids, typed=typed)
+                                  clip_id=sid, sender=sender, quote=quote, atts=att_ids, typed=typed,
+                                  extmic=extmic)
         if self._post(coro, "App 语音") is None:
             if sid:
                 self._voice_seen.forget(sid)
@@ -1380,8 +1422,8 @@ class LiveKitChannel(Channel):
             except OSError:
                 pass
             return False
-        log.info("App 语音 → bot (from=…%s): %d 字节 %s%s", sender[-8:], len(buf), suffix,
-                 f"，带 {len(att_ids)} 个附件" if att_ids else "")
+        log.info("App 语音 → bot (from=…%s): %d 字节 %s%s%s", sender[-8:], len(buf), suffix,
+                 f"，带 {len(att_ids)} 个附件" if att_ids else "", "，外接麦模式" if extmic else "")
         log.info("App 语音读流用时: ccv-%s %.2f s（%d 字节）", sid[:8], time.time() - t_read0, len(buf))
         return True
 
