@@ -1,7 +1,6 @@
-"""理解复述（closecrab/voice/understand_ack.py）：收拾输出、太短不发、没 key 不发、超时不念。"""
+"""理解复述（closecrab/voice/understand_ack.py）：收拾输出、太短/没 key 不发、主选三秒内用主选、超时换备选、两边都记。"""
 import asyncio
-
-import pytest
+import json
 
 from closecrab.voice import understand_ack as ua
 
@@ -18,20 +17,66 @@ def test_short_text_skipped(monkeypatch):
     assert asyncio.run(ua.understand("好的")) == ""
 
 
-def test_no_key_skipped(monkeypatch):
-    monkeypatch.delenv("LITELLM_KEY", raising=False)
-    monkeypatch.delenv("LITELLM_MASTER_KEY", raising=False)
+def test_no_key_skipped():
     assert asyncio.run(ua.understand("帮我把那个配置改一下吧")) == ""
 
 
-def test_timeout_returns_empty(monkeypatch):
-    """端点不回 → 超时返回空串，不抛。"""
+def _fake(monkeypatch, tmp_path, delays, texts=None):
+    texts = texts or {"primary": "行，Sonnet 听懂了。", "backup": "好嘞，Gemini 听懂了。"}
+    monkeypatch.setenv("LITELLM_KEY", "x")
+    monkeypatch.setattr(ua, "LOG_PATH", str(tmp_path / "ack.jsonl"))
+    which = {ua.PRIMARY[0]: "primary", ua.BACKUP[0]: "backup"}
+
+    async def ask(model, extra, text, key, timeout):
+        name = which[model]
+        await asyncio.sleep(delays[name])
+        return {"model": model, "secs": delays[name], "raw": texts[name], "text": texts[name], "status": "ok"}
+    monkeypatch.setattr(ua, "_ask", ask)
+
+
+def _run_and_drain(coro):
+    async def go():
+        r = await coro
+        await asyncio.sleep(0.5)      # 等记录那个后台任务写完
+        return r
+    return asyncio.run(go())
+
+
+def _rec(tmp_path):
+    lines = (tmp_path / "ack.jsonl").read_text().splitlines()
+    assert len(lines) == 1
+    return json.loads(lines[0])
+
+
+def test_primary_in_time_wins(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {"primary": 0.1, "backup": 0.05})
+    assert _run_and_drain(ua.understand("帮我把那个配置改一下吧", timeout=0.3)) == "行，Sonnet 听懂了。"
+    r = _rec(tmp_path)
+    assert r["used"] == "primary" and r["primary"]["status"] == "ok" and r["backup"]["status"] == "ok"
+
+
+def test_primary_late_uses_backup_and_records_real_time(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {"primary": 0.4, "backup": 0.05})
+    assert _run_and_drain(ua.understand("帮我把那个配置改一下吧", timeout=0.2)) == "好嘞，Gemini 听懂了。"
+    r = _rec(tmp_path)
+    assert r["used"] == "backup" and r["primary"]["secs"] == 0.4
+
+
+def test_both_late_says_nothing(monkeypatch, tmp_path):
+    _fake(monkeypatch, tmp_path, {"primary": 0.4, "backup": 0.4})
+    assert _run_and_drain(ua.understand("帮我把那个配置改一下吧", timeout=0.1)) == ""
+    assert _rec(tmp_path)["used"] is None
+
+
+def test_endpoint_hang_returns_empty(monkeypatch, tmp_path):
+    """端点不回 → 到点返回空串，不抛。"""
     async def run():
         async def handler(reader, writer):
             await asyncio.sleep(5)
         srv = await asyncio.start_server(handler, "127.0.0.1", 0)
         port = srv.sockets[0].getsockname()[1]
         monkeypatch.setattr(ua, "ENDPOINT", f"http://127.0.0.1:{port}/v1/chat/completions")
+        monkeypatch.setattr(ua, "LOG_PATH", str(tmp_path / "ack.jsonl"))
         monkeypatch.setenv("LITELLM_KEY", "x")
         try:
             return await ua.understand("帮我把那个配置改一下吧", timeout=0.3)
