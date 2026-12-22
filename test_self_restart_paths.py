@@ -178,18 +178,26 @@ def test_准备重启和重启完成飞书和App各一行(tmp_path, monkeypatch)
     from closecrab.voice import livekit_out
     monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
     monkeypatch.setattr(sr, "code_version", lambda: "abc1234")
+    order = []
+
+    async def _idle():
+        order.append("等念完")
+    monkeypatch.setattr(sr, "_wait_voice_idle", _idle)
+    monkeypatch.setattr(sr, "speak", lambda t: order.append(t) or True)
     _write_marker(tmp_path)
     ch = _Chan(tmp_path, boot_ago=_cooldown() + 60)
     asyncio.run(_bind(ch)("ou_x", "oc_x"))
     assert ch._restart_requested
     assert len(ch.app) == 1 and "准备重启" in ch.app[0] and ch.app == ch.sent
     assert (tmp_path / ".restart_notice").exists()
+    assert order == ["等念完", sr.SPEAK_BEFORE, "等念完"], "先等回复念完，再念这句，念完才断开"
 
     boot = _Chan(tmp_path, boot_ago=0)                  # 新进程
     asyncio.run(FeishuChannel._post_restart_notice(boot))
     assert len(boot.app) == 1 and boot.app == boot.sent
     assert boot.app[0].startswith("✅ 重启完成（断开 ") and "版本 abc1234" in boot.app[0]
     asyncio.run(FeishuChannel._post_restart_notice(boot))
+    assert order[3:] == [sr.SPEAK_AFTER], "回来念一句，只一次"
     assert len(boot.app) == 1, "只报一次；崩溃重启没有这个文件，不报"
 
 
@@ -205,3 +213,16 @@ def test_重启完成那行的写法():
     assert done_text({"ts": 100}, "61dc433", now=111.6) == "✅ 重启完成（断开 11 秒，版本 61dc433）"
     assert done_text({"ts": 100}, "", now=99999) == "✅ 重启完成"
     assert done_text({}, "61dc433") == "✅ 重启完成（版本 61dc433）"
+
+
+def test_正式回复在念或暂停着就不念重启状态(monkeypatch):
+    from closecrab.core import self_restart as sr
+    from closecrab.voice import bot_voice_client as bvc
+    said = []
+    vc = type("VC", (), {"hint_allowed": lambda self: (allow[0], "x"), "say": lambda self, t, **k: said.append(t) or True})()
+    monkeypatch.setattr(bvc, "get_client", lambda: vc)
+    allow = [False]
+    assert sr.speak(sr.SPEAK_BEFORE) is False and not said
+    allow[0] = True
+    assert sr.speak(sr.SPEAK_BEFORE) is True and said == [sr.SPEAK_BEFORE]
+    assert max(len(sr.SPEAK_BEFORE), len(sr.SPEAK_AFTER)) <= 30, "超过 30 字不进语音缓存"

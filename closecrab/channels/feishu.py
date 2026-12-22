@@ -4572,6 +4572,7 @@ class FeishuChannel(Channel):
         deadline = loop.time() + 20.0
         while not livekit_out.is_connected() and loop.time() < deadline:
             await asyncio.sleep(0.2)
+        _sr.speak(_sr.SPEAK_AFTER)
         chat_id = str(info.get("chat_id") or "") or self._self_restart_target()[1]
         try:
             await self._say_restart_status(text, chat_id)
@@ -4660,7 +4661,7 @@ class FeishuChannel(Channel):
                 "下面是你重启前留给自己的续接留言。重启只是整个流程里的一步，"
                 "别停在“重启成功”就收尾——请据此把任务接着往下做完：\n\n"
                 f"{note}\n\n"
-                "（这不是用户提问。先用一句话跟用户说你回来了 + 在继续什么，"
+                "（这不是用户提问。「重启好了」已经念过、聊天里也显示了，别再说一遍你回来了。先用一句话说在继续什么，"
                 "然后立刻继续执行，不要复述这条系统事件。）"
             )
         else:
