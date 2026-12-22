@@ -247,6 +247,18 @@ def _say_extmic_hint(ack: str) -> str:
     return ack
 
 
+async def _say_understand_ack(text: str) -> None:
+    """转写出来后并行要一句理解复述（`voice/understand_ack.py`），回来了就按中间提示那一档念：
+    正式回复在播 / 在排队就丢，排着没念的被正式回复清掉，所以晚到不会撞上。三秒没回来不念。"""
+    try:
+        from ..voice.understand_ack import understand
+        ack = await understand(text)
+        if ack:
+            _say_extmic_hint(ack)
+    except Exception as e:  # noqa: BLE001
+        log.warning("理解复述失败: %s", e)
+
+
 def _missing_atts_line(n: int) -> str:
     """附件没到齐时正文末尾那句（交给 bot，也是 App 上那行提示的意思）。"""
     return f"[另有 {n} 个附件没收到（上传失败或超时），这条只带了收到的部分]"
@@ -1200,6 +1212,9 @@ class LiveKitChannel(Channel):
             if status == "ok" and not text:
                 status = "no_voice"
             _tell_app(status, text)
+            if status == "ok":
+                # 理解复述：并行让快模型回一句「听懂了要干什么」，不挡交给 bot 这条主路（12-22 20:37）
+                asyncio.ensure_future(_say_understand_ack(text))
             if extmic and status == "ok" and not acked:      # 拿不准有没有人声的那种：转出文字才应
                 try:
                     _say_instant_ack(text)
