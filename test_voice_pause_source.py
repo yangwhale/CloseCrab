@@ -322,6 +322,63 @@ def test_next_opener_not_affected_by_old_yield(S, monkeypatch):
     assert run(go()) is True
 
 
+# ── ⑦ 真机 12-22 16:25：旧段还在合成（下一块迟迟不来）时搁置 ─────────────────────────
+
+def test_shelve_while_waiting_for_next_chunk_does_not_block_new_reply(S):
+    """旧段两块之间隔 3 秒：搁置后新回复马上开播，不等旧段的下一块（真机等了 13 秒）。"""
+    async def go():
+        async with Run(S) as R:
+            S.D._sidecar_loop = asyncio.get_running_loop()
+            S.slow["A"] = (3, 1.5)
+            await R.say("A")
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await asyncio.sleep(0.1)
+            S.vc.rpc("pause", {})
+            S.vc.user_message(MSG, "livekit:test")
+            t0 = asyncio.get_running_loop().time()
+            await R.say("D", secs=1)
+            await R.until(lambda: R.now()[:2] == ("D", True), what="D 开播")
+            return asyncio.get_running_loop().time() - t0
+    took = run(go())
+    assert took < 0.6, f"等了 {took:.1f}s"
+
+
+@pytest.mark.parametrize("how", ["resume", "replay"])
+def test_shelved_before_synthesis_done_plays_to_the_end(S, how):
+    """没合成完就搁置，再点继续 / 重播：边合成边放，放到最后，不在半截处当成放完。"""
+    async def go():
+        async with Run(S) as R:
+            S.D._sidecar_loop = asyncio.get_running_loop()
+            S.slow["A"] = (6, 0.25)                        # 共 6 秒音频
+            await R.say("A")
+            await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
+            await R.until(lambda: S.st.position() > 0.5, what="放了一会儿")
+            S.vc.rpc("pause", {})
+            pos = S.st.position()
+            S.vc.user_message(MSG, "livekit:test")
+            await R.until(lambda: S.D._current_reply_fid == "", what="A 让路")
+            assert "A" in S.D._shelved_jobs, "这时还没合成完"
+            S.vc.rpc(how, {"fid": "A"})
+            await R.until(lambda: R.now()[:2] == ("A", True) and S.player.progress()[0] > 0, what="A 又放")
+            first = S.player.progress()[0]
+            far = 0.0                                      # 播放器读到过的最远处（测试里播放器比真实时间快，不看状态的钟）
+            t0 = asyncio.get_running_loop().time()
+            while S.st.snapshot()["st"] != "idle" and asyncio.get_running_loop().time() - t0 < 8:
+                far = max(far, (S.player.progress() or (0,))[0])
+                await asyncio.sleep(0.005)
+            await asyncio.sleep(0.1)
+            size = os.path.getsize(S.D._buf_path("A")) / 48000 / 4
+            return pos, first, far, size, dict(S.D._shelved_jobs)
+    pos, first, far, size, left = run(go())
+    if how == "resume":
+        assert pos - 0.1 <= first <= pos + 1.0, f"从停处接着放：停 {pos:.2f} 起 {first:.2f}"
+    else:
+        assert first < 0.7
+    assert far > 5.7, f"放到最后才算完，实际 {far:.1f}/6s"
+    assert abs(size - 6) < 0.01, f"重播缓存是整段：{size:.2f}s"
+    assert not left
+
+
 # ── 纯逻辑：意图换算 / 卡片 ────────────────────────────────────────────────
 
 def test_command_for_shelved_and_ptt():
