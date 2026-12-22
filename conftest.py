@@ -32,3 +32,11 @@ def _fresh_play_state():
     playstate.STATE.reset()
     yield
     playstate.STATE.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_understand_ack(monkeypatch):
+    """测试里不许真调理解复述的模型（`voice/understand_ack.py`）：没 key 它直接返回空串。要测的用例自己设 key / 换函数。"""
+    monkeypatch.delenv("LITELLM_KEY", raising=False)
+    monkeypatch.delenv("LITELLM_MASTER_KEY", raising=False)
+    yield
