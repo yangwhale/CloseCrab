@@ -227,9 +227,9 @@ def _voice_extmic(attrs) -> bool:  # noqa: ANN001
 
 
 def _say_instant_ack(text: str) -> str:
-    """念一句即时应答（词库里挑）。"""
-    from ..voice.instant_ack import pick_instant_ack
-    return _say_extmic_hint(pick_instant_ack(text))
+    """念一句即时应答（已经转出文字的：按字数折成时长挑，一秒四个半字）。"""
+    from ..voice.instant_ack import pick_ack_by_seconds
+    return _say_extmic_hint(pick_ack_by_seconds(len(text or "") / 4.5))
 
 
 def _say_extmic_hint(ack: str) -> str:

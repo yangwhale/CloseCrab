@@ -229,7 +229,7 @@ def decode_pcm16k(file_path: str):
 
 def pcm_voice_verdict(pcm: bytes, info: dict | None = None):
     """s16le 字节判有没有人声。True / False；Silero 用不了返回 None（调用方当有声）。
-    给了 `info` 就填 `sure`（Silero 自己判出有人声，不是「响度够、先放过去」那种）和 `dur`（秒）。
+    给了 `info` 就填 `sure`（Silero 自己判出有人声，不是「响度够、先放过去」那种）和 `speech`（人声秒数）。
     **每段都打一行日志**（时长、语音秒数、段数、最高概率、结论）—— 判错时复盘靠它。"""
     try:
         r = silero_speech(pcm)
@@ -241,7 +241,7 @@ def pcm_voice_verdict(pcm: bytes, info: dict | None = None):
         return None
     voiced = r["speech"] >= SILERO_MIN_SPEECH_SECONDS
     if info is not None:
-        info.update(sure=voiced, dur=r["dur"])
+        info.update(sure=voiced, speech=r["speech"])
     if not voiced:
         try:
             r2 = silero_speech(pcm, SILERO_LOUD_TARGET_DBFS, SILERO_LOUD_MAX_GAIN_DB)
@@ -253,7 +253,7 @@ def pcm_voice_verdict(pcm: bytes, info: dict | None = None):
                      "（语音 %.2fs / %d 段、最高概率 %.2f、增益 +%.0f dB）—— 轻声说话",
                      r["speech"], r["pmax"], r["gain_db"], r2["speech"], r2["segments"], r2["pmax"], r2["gain_db"])
             if info is not None:
-                info["sure"] = True
+                info.update(sure=True, speech=r2["speech"])
             return True
     rescued = not voiced and silero_rescue(r)
     log.info("静音判定：%s (%.1fs, 语音 %.2fs / %d 段, 最高概率 %.2f, 增益 +%.0f dB, 响 %.2fs, 门槛 语音>=%.1fs)",
@@ -410,14 +410,14 @@ class STTEngine:
         飞书语音消息和 App 按住说话（`cc.voice`）都走这个。调用方对 `no_voice` 回一句
         「没听到声音」、**不注入对话** —— 让 bot 去回答一段幻觉出来的话比不回答糟得多。
 
-        `on_voiced(秒数)`：确定有人声、还没开始转写时调一次（本线程）。拿不准的（响度够先放过去、Silero 用不了）不调。
+        `on_voiced(人声秒数)`：确定有人声、还没开始转写时调一次（本线程）。拿不准的（响度够先放过去、Silero 用不了）不调。
         """
         info: dict = {}
         if audio_has_voice(file_path, info) is False:
             return "", "no_voice"
         if on_voiced is not None and info.get("sure"):
             try:
-                on_voiced(float(info.get("dur") or 0.0))
+                on_voiced(float(info.get("speech") or 0.0))
             except Exception as e:  # noqa: BLE001
                 log.warning("on_voiced 回调异常: %s", e)
         text, failed = self._transcribe_with_fallback(file_path)

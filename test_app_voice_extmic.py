@@ -27,7 +27,7 @@ from _livekit_harness import GOOD, ByteReader, Env, FakeSTT  # noqa: E402
 from test_app_files import room, shadow, store  # noqa: E402,F401
 
 AUDIO = b"\x00\x00\x00\x20ftypM4A " + b"\x11" * 4000
-ALL_ACKS = set(IA._GREETINGS + IA._GENERIC + IA._JOKE + IA._LONG)
+ALL_ACKS = set(IA.APP_ACKS)
 
 
 @pytest.fixture(autouse=True)
@@ -70,12 +70,12 @@ def test_extmic_says_instant_ack_as_hint(store, room, shadow, caplog):
         env.close()
 
 
-def test_greeting_picks_greeting(store, room, shadow):
+def test_greeting_picks_short(store, room, shadow):
     env = Env(feishu=None, stt=FakeSTT(text="你好"))
     try:
         assert voice(env, "EM2", {"cc.extmic": "1"}) is True
         assert env.wait(lambda: len(env.handled) == 1)
-        assert env.vc.hints and env.vc.hints[0][0] in IA._GREETINGS
+        assert env.vc.hints and env.vc.hints[0][0] in IA._APP_SHORT
     finally:
         env.close()
 
@@ -122,7 +122,7 @@ def test_ack_before_transcription(store, room, shadow):
         assert voice(env, "EM8", {"cc.extmic": "1"}) is True
         assert env.wait(lambda: len(env.handled) == 1)
         assert seen == [1], "转写还没回来就已经应了"
-        assert len(env.vc.hints) == 1 and env.vc.hints[0][0] in IA._GENERIC + IA._JOKE
+        assert len(env.vc.hints) == 1 and env.vc.hints[0][0] in IA._APP_MID
     finally:
         env.close()
 
@@ -132,7 +132,7 @@ def test_voiced_but_empty_transcript_says_unclear(store, room, shadow):
     try:
         voice(env, "EM9", {"cc.extmic": "1"})
         assert env.wait(lambda: len(env.vc.hints) == 2)
-        assert env.vc.hints[0][0] in IA._LONG
+        assert env.vc.hints[0][0] in IA._APP_LONG
         assert env.vc.hints[1][0] == L._VOICE_UNCLEAR_SPOKEN
         assert env.handled == []
     finally:
@@ -146,9 +146,19 @@ def test_real_stt_calls_back_only_when_sure(monkeypatch):
     e._transcribe_with_fallback = lambda p: order.append("转写") or ("你好", False)
     for sure, want in ((True, ["应 4.0", "转写"]), (False, ["转写"])):
         order.clear()
-        monkeypatch.setattr(ST, "audio_has_voice", lambda p, info=None: info.update(sure=sure, dur=4.0) or True)
+        monkeypatch.setattr(ST, "audio_has_voice", lambda p, info=None: info.update(sure=sure, speech=4.0) or True)
         assert e.transcribe_checked("x", on_voiced=lambda s: order.append(f"应 {s}"))[1] == "ok"
         assert order == want
+
+
+def test_every_ack_gets_used_and_no_immediate_repeat():
+    for secs, pool in ((1.0, IA._APP_SHORT), (4.0, IA._APP_MID), (20.0, IA._APP_LONG)):
+        IA._bags.clear()
+        got = [IA.pick_ack_by_seconds(secs) for _ in range(len(pool) * 5)]
+        assert set(got[:len(pool)]) == set(pool), "一轮之内每句都用到"
+        assert all(a != b for a, b in zip(got, got[1:])), "不连着重复"
+    assert len(set(IA.APP_ACKS)) == len(IA.APP_ACKS) == 40
+    assert all(len(a) <= 30 for a in IA.APP_ACKS), "超过 30 字不进语音缓存"
 
 
 def test_no_voice_without_extmic_stays_silent(store, room, shadow):

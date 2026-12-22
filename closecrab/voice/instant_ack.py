@@ -47,13 +47,59 @@ _GREETING_TRIGGERS = frozenset((
 ))
 
 
-#: 还没转写时按说话时长挑：这么长（秒）以上算「内容多」（30 字上下，跟按字数那档对齐）。
-_LONG_SECONDS = 8.0
+# ── App 外接麦模式用的（Chris 12-22 17:30：贴着我的说话习惯，通用，像过了脑子；40 多句都要用上）──────────
+#
+# 应的时候还没转写，不知道说了什么，所以每句都得放在哪儿都不错：只表示「听到了 / 在想」，
+# **不答应、不下结论**（「没问题」「马上改」「这题我会」都不行 —— 他可能是在问该不该删）。
+# 依据：最近 21 天 938 条按住说话，约一成 ≤8 字（哈喽 / 嗯 / 好），一半以上超过 30 字、一次讲好几层。
+# 每句连标签 ≤30 字，才进语音缓存；改了要重新预存（跑一遍合成就行）。
+_APP_SHORT = [
+    "[friendly] 哎，在呢。", "[friendly] 嗯，我听着呢。", "[casually] 来了来了。", "[friendly] 在的，你说。",
+    "[casually] 嗯嗯，听到了。", "[friendly] 哎，听见了。", "[casually] 嗯，我在这儿。", "[friendly] 听得见，听得见。",
+]
+_APP_MID = [
+    "[thinking] 嗯，我想一下啊。", "[thinking] 我琢磨一下。", "[thinking] 等我捋一捋。", "[casually] 嗯，我先看看。",
+    "[thinking] 我过过脑子。", "[thinking] 让我想想怎么说。", "[casually] 稍等，我理一理。", "[thinking] 我先消化一下。",
+    "[curiosity] 哦，这个啊，我想想。", "[thinking] 嗯，这个我得看看。", "[casually] 听到了，我合计合计。",
+    "[casually] 等下啊，我看一眼。", "[thinking] 我认真想一下。", "[curiosity] 有点意思，我想想。",
+    "[thinking] 嗯，我掂量掂量。", "[casually] 好，听到了，我看看。",
+]
+_APP_LONG = [
+    "[thinking] 信息量不小，我理一理。", "[thinking] 我得好好解读一下。", "[seriously] 这个我得认真处理一下。",
+    "[casually] 说得挺细，我挨个看看。", "[thinking] 我先把你的意思捋顺。", "[casually] 都听到了，我慢慢理。",
+    "[seriously] 这个不能随便答，我想想。", "[thinking] 容我仔细琢磨琢磨。", "[thinking] 我拆开来一点点看。",
+    "[thinking] 我先抓抓重点啊。", "[casually] 等我消化消化。", "[thinking] 这段我得细品一下。",
+    "[casually] 听完了，我整理下思路。", "[thinking] 嗯，我得动动脑子。", "[seriously] 我从头到尾过一遍。",
+    "[thinking] 让我想清楚再回你。",
+]
+APP_ACKS = _APP_SHORT + _APP_MID + _APP_LONG
+
+#: 按说话时长（只算有人声的秒数）分档。
+_SHORT_SECONDS = 1.8
+_LONG_SECONDS = 7.0
+
+_bags: dict = {}
+_last: list = []
+
+
+def _draw(name: str, pool: list) -> str:
+    """像抽牌：一档抽完一轮才重洗，保证每句都轮得到、不连着重复。"""
+    bag = _bags.get(name)
+    if not bag:
+        bag = random.sample(pool, len(pool))
+        if _last and bag[-1] == _last[0]:
+            bag.reverse()
+        _bags[name] = bag
+    ack = bag.pop()
+    _last[:] = [ack]
+    return ack
 
 
 def pick_ack_by_seconds(seconds: float) -> str:
-    """还不知道说了什么（没转写）时挑一句：长的一档「我想想」，短的一档通用。"""
-    return random.choice(_LONG if seconds >= _LONG_SECONDS else _GENERIC + _JOKE)
+    """还没转写时按说了多久挑一句（App 外接麦模式）。"""
+    if seconds < _SHORT_SECONDS:
+        return _draw("short", _APP_SHORT)
+    return _draw("long", _APP_LONG) if seconds >= _LONG_SECONDS else _draw("mid", _APP_MID)
 
 
 def pick_instant_ack(user_text: str = "") -> str:
