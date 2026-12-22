@@ -323,18 +323,21 @@ class BotVoiceClient:
             m._flush_hints_from_queue()                        # noqa: SLF001
 
     def user_message(self, text: str, source: str = "") -> bool:
-        """用户发来一条新消息（打字 / 按住说话 / 点选项）。**12-20 起什么都不做、恒返回 False**：
-        新消息不丢旧回复（见下方注释）。原来（12-14 22:49）是暂停着就解除暂停、丢掉旧的排队段。
+        """用户发来一条新消息（打字 / 按住说话 / 点选项）。返回动没动播放。
+
+        2026-12-22（Chris 14:08–14:12）起两种暂停分开：
+        - **手动暂停**着（App 按钮 / 耳机 / 锁屏 / 飞书卡片 / 口令）：停着的那段「搁置」—— 退出暂停、不再挡队列，
+          新回复正常播；那段的音频和停的位置都留着（`playstate.STATE.shelved`），App 气泡显示「停在 0:23」，
+          点它的继续从原位置接着放。新回复放完**不**自动回去接着放。两段之间的手动 hold 一并取消。
+        - **按住说话自动暂停**着（App 发 `cc.playback.pause {reason:"ptt"}`）：什么都不动，松手照常继续、放完再放新回复。
+        - 没暂停：什么都不动（打字不打断正在念的）。
+
+        12-20 ~ 12-22 这里恒返回 False（「新消息永远不丢旧回复」）：那时分不出两种暂停，按住说话造成的暂停里落进
+        上一条的转写，旧规则（12-14）把停着的段整段扔掉、松手的「继续」无段可放。现在 ptt 暂停不动，手动暂停只搁置不丢。
 
         播放口令（「继续」「暂停」…）和单独一个「停」不算「人回来了」—— 前者本身就是在控制播放，
         后者是急停任务。sidecar 没加载过（从没出过声）就什么都不做。
         """
-        # ⛔ 2026-12-20 17:45 起不再丢（Chris 拍板统一规则）：新消息**永远不丢旧回复**——
-        #    在放的放完、停着的等恢复，新回复排在后面；只有明确点「停止」/「跳过」才丢。
-        #    原因：按住说话会自动暂停（App `CCPTTPause`），连着按时上一条的转写恰好落在下一次按住造成的
-        #    暂停里，旧规则把停着的段整段扔掉、松手的「继续」无段可放。「跳过」按钮上线后，「去下一条」有了
-        #    明确的入口，暂停不再兼任「换话题」。`discord_voice_sidecar.user_returned` 保留不删，不再从这里调。
-        return False
         if not counts_as_user_return(text):
             return False
         m = sys.modules.get(_SIDECAR_MOD)
@@ -400,7 +403,7 @@ class BotVoiceClient:
         pb = self._pb()
 
         if method in ("pause", "resume"):
-            return self._pause_resume(pb, method, fid, who)
+            return self._pause_resume(pb, method, fid, who, ptt=body.get("reason") == "ptt")
         if method == "stop":
             return bool(pb.stop())
         if method == "skip":
@@ -443,7 +446,46 @@ class BotVoiceClient:
             return False
         return bool(pb.seek(frac))
 
-    def _pause_resume(self, pb, action: str, fid: str, who: str) -> bool:  # noqa: ANN001
+    def _pause_resume(self, pb, action: str, fid: str, who: str, ptt: bool = False) -> bool:  # noqa: ANN001
+        """暂停 / 继续，并记下暂停的来源（2026-12-22，见 `_pause_resume_inner` 前后）。
+
+        - `ptt` ＝ App 按住说话自动发的（入参 `reason:"ptt"`，`CCPTTPause`）。只有这一下真的把播放停下来（之前在放 /
+          新记了 hold）才记成 ptt；已经停着时来的 ptt 暂停不改来源（不把手动降成 ptt）。
+        - 其余暂停一律手动：停着时再按也改记成手动 —— iPhone 按住说话停着、Mac 按了暂停 ⇒ 以最后一次为准，算手动。
+        - ptt 的继续（松手）只在此刻还是 ptt 停着时才生效；被改成手动了（别的设备按了暂停）就不动、回 False ——
+          用户明确要停，松手不该把它放起来。
+        """
+        from .playstate import STATE, PTT, MANUAL
+        if action == "resume" and ptt:
+            kind = STATE.pause_kind()
+            if kind != PTT:
+                log.info("按住说话松手的继续不生效：%s", "这次暂停是手动的（以最后一次暂停为准）" if kind else "没在停着")
+                return False
+        if action == "resume" and fid and not ptt:
+            pos = STATE.shelved_pos(fid)
+            cur, st, _mode = STATE.current()
+            if pos is not None and (fid != cur or st == "idle"):
+                return self._resume_shelved(pb, fid, pos)
+        was = STATE.pause_kind()
+        ok = self._pause_resume_inner(pb, action, fid, who)
+        if action == "pause":
+            # ptt 只在这一下之前没停着（＝ 是它停下来的）时才记；之前已经手动停着就保持手动
+            STATE.note_pause(PTT if (ptt and was != MANUAL) else MANUAL)
+        return ok
+
+    def _resume_shelved(self, pb, fid: str, pos: float) -> bool:  # noqa: ANN001
+        """点了搁置段的继续：从停的位置接着放（服务端状态换成它，跟重播同一条路，只是起点不是 0）。"""
+        m = self._sidecar()
+        try:
+            if m is not None and m.replay_supported():
+                ok = bool(m.request_replay(fid, pos=pos))
+                log.info("继续搁置的段 fid=%s 从 %.1fs → ok=%s", fid, pos, ok)
+                return ok
+        except Exception:
+            log.debug("继续搁置的段失败", exc_info=True)
+        return False
+
+    def _pause_resume_inner(self, pb, action: str, fid: str, who: str) -> bool:  # noqa: ANN001
         """暂停 / 继续。不带 fid ＝ 停 / 放当前段（或两段之间按 ＝ 下一段先停住 / 取消）。
 
         带 fid（新 App 点名，2026-12-14 晚）：**只在播放器正放着这一段时才动播放器** —— App 本地在放一段旧的、

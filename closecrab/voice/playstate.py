@@ -21,6 +21,9 @@
                 live ＝ 服务端推直播流，所有 App 听流
     hold        暂停按在两段之间：下一段装好先停在 0 秒
     queue       排在当前段后面的段（fid 列表）
+    pause_by    这次暂停是谁造成的：ptt ＝ 按住说话自动停的（App 发 `cc.playback.pause {reason:"ptt"}`）；
+                manual ＝ 用户自己按的（其余一切入口，老 App 也算）；只在停着 / hold 时有意义（2026-12-22）
+    shelved     被「搁置」的段 → 停在第几秒（手动暂停着来了新消息，见 `shelve`）。点它的「继续」从那儿接着放
     ver         版本号，每次变化 ＋1，只增不减（起点是启动时的毫秒时间，重启后也比之前的大）
 
 位置用「锚点 ＋ 时间戳」而不是一直推位置：状态只在有人操作 / 换段时变，几秒一包都不用发，
@@ -42,6 +45,12 @@ LIVE = "live"
 
 #: 队列里最多带几个 fid（数据包不要太大；App 只拿它画「待播」。12-21 起 ⏭ 不再按队列置灰）。
 QUEUE_MAX = 20
+#: 搁置的段最多记几个（老的先忘；忘了也只是退回「从头重播」）。
+SHELF_MAX = 20
+
+#: 暂停来源（2026-12-22，Chris 14:08–14:12）。
+PTT = "ptt"
+MANUAL = "manual"
 
 
 def _now_ms() -> int:
@@ -64,6 +73,9 @@ class PlayState:
         self.mode = ""
         self.hold = False
         self.queue: list[str] = []
+        self.pause_by = ""
+        #: fid → 停在第几秒（插入顺序 ＝ 搁置先后）。
+        self.shelved: dict[str, float] = {}
         #: 主监听：LiveKit 广播 `cc.playback.state`（`livekit_out` 启动时挂上）。
         self.listener: Callable[[dict], None] | None = None
         #: 其他旁听者（飞书语音卡片跟着状态刷新，2026-12-15）。每次变化都按顺序调，一个出错不影响别的。
@@ -77,6 +89,7 @@ class PlayState:
             self.fid, self.seq, self.st = "", 0, IDLE
             self.pos, self.at, self.dur = 0.0, now, None
             self.mode, self.hold, self.queue = "", False, []
+            self.pause_by, self.shelved = "", {}
 
     # ── 读 ────────────────────────────────────────────────────────────
 
@@ -105,6 +118,8 @@ class PlayState:
             "dur": (round(self.dur, 3) if self.dur is not None else None),
             "mode": self.mode, "hold": self.hold,
             "q": list(self.queue[:QUEUE_MAX]), "queued": len(self.queue),
+            "pause_by": self._pause_kind(),
+            "shelved": {f: round(p, 3) for f, p in self.shelved.items()},
         }
 
     def current(self) -> tuple[str, str, str]:
@@ -119,6 +134,20 @@ class PlayState:
     def is_paused(self, fid: str = "") -> bool:
         with self._lock:
             return self.st == PAUSED and (not fid or self.fid == fid)
+
+    def _pause_kind(self) -> str:
+        if self.st != PAUSED and not self.hold:
+            return ""
+        return self.pause_by or MANUAL
+
+    def pause_kind(self) -> str:
+        """此刻停着（或两段之间 hold）是谁造成的：`ptt` / `manual`；没停着 ""。没记过来源的停一律算手动。"""
+        with self._lock:
+            return self._pause_kind()
+
+    def shelved_pos(self, fid: str) -> float | None:
+        with self._lock:
+            return self.shelved.get(fid) if fid else None
 
     def end_due(self, fid: str, grace: float) -> bool:
         """`fid` 按服务端的钟已经放完（含 `grace` 秒余量）。停着的不算（钟停了）；总长未知的不算。"""
@@ -168,7 +197,10 @@ class PlayState:
             self.st = PAUSED if paused else PLAYING
             self.pos, self.at = max(0.0, pos), now
             self.hold = False
+            if not paused:
+                self.pause_by = ""
             self.queue = [q for q in self.queue if q != fid]
+            self.shelved.pop(fid, None)          # 又轮到它了（继续 / 重播）：不再是「搁置」
             snap = self._commit(now)
         self._notify(snap)
 
@@ -180,6 +212,7 @@ class PlayState:
             now = self._clock()
             self.pos = self._position(now) if pos is None else self._clamp(pos)
             self.at, self.st = now, PAUSED
+            self.pause_by = ""           # 来源由 `note_pause` 补记；不补 ＝ 手动
             snap = self._commit(now)
         self._notify(snap)
         return True
@@ -193,6 +226,7 @@ class PlayState:
             if pos is not None:
                 self.pos = self._clamp(pos)
             self.at, self.st = now, PLAYING
+            self.pause_by = ""
             snap = self._commit(now)
         self._notify(snap)
         return True
@@ -261,6 +295,46 @@ class PlayState:
             if self.hold == bool(on):
                 return False
             self.hold = bool(on)
+            if on and self.st != PAUSED:
+                self.pause_by = ""       # 同 `pause`
+            snap = self._commit(self._clock())
+        self._notify(snap)
+        return True
+
+    def note_pause(self, by: str) -> bool:
+        """记下这次停着 / hold 的来源（`BotVoiceClient` 在暂停 RPC 生效后调）。以**最后一次**暂停为准：
+        按住说话停着时别的设备按了暂停 → 变成手动；但 `ptt` 只在它真的把播放停下来时才记（调用方判），
+        不会把手动的降成 ptt。没停着 / 没 hold 时不记。"""
+        by = PTT if by == PTT else MANUAL
+        with self._lock:
+            if self.st != PAUSED and not self.hold:
+                return False
+            if self.pause_by == by:
+                return False
+            self.pause_by = by
+            snap = self._commit(self._clock())
+        self._notify(snap)
+        return True
+
+    def shelve(self, fid: str, pos: float) -> bool:
+        """把 `fid` 记成「搁置」：停在 `pos` 秒（2026-12-22，Chris：手动暂停着发新消息，停着的那段让路但不丢）。
+        只记账，不动当前段 —— 让路由语音线程做（`discord_voice_sidecar.user_returned`）。"""
+        if not fid:
+            return False
+        with self._lock:
+            self.shelved.pop(fid, None)
+            self.shelved[fid] = max(0.0, float(pos))
+            while len(self.shelved) > SHELF_MAX:
+                self.shelved.pop(next(iter(self.shelved)))
+            snap = self._commit(self._clock())
+        self._notify(snap)
+        return True
+
+    def unshelve(self, fid: str) -> bool:
+        with self._lock:
+            if fid not in self.shelved:
+                return False
+            self.shelved.pop(fid)
             snap = self._commit(self._clock())
         self._notify(snap)
         return True
@@ -325,6 +399,8 @@ def command_for(intent: str, fid: str | None, snap: dict,
     cur = str(snap.get("fid") or "") or None
     st = snap.get("st") or IDLE
     hold = bool(snap.get("hold"))
+    shelved = snap.get("shelved") or {}
+    ptt_paused = snap.get("pause_by") == PTT
 
     def _f(f: str | None) -> dict:
         return {"fid": f} if f else {}
@@ -337,12 +413,19 @@ def command_for(intent: str, fid: str | None, snap: dict,
         if hold:
             return ("resume", {})
         f = fid or cur
+        if f and f in shelved:
+            return ("resume", {"fid": f})          # 搁置的段：从停的位置接着放（2026-12-22）
         return ("replay", {"fid": f}) if f else None
     if intent == "pause":
         if st == PLAYING:
             return ("pause", _f(cur))
-        return None if st == PAUSED else ("pause", {})
+        if st == PAUSED:
+            # 按住说话自动停着时明确按了暂停（口令、耳机暂停键）：发出去，服务端把这次暂停改记成手动（2026-12-22）
+            return ("pause", _f(cur)) if ptt_paused else None
+        return ("pause", {})
     if intent == "resume":
+        if fid and fid in shelved and (fid != (cur or "") or st == IDLE):
+            return ("resume", {"fid": fid})        # 搁置的段：从停的位置接着放（2026-12-22）
         if fid and (fid != (cur or "") or st == IDLE):
             return ("replay", {"fid": fid})        # 点的是别的段（或放完了）：从头放它
         if st == PAUSED:
@@ -351,6 +434,8 @@ def command_for(intent: str, fid: str | None, snap: dict,
             return None
         if hold:
             return ("resume", {})
+        if cur and cur in shelved:
+            return ("resume", {"fid": cur})        # 刚搁置、新回复还没到就说「继续」：接着放，不从头
         return ("replay", {"fid": cur}) if cur else None
     if intent == "replay":
         f = fid or cur
@@ -367,6 +452,12 @@ def command_for(intent: str, fid: str | None, snap: dict,
     raise ValueError(f"未知播放意图: {intent}")
 
 
+def shelf_label(pos: float) -> str:
+    """搁置段停在哪：`0:23` / `12:05`（跟 App 气泡上的「停在 0:23」同一个写法）。"""
+    t = max(0, int(pos))
+    return f"{t // 60}:{t % 60:02d}"
+
+
 def card_view(fid: str, snap: dict, now: int | None = None) -> dict:
     """飞书语音卡片（属于 `fid` 那段）此刻该画成什么样 —— 只看服务端状态，跟 App 的气泡同一个来源。
 
@@ -378,6 +469,11 @@ def card_view(fid: str, snap: dict, now: int | None = None) -> dict:
     """
     cur = snap.get("fid") or ""
     st = snap.get("st") or IDLE
+    shelved = snap.get("shelved") or {}
+    if fid and fid in shelved and not (fid == cur and st != IDLE):
+        # 搁置的段（2026-12-22）：主键 ▶️（点了从停的位置接着放），写清停在哪
+        return {"role": "shelved", "playing": False, "paused": False,
+                "note": "⏸ 停在 " + shelf_label(float(shelved[fid]))}
     if fid and fid == cur:
         if now is None:
             now = int(snap.get("now") or _now_ms())

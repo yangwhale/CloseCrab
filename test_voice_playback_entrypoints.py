@@ -31,8 +31,8 @@ from test_voice_playback_state import (  # noqa: E402,F401
 
 # ── ① 意图换算 ＝ App 的 CCPlaySync.command ──────────────────────────────────
 
-def _s(fid="", st="idle", hold=False, q=()):
-    return {"fid": fid, "st": st, "hold": hold, "q": list(q)}
+def _s(fid="", st="idle", hold=False, q=(), shelved=None, pause_by=""):
+    return {"fid": fid, "st": st, "hold": hold, "q": list(q), "shelved": dict(shelved or {}), "pause_by": pause_by}
 
 
 # (意图, 点名的 fid, 状态) → App 发的 (方法, 入参)。逐条照 agent-starter-swift `CCPlaySync.command` / `rpc` 抄。
@@ -66,6 +66,15 @@ APP_TABLE = [
     ("rewind", "A", _s("A", "paused"), ("seek", {"sec": -10.0})),
     ("forward", "B", _s("A", "playing"), None),                        # 卡片那段没在播：不动
     ("forward", None, _s("A", "idle"), None),
+    # 2026-12-22：搁置的段点播放 ＝ 从原位置继续；ptt 停着时明确按暂停 ＝ 改成手动
+    ("resume", "S", _s("A", "playing", shelved={"S": 23.0}), ("resume", {"fid": "S"})),
+    ("resume", "S", _s("S", "idle", shelved={"S": 23.0}), ("resume", {"fid": "S"})),
+    ("toggle", "S", _s("A", "idle", shelved={"S": 23.0}), ("resume", {"fid": "S"})),
+    ("toggle", None, _s("S", "idle", shelved={"S": 23.0}), ("resume", {"fid": "S"})),
+    ("resume", None, _s("S", "idle", shelved={"S": 23.0}), ("resume", {"fid": "S"})),
+    ("replay", "S", _s("A", "playing", shelved={"S": 23.0}), ("replay", {"fid": "S"})),
+    ("pause", None, _s("A", "paused", pause_by="ptt"), ("pause", {"fid": "A"})),
+    ("pause", None, _s("A", "paused", pause_by="manual"), None),
 ]
 
 

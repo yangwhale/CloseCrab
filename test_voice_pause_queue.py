@@ -167,11 +167,14 @@ def test_pause_freezes_whole_queue_including_new_replies(rig):
 
 def test_pause_between_segments_holds_next_at_zero(rig):
     """两段之间按的暂停（播放器里没在放）：下一段装好先停在 0 秒，App 那边收到 paused。"""
+    from closecrab.voice import playstate
+
     async def go():
         async with Run(rig) as R:
             await R.say("A", secs=1)
             await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
-            await R.until(lambda: not R.now()[1], what="A 播完")
+            # 播放器放完到服务端状态翻成空闲之间有 ≤0.1 秒（`wait_playout` 的轮询间隔），要等状态也空闲才算「两段之间」
+            await R.until(lambda: not R.now()[1] and playstate.STATE.current()[1] == playstate.IDLE, what="A 播完")
             assert rig.P.pause() is False          # 播放器里没东西可停 → 记「下一段先停住」
             assert rig.D.hint_allowed()[0] is False, "暂停着：中间提示也不出声"
             await R.say("B")
@@ -413,30 +416,33 @@ def test_skip_last_segment_then_new_reply_plays_normally(rig):
 # ── ④ 用户发了新消息 ─────────────────────────────────────────────────────
 
 def test_new_reply_during_pause_silent_then_user_message_unpauses(rig):
-    """22:45 那条投诉的完整复现：暂停 → 新回复到了（不出声）→ 用户又发了一条 → 解除暂停，
-    停着的和之前排着的不再播（App 收到 skip，可重播），对新消息的回答立刻直播出来。"""
+    """22:45 那条投诉，按 12-22 的规则：手动暂停 → 新回复到了（不出声）→ 用户又发了一条 → 停着的 A 搁置
+    （让路、位置留着），队列接着往下：之前排着的 B 照常放（不丢），对新消息的回答 D 接着放。不再给 App 发「全停」。"""
+    from closecrab.voice import playstate
+    playstate.STATE.reset()
+
     async def go():
         async with Run(rig) as R:
             await R.say("A", secs=10)
             await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
             await asyncio.sleep(0.2)
             rig.P.pause()
-            await R.say("B")                               # 暂停中新到：不出声
+            pos_paused = rig.player.progress()[0]
+            await R.say("B", secs=1)                       # 暂停中新到：不出声
             await R.until(lambda: ("push", "B") in rig.ev, what="B 推给 App")
             await asyncio.sleep(0.3)
             silent = R.begun() == ["A"]
             assert rig.D.user_returned("test") is True     # 用户发了新消息
             await R.say("D", secs=2)                       # 对新消息的回答
-            await R.until(lambda: R.now()[:2] == ("D", True), what="D 开播")
+            await R.until(lambda: R.begun() == ["A", "B", "D"], timeout=6, what="B、D 依次开播")
             await asyncio.sleep(0.1)
-            return silent, R.now(), list(rig.ev), R.begun()
-    silent, now, ev, begun = run(go())
+            return silent, pos_paused, list(rig.ev), playstate.STATE.snapshot()
+    silent, pos_paused, ev, snap = run(go())
     assert silent, "暂停期间新到的回复不出声"
-    assert now == ("D", True, False), "新回复照常播，不停着"
-    assert ("turn", "D", "live") in ev, "当前这段走直播流"
-    assert ("turn", "B", "skip") in ev, "暂停前 / 暂停中排着的旧段告诉 App 不播了（App 上可重播）"
-    assert ("stop_app",) in ev, "App 停掉本地停着的那段"
-    assert begun == ["A", "D"]
+    assert ("turn", "A", "skip") in ev, "A 让路：App 那边停掉它"
+    assert ("turn", "B", "skip") not in ev, "排着的旧段不丢"
+    assert ("stop_app",) not in ev, "不再让 App 丢掉排着的"
+    assert abs(snap["shelved"]["A"] - pos_paused) < 0.2, "A 搁置在停的位置"
 
 
 def test_user_message_while_not_paused_changes_nothing(rig):
@@ -469,7 +475,9 @@ def test_user_message_while_held_between_segments(rig):
 
 
 def test_user_message_while_app_paused_local_segment(rig, monkeypatch):
-    """App 本地播的段被 App 停着（服务端播放器不经手）也算暂停：用户发新消息 → 这段作废，新回复播。"""
+    """App 本地播的段被 App 停着（服务端播放器不经手，没记来源 ＝ 手动）：用户发新消息 → 这段搁置，后面的照常播。"""
+    from closecrab.voice import playstate
+    playstate.STATE.reset()
     rig.ready.add("A")
     M = rig.M
     monkeypatch.setattr(M, "_current_apps", lambda: ["app1"])
@@ -489,14 +497,15 @@ def test_user_message_while_app_paused_local_segment(rig, monkeypatch):
             silent = R.begun() == ["A"]
             assert rig.D.user_returned("test") is True
             await R.say("D")
-            await R.until(lambda: R.now()[:2] == ("D", True), what="D 开播")
-            return silent, list(rig.ev)
+            await R.until(lambda: R.now()[:2] == ("B", True), what="B 开播")
+            return silent, list(rig.ev), playstate.STATE.snapshot()
     try:
-        silent, ev = run(go())
+        silent, ev, snap = run(go())
     finally:
         M.forget_reply_acks()
     assert silent, "App 停着本地段：后面的不出声"
-    assert ("turn", "B", "skip") in ev and ("turn", "D", "live") in ev
+    assert ("turn", "A", "skip") in ev and ("turn", "B", "live") in ev
+    assert "A" in snap["shelved"]
 
 
 def test_counts_as_user_return():
@@ -521,12 +530,15 @@ def test_user_message_hooks_are_wired():
     assert "user_message(msg.content" in core
 
 
-def test_user_message_never_drops_old_reply_since_1220(monkeypatch):
-    """12-20 17:45 统一规则：新消息永远不丢旧回复，user_message 不再调 user_returned。"""
+def test_user_message_calls_user_returned_since_1222(monkeypatch):
+    """12-22：user_message 又接回 user_returned（由它按暂停来源决定搁置 / 不动）；口令和「停」不算。"""
     import sys, types
     from closecrab.voice import bot_voice_client as bvc
     called = []
     fake = types.SimpleNamespace(user_returned=lambda src="": called.append(src) or True)
     monkeypatch.setitem(sys.modules, bvc._SIDECAR_MOD, fake)
-    assert bvc.get_client().user_message("你好，接着说", "livekit:test") is False
-    assert called == []
+    assert bvc.get_client().user_message("你好，接着说", "livekit:test") is True
+    assert called == ["livekit:test"]
+    assert bvc.get_client().user_message("继续", "livekit:test") is False
+    assert bvc.get_client().user_message("停", "livekit:test") is False
+    assert called == ["livekit:test"]
