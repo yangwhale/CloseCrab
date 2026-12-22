@@ -98,7 +98,7 @@ def test_后台汇报轮写的marker会触发重启并续接到主人私聊(tmp_
     greet = json.loads((tmp_path / ".restart_greet").read_text())
     assert greet == {**greet, "user_key": "ou_chris", "chat_id": "oc_dm",
                      "note": "服务端修好了，去验证"}
-    assert any("自重启中" in t for c, t in ch.sent if c == "oc_dm")
+    assert any("准备重启" in t for c, t in ch.sent if c == "oc_dm")
     assert _no_voice_wait == ["voice"], "重启前要等语音播完"
 
 
