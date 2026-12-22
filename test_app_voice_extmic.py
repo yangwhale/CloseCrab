@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""App 外接麦模式的即时应答（Chris 12-22 12:00 / 12:03：插着外接麦时锁屏只拿麦克风，发一句话希望马上有个响应；
-不用模型、简单稳定优先，照 Zello 那套）。`channels/livekit.py` 的 `_voice_extmic` / `_say_instant_ack`。
+"""App 外接麦模式的提示音与理解复述。`channels/livekit.py` 的 `_voice_extmic` / `_say_understand_ack`。
+
+12-22 12:00 起插外接麦时从词库挑一句即时应答；20:44 Chris 定词库那句不要了（理解复述更准、两句重叠），
+只留没人声 / 没听清两句提示，以及转写后并行要的理解复述（不分模式）。
 
 协议：App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。
 
 要钉住的：
-  1. 带 `cc.extmic=1` 且判出有人声（转写之前，17:23 起；拿不准的等转出文字）⇒ 从 `instant_ack` 词库挑一句、走中间提示那一档念（不带 fid、不走 Zello 兜底），
+  1. 带 `cc.extmic=1` 判出有人声 ⇒ 不再念词库应答；理解复述回来了才念，走中间提示那一档（不带 fid、不走 Zello 兜底），
      消息照常交给 bot
   2. 不带（或不是 `1`）⇒ 不念，跟原来一样
   3. 没人声 ⇒ 念「没听到声音，再说一遍？」（17:11 起，只在这个模式）；转写失败 ⇒ 不念应答；都不交给 bot
@@ -51,31 +53,39 @@ def test_parse_flag():
         assert L._voice_extmic(bad) is False
 
 
-def test_extmic_says_instant_ack_as_hint(store, room, shadow, caplog):
-    env = Env(feishu=None)
+def _fake_understand(monkeypatch, reply="行，我看看明天天气。"):
+    async def fake(text, **k):
+        return reply
+    from closecrab.voice import understand_ack
+    monkeypatch.setattr(understand_ack, "understand", fake)
+
+
+def test_extmic_no_canned_ack(store, room, shadow):
+    """词库即时应答不念了（12-22 20:44）；理解复述没回来就什么都不念，消息照常交。"""
+    env = Env(feishu=None, stt=FakeSTT(voiced=3.0))
     try:
-        with caplog.at_level("INFO", logger="closecrab.channels.livekit"):
-            assert voice(env, "EM1", {"cc.extmic": "1"}) is True
-            assert env.wait(lambda: len(env.handled) == 1)
-        assert len(env.vc.hints) == 1
-        ack, zello_fallback = env.vc.hints[0]
-        assert ack in ALL_ACKS
-        assert zello_fallback is False
-        # 中间提示那一档：没走 say_route（正式回复那档带 fid）
-        assert all(t != ack for t, _ in env.vc.said)
-        assert any("即时应答（外接麦）: " + ack in r.getMessage() for r in caplog.records)
-        # 消息照常交给 bot
+        assert voice(env, "EM1", {"cc.extmic": "1"}) is True
+        assert env.wait(lambda: len(env.handled) == 1)
+        env.wait(lambda: False, timeout=0.3)
+        assert env.vc.hints == []
         assert env.handled[0].content.splitlines()[-1] == "帮我看下明天天气"
     finally:
         env.close()
 
 
-def test_greeting_picks_short(store, room, shadow):
-    env = Env(feishu=None, stt=FakeSTT(text="你好"))
+@pytest.mark.parametrize("attrs", [{"cc.extmic": "1"}, None])
+def test_understand_ack_said_as_hint(store, room, shadow, caplog, monkeypatch, attrs):
+    """理解复述回来了就按中间提示那一档念（不分外接麦模式）。"""
+    _fake_understand(monkeypatch)
+    env = Env(feishu=None)
     try:
-        assert voice(env, "EM2", {"cc.extmic": "1"}) is True
-        assert env.wait(lambda: len(env.handled) == 1)
-        assert env.vc.hints and env.vc.hints[0][0] in IA._APP_SHORT
+        with caplog.at_level("INFO", logger="closecrab.channels.livekit"):
+            assert voice(env, "EM2", attrs) is True
+            assert env.wait(lambda: len(env.handled) == 1)
+            assert env.wait(lambda: len(env.vc.hints) == 1)
+        ack, zello_fallback = env.vc.hints[0]
+        assert ack == "行，我看看明天天气。" and zello_fallback is False
+        assert all(t != ack for t, _ in env.vc.said)
     finally:
         env.close()
 
@@ -107,33 +117,12 @@ def test_no_voice_says_so_failed_no_ack(store, room, shadow, stt, want):
         env.close()
 
 
-def test_ack_before_transcription(store, room, shadow):
-    """判出有人声就应，这时转写还没回来（Chris 12-22 17:23）；转写回来不再应第二句。"""
-    import time
-    seen = []
-
-    def during():
-        t0 = time.monotonic()
-        while not env.vc.hints and time.monotonic() - t0 < 2:
-            time.sleep(0.01)
-        seen.append(len(env.vc.hints))
-    env = Env(feishu=None, stt=FakeSTT(voiced=3.0, during=during))
-    try:
-        assert voice(env, "EM8", {"cc.extmic": "1"}) is True
-        assert env.wait(lambda: len(env.handled) == 1)
-        assert seen == [1], "转写还没回来就已经应了"
-        assert len(env.vc.hints) == 1 and env.vc.hints[0][0] in IA._APP_MID
-    finally:
-        env.close()
-
-
 def test_voiced_but_empty_transcript_says_unclear(store, room, shadow):
     env = Env(feishu=None, stt=FakeSTT(text="", status="no_voice", voiced=9.0))
     try:
         voice(env, "EM9", {"cc.extmic": "1"})
-        assert env.wait(lambda: len(env.vc.hints) == 2)
-        assert env.vc.hints[0][0] in IA._APP_LONG
-        assert env.vc.hints[1][0] == L._VOICE_UNCLEAR_SPOKEN
+        assert env.wait(lambda: len(env.vc.hints) == 1)
+        assert env.vc.hints[0][0] == L._VOICE_UNCLEAR_SPOKEN
         assert env.handled == []
     finally:
         env.close()
@@ -171,20 +160,22 @@ def test_no_voice_without_extmic_stays_silent(store, room, shadow):
         env.close()
 
 
-def test_low_priority_dropped_while_reply_playing(store, room, shadow, caplog):
+def test_low_priority_dropped_while_reply_playing(store, room, shadow, caplog, monkeypatch):
+    _fake_understand(monkeypatch)
     env = Env(feishu=None)
     env.vc.hint_ok = False
     try:
         with caplog.at_level("INFO", logger="closecrab.channels.livekit"):
             assert voice(env, "EM5", {"cc.extmic": "1"}) is True
             assert env.wait(lambda: len(env.handled) == 1)
+            assert env.wait(lambda: any("不念" in r.getMessage() for r in caplog.records))
         assert env.vc.hints == []
-        assert any("即时应答（外接麦）不念" in r.getMessage() for r in caplog.records)
     finally:
         env.close()
 
 
-def test_ack_failure_does_not_block_message(store, room, shadow):
+def test_ack_failure_does_not_block_message(store, room, shadow, monkeypatch):
+    _fake_understand(monkeypatch)
     env = Env(feishu=None)
 
     def boom(*a, **k):
