@@ -308,6 +308,8 @@ class _SpeakItem:
     job: object = None
     # 2026-12-15：重播某一段（任何设备点的）＝ 服务端播放状态换成这段。排在队列最前面，轮到时 `_play_replay`。
     replay: bool = False
+    # 2026-12-22：继续一段「搁置」的段 ＝ 重播，但从停的位置（秒）开始。
+    start_pos: float = 0.0
 
 _speak_queue: "asyncio.Queue[_SpeakItem] | None" = None
 _speak_consumer_task: "asyncio.Task | None" = None
@@ -2578,7 +2580,7 @@ async def _play_job(job) -> None:  # noqa: ANN001
         _forget_job(job)
 
 
-async def _play_replay(fid: str) -> None:  # noqa: C901
+async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
     """【consumer】重播某一段（2026-12-15，Chris 11:07：「MacBook 上点个重播，手机上就能听见声音」）。
 
     任何设备点重播 → `request_replay` 把它排到队列最前面、当前段让路 → 轮到这里：服务端播放状态换成这段，
@@ -2586,6 +2588,8 @@ async def _play_replay(fid: str) -> None:  # noqa: C901
     每台 App 都有这段的文件、都认服务端状态 → local（各自本地放，LiveKit 这一路不推）；否则 → live（服务端从
     重播缓存推直播流，所有设备听流 —— 手机没文件也听得到）。Discord / Zello 照旧由播放器实时放。
     放完 / 跳过 / 停止 / 新消息：同正常段。
+
+    `start_pos` > 0：继续一段「搁置」的段（2026-12-22）—— 从停的位置接着放，别的跟重播一样。
     """
     import time as _time
     global _current_reply_fid, _tts_interrupted, _reply_seq
@@ -2600,6 +2604,7 @@ async def _play_replay(fid: str) -> None:  # noqa: C901
         # 总长要靠服务端这份缓存：没有总长，local 段按钟判不了放完。
         log.info("重播 fid=%s：服务端重播缓存没了，放不了", fid)
         return
+    start_pos = min(max(0.0, float(start_pos or 0.0)), max(0.0, dur - 0.5))
     local = bool(livekit_out.local_ready(fid))
     _reply_seq += 1
     seq = _reply_seq
@@ -2611,16 +2616,19 @@ async def _play_replay(fid: str) -> None:  # noqa: C901
     # 老 App（单台、会本地播的那版）靠 turn 知道要本地放；新 App 看状态。
     livekit_out.publish_reply_turn(fid, seq, mode)
     _refresh_state_queue()
-    playstate.STATE.start(fid, seq, mode, dur)
-    log.info("TTS 重播 fid=%s seq=%d → %s（%.1fs）", fid, seq, mode, dur)
+    playstate.STATE.start(fid, seq, mode, dur, pos=start_pos)
+    log.info("TTS 重播 fid=%s seq=%d → %s（%.1fs）%s", fid, seq, mode, dur,
+             f"，从搁置的 {start_pos:.1f}s 接着放" if start_pos > 0 else "")
     _get_persistent_source()
     playback.suppress_livekit(local)
     try:
         outs = playback.outlets()
         if any(outs.values()) and playback.replay(fid):
+            if start_pos > 0:
+                playback.seek_seconds(start_pos)        # 刚从 0 起播：相对跳 ＝ 跳到停的位置
             _tts_active_set(True)
             try:
-                await playback.wait_playout(dur + 10.0, skip=lambda: _skipping(fid))
+                await playback.wait_playout(dur - start_pos + 10.0, skip=lambda: _skipping(fid))
             finally:
                 _tts_active_set(False)
         if local and not _tts_interrupted and not _skipping(fid):
@@ -2674,7 +2682,7 @@ def replay_supported() -> bool:
     return _speak_queue is not None and loop is not None and not loop.is_closed()
 
 
-def request_replay(fid: str) -> bool:
+def request_replay(fid: str, pos: float = 0.0) -> bool:
     """【任意线程】重播 `fid`（2026-12-15）：服务端播放状态换成这段，房间里每台设备一起放。
 
     - 就是当前段（放着 / 停着）：倒回 0 秒接着放（直播段只倒读句柄，合成不受影响）。
@@ -2683,10 +2691,13 @@ def request_replay(fid: str) -> bool:
       `cc.audio` 取回来放）。总长靠这份缓存：没有总长，各自本地放的段按钟判不了放完。
     暂停着点也一样：重播 ＝ 要听，「下一段先停住」一并取消。当前段让路后**不回来**（跟原来服务端重播一样），
     它的整段音频照样在 App 上可重播。
+
+    `pos` > 0：继续一段「搁置」的段（2026-12-22）：同上，但从 `pos` 秒开始（`BotVoiceClient._resume_shelved`）。
     """
     from . import playback
     if not fid or not _FID_RE.match(fid):
         return False
+    pos = max(0.0, float(pos or 0.0))
     cur = _current_reply_fid
     if fid == cur:
         _skip_fids.pop(fid, None)
@@ -2694,9 +2705,12 @@ def request_replay(fid: str) -> bool:
         if playback._player is not None and playback.player_progress() and \
                 playback.player_progress()[3] == fid:  # noqa: SLF001
             playback.replay(fid)
-        playstate.STATE.seek_to(0)
-        playstate.STATE.resume(0)
-        log.info("重播当前段 fid=%s：倒回 0 秒", fid)
+            if pos > 0:
+                playback.seek_seconds(pos)
+        playstate.STATE.seek_to(pos)
+        playstate.STATE.resume(pos)
+        playstate.STATE.unshelve(fid)
+        log.info("重播当前段 fid=%s：倒回 %.1f 秒", fid, pos)
         return True
     loop = _sidecar_loop
     if not replay_supported():
@@ -2724,7 +2738,7 @@ def request_replay(fid: str) -> bool:
             dq.appendleft(item)
         else:
             q.put_nowait(_SpeakItem(text="", fid=fid, is_reply=True, enqueue_time=_time.monotonic(),
-                                    replay=True))
+                                    replay=True, start_pos=pos))
             dq.rotate(1)          # put_nowait 加在队尾：挪到最前面
         _skip_fids.pop(fid, None)
         c = _current_reply_fid
@@ -2856,8 +2870,9 @@ def _forget_job(job) -> None:  # noqa: ANN001
 # - 继续 ＝ 从停住的位置接着放，队列按顺序往下。
 # - 跳过本段（`cc.playback.skip` / 耳机「下一曲」）＝ 这段结束（可重播），下一段立刻开播；暂停着按 ＝ 跳过＋继续。
 #   后面没段（最后一段）也一样能跳 ＝ 直接播完、状态回空闲，不重播、不跳到别处（Chris 12-21 13:49）。
-# - 用户发了新消息（打字 / 按住说话 / 点选项）而此刻暂停着 ＝ 人回来了：停着的那段和**这条消息之前**排着的段
-#   全部作废（不播，App 那边照样能重播），之后到的回复（就是对这条消息的回答）照常立刻播。
+# - 用户发了新消息（打字 / 按住说话 / 点选项）：2026-12-22 起看暂停来源（`user_returned`）——
+#   手动暂停着 ＝ 停着的那段「搁置」（让路、位置留着、可从原位置继续），新回复正常播；
+#   按住说话自动暂停着 ＝ 不动。（12-14 是「停着的和之前排着的全作废」，12-20 ~ 12-22 是一律不动。）
 
 #: 要结束的段 → 原因（「跳过本段」/「用户发了新消息」）。在跑的 `_play_job` 每 0.1 秒看一眼；
 #: 排着的段轮到时 consumer 直接跳过。任意线程写（RPC 在 LiveKit 线程），dict 单键读写在 GIL 下是原子的。
@@ -2920,35 +2935,59 @@ def is_paused_for_user() -> bool:
 
 
 def user_returned(reason: str = "") -> bool:
-    """【任意线程】用户发了一条新消息。此刻暂停着 ⇒ 解除暂停、丢掉旧的，新回复照常立刻播。返回动没动。
+    """【任意线程】用户发了一条新消息（`BotVoiceClient.user_message` 判过不是播放口令 / 急停词）。返回动没动。
 
-    为什么旧的排队段一起丢（Chris 22:49 拍板时问到，这里定为丢）：用户主动开了新话题，排着的旧内容
-    再插到新回答前面念，就是「答非所问、永远慢一拍」；那些段的整段音频照样推到了 App，气泡上点播放随时能听。
-    不暂停时什么都不做：打字不打断正在念的（09-17 定的规矩，`feishu.should_barge_in`）。
+    2026-12-22（Chris 14:08–14:12）起看这次暂停是谁造成的（`playstate.STATE.pause_kind()`）：
+
+    - **按住说话自动暂停**（ptt）：什么都不动。松手那下「继续」照常把停着的放完，再放新回复 ——
+      12-20 那个毛病（连着按时上一条的转写落在下一次按住造成的暂停里、停着的段被扔掉、松手无段可放）不会回来。
+    - **手动暂停**（其余一切入口；没记过来源的也算）：停着的那段「搁置」—— 记下停在第几秒（`STATE.shelve`），
+      这段让路（同跳过：`_play_job` 收尾、App 收到 skip），暂停解除、队列接着往下，新回复正常播。
+      **搁置 ≠ 丢弃**：音频和位置都留着，App 气泡显示「停在 0:23」，点继续从原位置接着放
+      （`BotVoiceClient._resume_shelved` → `request_replay(fid, pos)`）；新回复放完不自动回去接着放。
+      两段之间的手动 hold 一并取消。排在后面还没放的段**不动**，照常按顺序放（新消息永远不丢旧回复，12-20）。
+    - 没暂停：什么都不动（打字不打断正在念的，09-17 的规矩，`feishu.should_barge_in`）。
+
+    历史：12-14 22:49 是「解除暂停、停着的和之前排着的全丢」；12-20 改成新消息什么都不动（这个函数不再被调）。
     """
     if not is_paused_for_user():
         return False
-    global _drop_before
-    import time as _time
     from . import playback
-    _drop_before = _time.monotonic()
+    kind = playstate.STATE.pause_kind()
+    if kind == playstate.PTT:
+        log.info("用户发了新消息（%s）：暂停是按住说话自动的，不动（松手照常继续）", reason or "?")
+        return False
     cur = _current_reply_fid
+    pos = None
     if cur:
-        _skip_fids[cur] = "用户发了新消息"
-    try:
-        pr = playback.progress() if playback._player is not None else None  # noqa: SLF001
-        if pr and (pr[3] == cur or playback.is_paused()):
-            playback.stop()
-    except Exception:
-        log.debug("停播放器失败", exc_info=True)
+        s_fid, s_st, _m = playstate.STATE.current()
+        if s_fid == cur and s_st != playstate.IDLE:
+            pos = playstate.STATE.position()
+        else:
+            try:
+                pr = playback.player_progress() if playback._player is not None else None  # noqa: SLF001
+                if pr and pr[3] == cur:
+                    pos = pr[0]
+            except Exception:
+                log.debug("读播放器位置失败", exc_info=True)
+        playstate.STATE.shelve(cur, pos or 0.0)
+        _skip_fids[cur] = "用户发了新消息（搁置）"
+        try:
+            from . import livekit_out
+            livekit_out.clear_local_pause(cur)        # App 记的「这段我停着」作废，`wait_local_done` 立刻放行
+        except Exception:
+            log.debug("清 App 暂停账失败", exc_info=True)
+    else:
+        # 播放器停着的不是队列里的段（老路直接重播的旧段）：停掉，别挡新回复。
+        try:
+            if playback._player is not None and playback.get_player().is_paused:  # noqa: SLF001
+                playback.stop()
+        except Exception:
+            log.debug("停播放器失败", exc_info=True)
     playback.clear_hold_next()
-    try:
-        from . import livekit_out
-        livekit_out.publish_reply_stop(_reply_seq)    # App 停掉本地停着的那段、丢掉排着的
-    except Exception:
-        log.debug("通知 App 失败", exc_info=True)
     _refresh_state_queue()
-    log.info("用户发了新消息（%s）：解除暂停，停着的 %s 和之前排着的段不再播", reason or "?", cur or "-")
+    log.info("用户发了新消息（%s）：手动暂停着 → %s，队列接着往下", reason or "?",
+             f"搁置 {cur}（停在 {pos or 0.0:.1f}s，可从原位置继续）" if cur else "取消「下一段先停住」")
     return True
 
 
@@ -3078,7 +3117,7 @@ async def _speak_consumer():
             _current_speak_task = asyncio.current_task()
             _reply_in_flight = item.is_reply
             if item.replay:
-                await _play_replay(item.fid)
+                await _play_replay(item.fid, item.start_pos)
             else:
                 await _do_speak(item.text, item.fid, backend=item.backend)
         except asyncio.CancelledError:

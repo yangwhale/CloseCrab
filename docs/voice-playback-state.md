@@ -28,6 +28,8 @@ Mac 本地放（`CCPlaybackRules` 的 `.localPlay`），手机听不到。
 | `dur` | 总长（秒）；直播段还在合成时为 `null`（「别编一个分母」），合成完由 `set_dur` 补上 |
 | `mode` | 这段怎么出声：`local` ＝ 每台 App 播自己的本地文件，服务端 LiveKit 这一路不推流；`live` ＝ 服务端推直播流，所有设备听流 |
 | `hold` | 暂停按在两段之间：下一段装好先停在 0 秒 |
+| `pause_by` | 这次暂停（或 `hold`）是谁造成的：`ptt` ＝ 按住说话自动停的，`manual` ＝ 用户自己按的（其余一切入口，老 App 也算）；没停着是空（2026-12-22） |
+| `shelved` | 搁置的段 → 停在第几秒：`{fid: 秒}`，最多 20 段；bot 重启后清空（退回从头重播）（2026-12-22） |
 | `q` / `queued` | 排在当前段后面的段（最多 20 个 fid）/ 总数 |
 
 为什么用「锚点 ＋ 时间戳」而不是一直推位置：状态只在有人操作 / 换段时变，正常放的时候一包都不用发；设备拿到一包就能自己算出
@@ -57,6 +59,8 @@ Mac 本地放（`CCPlaybackRules` 的 `.localPlay`），手机听不到。
 | 暂停 / 继续 | `playback.pause/resume` | 播放器咬着当前段就一起停；local 段播放器不经手，只停状态（钟停）。两段之间按暂停 → `hold` |
 | ±N 秒 | `playback.seek` / `seek_seconds` | 播放器咬着就以播放器位置为准，否则按状态的总长换算 |
 | 跳过 / 停止 / 打断 / 用户发新消息 | 原逻辑 ＋ `_play_job` 收尾 | `end(fid)` → `idle`；队列跟着 `_refresh_state_queue` |
+| 手动暂停着来了新用户消息 | `user_returned` | `shelve(fid, 停的位置)` → 当前段让路 → `end` |
+| 接着放搁置的段 | `resume {fid}` → `_resume_shelved` → `request_replay(fid, pos)` | `start(fid, 新 seq, mode, dur, pos=停的位置)`，`shelved` 里去掉它 |
 | 直播段合成完 | `_play_job` 里 `playback.end()` 之后 | `set_dur` |
 | 入队 / 丢段 / 清队列 | `_enqueue_speak` / `_drop_item` / `_drain_speak_queue` / `request_skip` / `user_returned` | `set_queue` |
 
@@ -214,7 +218,7 @@ Chris 的场景：Mac 和手机都是新 App、都有文件 → `local`，两台
 |---|---|
 | 暂停 ＝ 整个队列停 | 不变：状态 `paused`，`wait_playout` / `wait_local_done` 接着等，钟停 |
 | 两段之间暂停 → 下一段先停住 | 不变（`_hold_next`），状态带 `hold`，下一段 `start(paused=True)` |
-| 暂停时发新消息 → ~~解除暂停、丢旧段~~ | **2026-12-20 起不丢**：新消息永远不丢旧回复，在放的放完、停着的等恢复，新回复排后面；只有点「停止」/「跳过」才丢（`bot_voice_client.user_message` 恒返回 False，`user_returned` 保留未调用） |
+| 暂停时发新消息 | **2026-12-22 起看暂停来源**（Chris 14:12）：手动暂停着 ⇒ 停着的那段「搁置」（让路，音频和位置留着，气泡写「停在 0:23」，点播放从那儿接着放；新回复放完不自动回去），排着的段照常按顺序放；按住说话自动停着 ⇒ 不动，松手接着放旧段、再放新回复。历史：12-14 是「解除暂停、旧段全丢」，12-20 ~ 12-22 是「一律不动」（手动暂停后新回复一直不播） |
 | 跳过本段 | 不变；状态 `idle` 后下一段 `start` |
 | 看门狗、断点补完、补不全不推 | 不变：缺字的段永远走 live（`choose_mode` 要求合成完整） |
 | 锁屏 / 耳机 / 手表 | 都经 `CCLocalReplyPlayer.perform` → synced 时转 `CCPlaySyncDriver.perform` → 改状态 |
