@@ -29,6 +29,7 @@ state 目录里写一个 `.self_restart`（带一句续接 note）。**谁来读
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -42,6 +43,9 @@ GREET = ".restart_greet"
 #: 有意重启前写下、boot 后读：聊天里补一行「重启完成」（Chris 12-22 17:14：App 上重启没有任何状态）。
 #: 跟 `.restart_greet` 分开：那个要跑一轮 LLM、而且不一定有；这个只是一行字，每次有意重启都有。
 NOTICE = ".restart_notice"
+#: 重启前后各念一句（Chris 12-22 17:21：锁着屏看不见那两行字）。≤30 字、固定写法 ⇒ 念过一次就有语音缓存，直接播。
+SPEAK_BEFORE = "我要重启了，稍等。"
+SPEAK_AFTER = "重启好了。"
 
 #: boot 后这段时间内拒绝自重启，防无限循环。重启后的续接轮也是真 LLM 轮，它要是又写
 #: marker 而没有冷却就会循环自杀；exit 42 不算崩溃，run.sh 的「连崩 >10 次」拦不住。
@@ -63,6 +67,21 @@ RequestRestart = Callable[[], Union[None, Awaitable[None]]]
 
 def marker_path(state_dir: Optional[Path]) -> Optional[Path]:
     return Path(state_dir) / MARKER if state_dir else None
+
+
+def speak(text: str) -> bool:
+    """念一句重启状态（中间提示那一档：正式回复在念 / 用户暂停着就不念）。没出口、出错都返回 False，不挡重启。"""
+    try:
+        from ..voice.bot_voice_client import get_client
+        vc = get_client()
+        ok, why = vc.hint_allowed()
+        if not ok:
+            log.info("重启状态不念（%s）: %s", why, text)
+            return False
+        return bool(vc.say(text, zello_fallback=False))
+    except Exception:
+        log.debug("重启状态念不出来", exc_info=True)
+        return False
 
 
 def write_notice(state_dir: Optional[Path], chat_id: str = "") -> None:
@@ -230,6 +249,9 @@ async def consume_marker(
         await _say("🔄 准备重启，等语音念完就断开…")
 
     await _wait_voice_idle()
+    if speak(SPEAK_BEFORE):
+        await asyncio.sleep(0.3)        # 等它进播放队列，不然下面一看「没在放」就过去了
+        await _wait_voice_idle()
     write_notice(state_dir, chat_id)
 
     res = request_restart()
