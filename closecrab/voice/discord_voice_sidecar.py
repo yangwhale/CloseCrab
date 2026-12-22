@@ -2456,7 +2456,7 @@ def _cancel_reply_jobs(reason: str = "") -> int:
 _LOCAL_DONE_GRACE_S = 15.0
 
 
-async def _play_job(job) -> None:  # noqa: ANN001
+async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
     """轮到一段正式回复了。顺序由这个串行 consumer 定，怎么播看这段合成到哪了：
 
     - 合成失败（无语音）→ 告诉 App `none`，跳过，后面照常。
@@ -2466,6 +2466,8 @@ async def _play_job(job) -> None:  # noqa: ANN001
       「当前要播的这一段，用直播流以最快速度发出去」）。
 
     Discord / Zello 不管哪种都照旧实时播；只有 LiveKit 这一路在 `local` 时让出来。
+
+    `start_pos` > 0：这段还没合成完就被搁置，现在从停的位置接着放（`_play_replay` 转过来，2026-12-22）。
     """
     import time as _time
     global _tts_active, _tts_interrupted
@@ -2490,7 +2492,7 @@ async def _play_job(job) -> None:  # noqa: ANN001
     # 服务端播放状态（2026-12-15，所有设备跟它走）：当前段换成这段。总长：合成完了就知道，还在合成 ＝ 未知。
     _refresh_state_queue()
     playstate.STATE.start(fid, job.seq, mode, job.duration if (job.finished and job.complete) else None,
-                          paused=held)
+                          paused=held, pos=start_pos)
     if held:
         livekit_out.publish_reply_turn(fid, job.seq, mode, paused=True)
         if local:
@@ -2523,7 +2525,8 @@ async def _play_job(job) -> None:  # noqa: ANN001
             t_first = None
             filled = False
             try:
-                async for pcm in job.chunks():
+                head = b""         # 接着放：先攒够停的位置再喂，喂完立刻跳过去，不从头漏音
+                async for pcm in job.chunks(stop=lambda: _tts_interrupted or _skipping(fid)):
                     if _tts_interrupted or _skipping(fid):
                         break
                     if t_first is None:
@@ -2531,8 +2534,20 @@ async def _play_job(job) -> None:  # noqa: ANN001
                         log.info("TTS 延迟: 首帧=%.0fms (轮到→首帧PCM), %dc, %s",
                                  (t_first - t_start) * 1000, len(job.text), job.text[:30])
                         _get_persistent_source()
+                    if start_pos > 0:
+                        head += pcm
+                        if len(head) <= start_pos * _PCM_BYTES_PER_SEC:
+                            continue
+                        playback.feed(head)
+                        playback.seek_seconds(start_pos)
+                        wrote += len(head)
+                        head, start_pos = b"", 0.0
+                        continue
                     playback.feed(pcm)
                     wrote += len(pcm)
+                if head:
+                    playback.feed(head)
+                    wrote += len(head)
                 # 合成被截断、缺了后半截：接着直播，从断点合成到最后一个字（12-15）。
                 if job.finished and not _tts_interrupted and not _skipping(fid) \
                         and (job.missing_text or job.incomplete):
@@ -2601,6 +2616,15 @@ async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
     global _current_reply_fid, _tts_interrupted, _reply_seq
     from . import livekit_out, playback
 
+    job = _shelved_jobs.get(fid)
+    if job is not None and not job.finished:
+        # 还没合成完：重播缓存只有半截，按它放会在半截处当成放完。改走直播那条路，边合成边放。
+        _reply_seq += 1
+        job.seq = _reply_seq
+        playback.clear_hold_next()
+        log.info("重播 fid=%s：还没合成完，边合成边放（从 %.1fs）", fid, start_pos)
+        await _play_job(job, start_pos)
+        return
     path = _buf_path(fid)
     try:
         dur = os.path.getsize(path) / _PCM_BYTES_PER_SEC if path else 0.0
@@ -2728,7 +2752,7 @@ def request_replay(fid: str, pos: float = 0.0) -> bool:
         queued = False
     if not queued:
         path = _buf_path(fid)
-        if not (path and os.path.exists(path)):
+        if fid not in _shelved_jobs and not (path and os.path.exists(path)):
             return False
 
     def _go() -> None:
@@ -2790,7 +2814,7 @@ async def _finish_missing(job) -> tuple[int, bool]:  # noqa: ANN001
         cont = tts_pipeline.SynthJob(f"{fid}-c{rnd}", text, job.seq, job.backend)
         _get_pipeline().run_now(cont)
         try:
-            async for pcm in cont.chunks():
+            async for pcm in cont.chunks(stop=lambda: _tts_interrupted or _skipping(fid)):
                 if _tts_interrupted or _skipping(fid):
                     break
                 playback.feed(pcm)
@@ -3016,6 +3040,10 @@ def pending_reply_count() -> int:
                and not (db is not None and it.enqueue_time <= db))
 
 
+#: 没合成完就被跳过 / 搁置的段（fid → 还在合成的 job）。合成完就去掉，之后重播走落盘缓存。
+_shelved_jobs: dict = {}
+
+
 def _complete_buf_later(job) -> None:  # noqa: ANN001
     """跳过 / 作废的段：等合成完把整段写进落盘文件（服务端重播用），推 App 由合成完成回调照常做。
     缺字的段（截断、没补）不写，见 `_drop_partial_buf_file`。"""
@@ -3024,12 +3052,19 @@ def _complete_buf_later(job) -> None:  # noqa: ANN001
             await job.wait()
         except Exception:
             return
+        finally:
+            if _shelved_jobs.get(job.fid) is job:
+                _shelved_jobs.pop(job.fid, None)
+        if _current_reply_fid == job.fid:
+            return          # 又放起来了（边合成边放）：播放器正在写这个文件，别抢
         if job.complete:
             _write_buf_file(job.fid, job.pcm())
         elif job.missing_text or job.incomplete:
             # 缺后半截（截断了还没补）：不写半截，播放器直播时落的那份也删掉，防 `cc.audio` 当整段取走（12-15）
             _drop_partial_buf_file(job.fid, "截断后被跳过", job.text)
         _forget_job(job)
+    if not job.finished:
+        _shelved_jobs[job.fid] = job
     try:
         asyncio.get_running_loop().create_task(_go())
     except RuntimeError:

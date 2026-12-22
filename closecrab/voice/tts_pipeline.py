@@ -222,20 +222,25 @@ class SynthJob:
     async def wait(self) -> None:
         await self._finished.wait()
 
-    async def chunks(self) -> AsyncIterator[bytes]:
+    async def chunks(self, stop: Callable[[], bool] | None = None) -> AsyncIterator[bytes]:
         """从头读所有块；还在合成就边等边读，合成结束（不管成败）就停。
 
-        读着的时候这段算「前台」（有人在等它），看门狗用严格的那档。"""
+        读着的时候这段算「前台」（有人在等它），看门狗用严格的那档。
+
+        `stop` 变真就停（每 0.1 秒看一眼）：用户跳过 / 搁置这段时不等下一块 —— 一批重合成时两块之间能隔十几秒，
+        2026-12-22 16:25 真机上新回复因此晚了 13 秒才出声。"""
         self.readers += 1
         try:
-            async for c in self._iter_chunks():
+            async for c in self._iter_chunks(stop):
                 yield c
         finally:
             self.readers -= 1
 
-    async def _iter_chunks(self) -> AsyncIterator[bytes]:
+    async def _iter_chunks(self, stop: Callable[[], bool] | None = None) -> AsyncIterator[bytes]:
         i = 0
         while True:
+            if stop is not None and stop():
+                return
             while i < len(self._chunks):
                 yield self._chunks[i]
                 i += 1
@@ -249,7 +254,13 @@ class SynthJob:
             # 清完再看一眼，防止 clear 之前刚到的那一下被吞掉
             if i < len(self._chunks) or self._finished.is_set():
                 continue
-            await self._changed.wait()
+            if stop is None:
+                await self._changed.wait()
+                continue
+            try:
+                await asyncio.wait_for(self._changed.wait(), 0.1)
+            except asyncio.TimeoutError:
+                pass
 
 
 SynthFn = Callable[[SynthJob], AsyncIterator[bytes]]

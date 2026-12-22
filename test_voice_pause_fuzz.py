@@ -36,6 +36,8 @@ def test_random_ops_never_stuck_never_lose(S, seed, monkeypatch):  # noqa: F811
                 f = f"F{n}"
                 said.append(f)
                 ops.append(f"say {f}")
+                if rnd.random() < 0.35:
+                    S.slow[f] = (rnd.choice([2, 4]), rnd.choice([0.1, 0.4]))      # 边合成边放
                 await R.say(f, secs=rnd.choice([1, 2, 4]))
             await say()
             held = False
