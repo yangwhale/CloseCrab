@@ -145,8 +145,9 @@ _VOICE_SUFFIXES = {".m4a", ".ogg", ".wav", ".webm", ".mp3", ".flac"}
 
 #: 转写失败时念给 App 听的那句（要带情绪标签 —— 只念带标签的段落）。
 _VOICE_FAIL_SPOKEN = "[seriously] 刚才那段语音没识别出来，麻烦再说一遍，或者打字发我。"
-#: 整段没人声时念的那句（12-07 负责人定：没人声不念，这句现在不用，留着对照）。
-_VOICE_NO_VOICE_SPOKEN = "[casually] 没听到声音，你再按住说一遍。"
+#: 整段没人声时念的那句，**只在外接麦模式念**（Chris 12-22 17:11：戴着耳机锁着屏，看不见「没听到声音」那行字）。
+#: 平时照 12-07 的规矩只写一行、不念。改这句要重新预存一次语音缓存，否则第一次念要现合成。
+_VOICE_NO_VOICE_SPOKEN = "没听到声音，再说一遍？"
 
 #: App 语音原件留最近多少段（复盘「静音被编成一段话」这类误判用）。
 _VOICE_ARCHIVE_KEEP = 20
@@ -211,7 +212,8 @@ def _parse_voice_bundle(attrs) -> tuple[list, str]:  # noqa: ANN001
 #
 # App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。服务端转写出文字（有人声）后
 # 立刻从 `instant_ack` 词库挑一句念出去 —— 走统一播放器的**中间提示**那一档（不带 fid）：正式回复在播 / 在排队
-# 时直接丢；排在队里还没念的会被随后入队的正式回复清掉（`_flush_hints_from_queue`）。没人声 / 转写失败不念。
+# 时直接丢；排在队里还没念的会被随后入队的正式回复清掉（`_flush_hints_from_queue`）。没人声念 `_VOICE_NO_VOICE_SPOKEN`
+# （同一档，17:11 起）；转写失败念 `_VOICE_FAIL_SPOKEN`（不分模式）。
 # 不带这个键 ⇒ 跟原来逐字一样；老服务端不认这个键 ⇒ 忽略，不影响。
 
 _VOICE_EXTMIC_ATTR = "cc.extmic"
@@ -223,10 +225,14 @@ def _voice_extmic(attrs) -> bool:  # noqa: ANN001
 
 
 def _say_instant_ack(text: str) -> str:
-    """念一句即时应答（中间提示那一档，低优先级）。返回念的那句；被闸门挡下 / 没出口返回空串。"""
-    from ..voice.bot_voice_client import get_client
+    """念一句即时应答（词库里挑）。"""
     from ..voice.instant_ack import pick_instant_ack
-    ack = pick_instant_ack(text)
+    return _say_extmic_hint(pick_instant_ack(text))
+
+
+def _say_extmic_hint(ack: str) -> str:
+    """念一句短的（中间提示那一档，低优先级）。返回念的那句；被闸门挡下 / 没出口返回空串。"""
+    from ..voice.bot_voice_client import get_client
     vc = get_client()
     ok, why = vc.hint_allowed()
     if not ok:
@@ -1143,7 +1149,7 @@ class LiveKitChannel(Channel):
         （除非带着附件或字 —— 那时照常跟着那一条走）。
         `atts` / `typed`：输入框里一起带过来的附件 id 和字（`cc.atts` / `cc.text`，见 `_parse_voice_bundle`）。
         转写的同时等附件到齐，合成**一条**交给 bot；没人声 / 转写失败时附件和字照常作为一条发。
-        `extmic`：App 外接麦模式开着（`cc.extmic=1`）—— 转写出文字就先念一句即时应答，见 `_say_instant_ack`。
+        `extmic`：App 外接麦模式开着（`cc.extmic=1`）—— 转写出文字就先念一句即时应答，见 `_say_instant_ack`；没人声念 `_VOICE_NO_VOICE_SPOKEN`。
         """
         def _tell_app(status: str, text: str) -> None:
             if notify is None:
@@ -1211,6 +1217,12 @@ class LiveKitChannel(Channel):
                     if sender:
                         _publish_to_other_devices(f"🎤 {placeholder}", seg, sender)
                 # 12-07 负责人定：没人声只写一行，不念（不往 App 推语音）；转写失败才念。
+                # 12-22 17:11 起外接麦模式例外：没人声也念一句（锁屏看不见那行字）。
+                if no_voice and extmic:
+                    try:
+                        _say_extmic_hint(_VOICE_NO_VOICE_SPOKEN)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("没人声提示（外接麦）念不出来: %s", e)
                 await self._core.notify_session(self._core.session_key(), written, self,
                                                 spoken="" if no_voice else _VOICE_FAIL_SPOKEN)
                 return False

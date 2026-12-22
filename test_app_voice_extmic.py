@@ -8,7 +8,7 @@
   1. 带 `cc.extmic=1` 且转写出文字 ⇒ 从 `instant_ack` 词库挑一句、走中间提示那一档念（不带 fid、不走 Zello 兜底），
      消息照常交给 bot
   2. 不带（或不是 `1`）⇒ 不念，跟原来一样
-  3. 没人声 / 转写失败 ⇒ 不念
+  3. 没人声 ⇒ 念「没听到声音，再说一遍？」（17:11 起，只在这个模式）；转写失败 ⇒ 不念应答；都不交给 bot
   4. 低优先级：正式回复在播（`hint_allowed` 不放行）⇒ 不念，消息照常交
 
 跑法：`python3 -m pytest -q test_app_voice_extmic.py`。不起 LiveKit、不调 STT。
@@ -91,16 +91,28 @@ def test_without_flag_no_ack(store, room, shadow, attrs):
         env.close()
 
 
-@pytest.mark.parametrize("stt", [FakeSTT(text="", status="no_voice"), FakeSTT(text="", status="failed"),
-                                 FakeSTT(text="   ", status="ok"), FakeSTT(raises=True)])
-def test_no_voice_or_failed_no_ack(store, room, shadow, stt):
+@pytest.mark.parametrize("stt,want", [
+    (FakeSTT(text="", status="no_voice"), [L._VOICE_NO_VOICE_SPOKEN]),
+    (FakeSTT(text="   ", status="ok"), [L._VOICE_NO_VOICE_SPOKEN]),
+    (FakeSTT(text="", status="failed"), []), (FakeSTT(raises=True), [])])
+def test_no_voice_says_so_failed_no_ack(store, room, shadow, stt, want):
     env = Env(feishu=None, stt=stt)
     try:
-        assert voice(env, "EM4", {"cc.extmic": "1"}) is True
+        voice(env, "EM4", {"cc.extmic": "1"})
         assert env.wait(lambda: len(stt.paths) == 1)
         env.wait(lambda: False, timeout=0.3)
-        assert env.vc.hints == []
+        assert [h[0] for h in env.vc.hints] == want
         assert env.handled == []
+    finally:
+        env.close()
+
+
+def test_no_voice_without_extmic_stays_silent(store, room, shadow):
+    env = Env(feishu=None, stt=FakeSTT(text="", status="no_voice"))
+    try:
+        voice(env, "EM7")
+        env.wait(lambda: False, timeout=0.3)
+        assert env.vc.hints == [] and env.vc.said == [] and env.handled == []
     finally:
         env.close()
 
