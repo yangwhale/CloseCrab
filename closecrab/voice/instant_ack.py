@@ -47,6 +47,15 @@ _GREETING_TRIGGERS = frozenset((
 ))
 
 
+#: 还没转写时按说话时长挑：这么长（秒）以上算「内容多」（30 字上下，跟按字数那档对齐）。
+_LONG_SECONDS = 8.0
+
+
+def pick_ack_by_seconds(seconds: float) -> str:
+    """还不知道说了什么（没转写）时挑一句：长的一档「我想想」，短的一档通用。"""
+    return random.choice(_LONG if seconds >= _LONG_SECONDS else _GENERIC + _JOKE)
+
+
 def pick_instant_ack(user_text: str = "") -> str:
     """根据用户输入选一句即时应答。空文本 = 通用 ack (PTT 松手时 STT 还没出来)。"""
     t = user_text.strip().lower()

@@ -148,6 +148,8 @@ _VOICE_FAIL_SPOKEN = "[seriously] 刚才那段语音没识别出来，麻烦再�
 #: 整段没人声时念的那句，**只在外接麦模式念**（Chris 12-22 17:11：戴着耳机锁着屏，看不见「没听到声音」那行字）。
 #: 平时照 12-07 的规矩只写一行、不念。改这句要重新预存一次语音缓存，否则第一次念要现合成。
 _VOICE_NO_VOICE_SPOKEN = "没听到声音，再说一遍？"
+#: 判出有人声、已经应了一声，转写却是空的：不能说「没听到声音」。
+_VOICE_UNCLEAR_SPOKEN = "没听清，再说一遍？"
 
 #: App 语音原件留最近多少段（复盘「静音被编成一段话」这类误判用）。
 _VOICE_ARCHIVE_KEEP = 20
@@ -210,7 +212,7 @@ def _parse_voice_bundle(attrs) -> tuple[list, str]:  # noqa: ANN001
 # ── 外接麦模式的即时应答（Chris 12-22 12:00 / 12:03：插着外接麦时锁屏只拿麦克风，发一句话希望马上有个响应；
 #    不用模型、简单稳定优先，照 Zello 那套） ───────────────────────────────────────────────────────
 #
-# App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。服务端转写出文字（有人声）后
+# App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。服务端判出有人声（Silero，转写之前）就
 # 立刻从 `instant_ack` 词库挑一句念出去 —— 走统一播放器的**中间提示**那一档（不带 fid）：正式回复在播 / 在排队
 # 时直接丢；排在队里还没念的会被随后入队的正式回复清掉（`_flush_hints_from_queue`）。没人声念 `_VOICE_NO_VOICE_SPOKEN`
 # （同一档，17:11 起）；转写失败念 `_VOICE_FAIL_SPOKEN`（不分模式）。
@@ -1128,7 +1130,7 @@ class LiveKitChannel(Channel):
         """【BotCore 的 loop】一行提示同步到别的通道（字节流没有回执，被拒的也要让人知道）。"""
         await self._core.notify_session(self._core.session_key(), text, self)
 
-    async def _transcribe(self, path: str) -> tuple[str, str]:
+    async def _transcribe(self, path: str, on_voiced=None) -> tuple[str, str]:  # noqa: ANN001
         """跟飞书语音消息同一个 STT 引擎、同一条语料存档旁路。返回 `(文字, 状态)`，
         状态 `ok` / `no_voice`（整段静音或 STT 判无人声）/ `failed`，见 `STTEngine.transcribe_checked`。"""
         loop = asyncio.get_running_loop()
@@ -1136,7 +1138,11 @@ class LiveKitChannel(Channel):
         if self._stt is None:
             log.warning("LiveKit 通道没有 STT 引擎，App 语音转不了")
             return "", "failed"
-        return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
+        if on_voiced is None:
+            return await loop.run_in_executor(None, self._stt.transcribe_checked, path)
+        return await loop.run_in_executor(
+            None, lambda: self._stt.transcribe_checked(
+                path, on_voiced=lambda secs: loop.call_soon_threadsafe(on_voiced, secs)))
 
     async def _voice_to_bot(self, path: str, notify=None, clip_id: str = "", sender: str = "",  # noqa: ANN001
                             quote: Optional[dict] = None, atts: Optional[list] = None, typed: str = "",
@@ -1149,7 +1155,7 @@ class LiveKitChannel(Channel):
         （除非带着附件或字 —— 那时照常跟着那一条走）。
         `atts` / `typed`：输入框里一起带过来的附件 id 和字（`cc.atts` / `cc.text`，见 `_parse_voice_bundle`）。
         转写的同时等附件到齐，合成**一条**交给 bot；没人声 / 转写失败时附件和字照常作为一条发。
-        `extmic`：App 外接麦模式开着（`cc.extmic=1`）—— 转写出文字就先念一句即时应答，见 `_say_instant_ack`；没人声念 `_VOICE_NO_VOICE_SPOKEN`。
+        `extmic`：App 外接麦模式开着（`cc.extmic=1`）—— 判出有人声就先念一句即时应答，不等转写（拿不准的等转出文字，`_say_instant_ack`）；没人声念 `_VOICE_NO_VOICE_SPOKEN`。
         """
         def _tell_app(status: str, text: str) -> None:
             if notify is None:
@@ -1158,6 +1164,17 @@ class LiveKitChannel(Channel):
                 notify(status, text)
             except Exception as e:  # noqa: BLE001
                 log.warning("转写结果回传回调异常: %s", e)
+
+        acked: list = []
+
+        def _early_ack(secs: float) -> None:
+            # 判出有人声就应，不等转写（Chris 12-22 17:23：转写要一两秒）。
+            from ..voice.instant_ack import pick_ack_by_seconds
+            acked.append(1)
+            try:
+                _say_extmic_hint(pick_ack_by_seconds(secs))
+            except Exception as e:  # noqa: BLE001
+                log.warning("即时应答（外接麦）失败: %s", e)
 
         att_ids = list(atts or [])
         # 附件跟转写并行地等（App 托盘一出现就在传，多半早到了）
@@ -1175,7 +1192,7 @@ class LiveKitChannel(Channel):
                 text, status = "", "no_voice"
             else:
                 try:
-                    text, status = await self._transcribe(path)
+                    text, status = await self._transcribe(path, _early_ack if extmic else None)
                     text = (text or "").strip()
                 except Exception as e:  # noqa: BLE001
                     log.warning("App 语音转写异常: %s", e)
@@ -1183,7 +1200,7 @@ class LiveKitChannel(Channel):
             if status == "ok" and not text:
                 status = "no_voice"
             _tell_app(status, text)
-            if extmic and status == "ok":
+            if extmic and status == "ok" and not acked:      # 拿不准有没有人声的那种：转出文字才应
                 try:
                     _say_instant_ack(text)
                 except Exception as e:  # noqa: BLE001
@@ -1220,7 +1237,7 @@ class LiveKitChannel(Channel):
                 # 12-22 17:11 起外接麦模式例外：没人声也念一句（锁屏看不见那行字）。
                 if no_voice and extmic:
                     try:
-                        _say_extmic_hint(_VOICE_NO_VOICE_SPOKEN)
+                        _say_extmic_hint(_VOICE_UNCLEAR_SPOKEN if acked else _VOICE_NO_VOICE_SPOKEN)
                     except Exception as e:  # noqa: BLE001
                         log.warning("没人声提示（外接麦）念不出来: %s", e)
                 await self._core.notify_session(self._core.session_key(), written, self,
