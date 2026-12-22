@@ -188,7 +188,7 @@ class Probe(S.STTEngine):
 
 
 def test_silence_skips_stt(monkeypatch):
-    monkeypatch.setattr(S, "audio_has_voice", lambda p: False)
+    monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None: False)
     e = Probe()
     assert e.transcribe_checked("x.m4a") == ("", "no_voice")
     assert e.called == 0                              # ⭐ 根本不给模型编的机会
@@ -196,20 +196,20 @@ def test_silence_skips_stt(monkeypatch):
 
 def test_voiced_ok_and_undecidable_goes_to_stt(monkeypatch):
     for verdict in (True, None):
-        monkeypatch.setattr(S, "audio_has_voice", lambda p, v=verdict: v)
+        monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None, v=verdict: v)
         e = Probe()
         assert e.transcribe_checked("x.m4a") == ("帮我看下天气", "ok")
         assert e.called == 1
 
 
 def test_empty_stt_is_no_voice(monkeypatch):
-    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None: True)
     for t in ["", "  ", '""', "空字符串", "(empty)"]:
         assert Probe(text=t).transcribe_checked("x") == ("", "no_voice"), t
 
 
 def test_all_engines_fail_is_failed(monkeypatch):
-    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None: True)
     assert Probe(raises=True).transcribe_checked("x") == ("", "failed")
 
 
@@ -282,28 +282,28 @@ class C3(S.STTEngine):
 
 
 def test_chirp3_ok(monkeypatch):
-    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None: True)
     e = C3()
     assert e.transcribe_checked("x") == ("你好", "ok") and e.calls == ["chirp3"]
 
 
 def test_chirp3_empty_is_no_voice_and_never_asks_gemini(monkeypatch):
     """⭐ 空 = 没人声。绝不兜底给 Gemini —— 兜底就又给了大模型编的机会。"""
-    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None: True)
     e = C3(chirp="")
     assert e.transcribe_checked("x") == ("", "no_voice")
     assert e.calls == ["chirp3"]
 
 
 def test_chirp3_error_falls_back_to_gemini_only(monkeypatch):
-    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None: True)
     e = C3(chirp_raises=True, gemini="兜底结果")
     assert e.transcribe_checked("x") == ("兜底结果", "ok")
     assert e.calls == ["chirp3", "gemini"]
 
 
 def test_chirp3_error_and_gemini_error_is_failed(monkeypatch):
-    monkeypatch.setattr(S, "audio_has_voice", lambda p: True)
+    monkeypatch.setattr(S, "audio_has_voice", lambda p, info=None: True)
 
     class C3b(C3):
         def _transcribe_gemini(self, path):

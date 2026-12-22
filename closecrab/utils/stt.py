@@ -227,8 +227,9 @@ def decode_pcm16k(file_path: str):
     return pcm[: len(pcm) // 2 * 2]
 
 
-def pcm_voice_verdict(pcm: bytes):
+def pcm_voice_verdict(pcm: bytes, info: dict | None = None):
     """s16le 字节判有没有人声。True / False；Silero 用不了返回 None（调用方当有声）。
+    给了 `info` 就填 `sure`（Silero 自己判出有人声，不是「响度够、先放过去」那种）和 `dur`（秒）。
     **每段都打一行日志**（时长、语音秒数、段数、最高概率、结论）—— 判错时复盘靠它。"""
     try:
         r = silero_speech(pcm)
@@ -239,6 +240,8 @@ def pcm_voice_verdict(pcm: bytes):
         log.warning("静音判定：Silero 不可用，不拦、直接送转写 (%.1fs): %s", len(pcm) / 2 / VAD_RATE, _silero_err)
         return None
     voiced = r["speech"] >= SILERO_MIN_SPEECH_SECONDS
+    if info is not None:
+        info.update(sure=voiced, dur=r["dur"])
     if not voiced:
         try:
             r2 = silero_speech(pcm, SILERO_LOUD_TARGET_DBFS, SILERO_LOUD_MAX_GAIN_DB)
@@ -249,6 +252,8 @@ def pcm_voice_verdict(pcm: bytes):
             log.info("静音判定：第一遍无人声（语音 %.2fs、最高概率 %.2f、增益 +%.0f dB），拉大增益后有声"
                      "（语音 %.2fs / %d 段、最高概率 %.2f、增益 +%.0f dB）—— 轻声说话",
                      r["speech"], r["pmax"], r["gain_db"], r2["speech"], r2["segments"], r2["pmax"], r2["gain_db"])
+            if info is not None:
+                info["sure"] = True
             return True
     rescued = not voiced and silero_rescue(r)
     log.info("静音判定：%s (%.1fs, 语音 %.2fs / %d 段, 最高概率 %.2f, 增益 +%.0f dB, 响 %.2fs, 门槛 语音>=%.1fs)",
@@ -258,13 +263,13 @@ def pcm_voice_verdict(pcm: bytes):
     return voiced or rescued
 
 
-def audio_has_voice(file_path: str):
+def audio_has_voice(file_path: str, info: dict | None = None):
     """解码音频文件判有没有人声。返回 True / False；判不了（ffmpeg 失败、Silero 用不了）返回 None，
     调用方当有声处理。"""
     pcm = decode_pcm16k(file_path)
     if pcm is None:
         return None
-    return pcm_voice_verdict(pcm)
+    return pcm_voice_verdict(pcm, info)
 
 
 #: 模型被要求「没有人声就输出空字符串」时，偶尔会把这句话字面输出。这些都当空。
@@ -395,7 +400,7 @@ class STTEngine:
         """根据配置选择引擎转写，含 fallback chain。失败和无人声都返回空串（老接口）。"""
         return self._transcribe_with_fallback(file_path)[0]
 
-    def transcribe_checked(self, file_path: str) -> tuple[str, str]:
+    def transcribe_checked(self, file_path: str, on_voiced=None) -> tuple[str, str]:  # noqa: ANN001
         """先判有没有人声，再转写。返回 `(文字, 状态)`，状态是：
 
         - `"ok"`：转出了文字
@@ -404,9 +409,17 @@ class STTEngine:
 
         飞书语音消息和 App 按住说话（`cc.voice`）都走这个。调用方对 `no_voice` 回一句
         「没听到声音」、**不注入对话** —— 让 bot 去回答一段幻觉出来的话比不回答糟得多。
+
+        `on_voiced(秒数)`：确定有人声、还没开始转写时调一次（本线程）。拿不准的（响度够先放过去、Silero 用不了）不调。
         """
-        if audio_has_voice(file_path) is False:
+        info: dict = {}
+        if audio_has_voice(file_path, info) is False:
             return "", "no_voice"
+        if on_voiced is not None and info.get("sure"):
+            try:
+                on_voiced(float(info.get("dur") or 0.0))
+            except Exception as e:  # noqa: BLE001
+                log.warning("on_voiced 回调异常: %s", e)
         text, failed = self._transcribe_with_fallback(file_path)
         if failed:
             return "", "failed"

@@ -104,13 +104,18 @@ def install_voice_client(vc):
 
 
 class FakeSTT:
-    def __init__(self, text="帮我看下明天天气", status=None, raises=False):
+    def __init__(self, text="帮我看下明天天气", status=None, raises=False, voiced=None, during=None):
         self.text, self.status, self.raises = text, status, raises
+        self.voiced, self.during = voiced, during      # voiced：确定有人声的秒数；during：「转写中」时调一次
         self.paths = []       # (path, 当时文件内容)
 
-    def transcribe_checked(self, path):
+    def transcribe_checked(self, path, on_voiced=None):
         with open(path, "rb") as f:
             self.paths.append((path, f.read()))
+        if on_voiced is not None and self.voiced is not None:
+            on_voiced(self.voiced)
+        if self.during is not None:
+            self.during()
         if self.raises:
             raise RuntimeError("Vertex 挂了")
         if self.status is not None:

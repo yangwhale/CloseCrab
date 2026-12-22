@@ -5,7 +5,7 @@
 协议：App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。
 
 要钉住的：
-  1. 带 `cc.extmic=1` 且转写出文字 ⇒ 从 `instant_ack` 词库挑一句、走中间提示那一档念（不带 fid、不走 Zello 兜底），
+  1. 带 `cc.extmic=1` 且判出有人声（转写之前，17:23 起；拿不准的等转出文字）⇒ 从 `instant_ack` 词库挑一句、走中间提示那一档念（不带 fid、不走 Zello 兜底），
      消息照常交给 bot
   2. 不带（或不是 `1`）⇒ 不念，跟原来一样
   3. 没人声 ⇒ 念「没听到声音，再说一遍？」（17:11 起，只在这个模式）；转写失败 ⇒ 不念应答；都不交给 bot
@@ -105,6 +105,50 @@ def test_no_voice_says_so_failed_no_ack(store, room, shadow, stt, want):
         assert env.handled == []
     finally:
         env.close()
+
+
+def test_ack_before_transcription(store, room, shadow):
+    """判出有人声就应，这时转写还没回来（Chris 12-22 17:23）；转写回来不再应第二句。"""
+    import time
+    seen = []
+
+    def during():
+        t0 = time.monotonic()
+        while not env.vc.hints and time.monotonic() - t0 < 2:
+            time.sleep(0.01)
+        seen.append(len(env.vc.hints))
+    env = Env(feishu=None, stt=FakeSTT(voiced=3.0, during=during))
+    try:
+        assert voice(env, "EM8", {"cc.extmic": "1"}) is True
+        assert env.wait(lambda: len(env.handled) == 1)
+        assert seen == [1], "转写还没回来就已经应了"
+        assert len(env.vc.hints) == 1 and env.vc.hints[0][0] in IA._GENERIC + IA._JOKE
+    finally:
+        env.close()
+
+
+def test_voiced_but_empty_transcript_says_unclear(store, room, shadow):
+    env = Env(feishu=None, stt=FakeSTT(text="", status="no_voice", voiced=9.0))
+    try:
+        voice(env, "EM9", {"cc.extmic": "1"})
+        assert env.wait(lambda: len(env.vc.hints) == 2)
+        assert env.vc.hints[0][0] in IA._LONG
+        assert env.vc.hints[1][0] == L._VOICE_UNCLEAR_SPOKEN
+        assert env.handled == []
+    finally:
+        env.close()
+
+
+def test_real_stt_calls_back_only_when_sure(monkeypatch):
+    from closecrab.utils import stt as ST
+    e = ST.STTEngine.__new__(ST.STTEngine)
+    order = []
+    e._transcribe_with_fallback = lambda p: order.append("转写") or ("你好", False)
+    for sure, want in ((True, ["应 4.0", "转写"]), (False, ["转写"])):
+        order.clear()
+        monkeypatch.setattr(ST, "audio_has_voice", lambda p, info=None: info.update(sure=sure, dur=4.0) or True)
+        assert e.transcribe_checked("x", on_voiced=lambda s: order.append(f"应 {s}"))[1] == "ok"
+        assert order == want
 
 
 def test_no_voice_without_extmic_stays_silent(store, room, shadow):
