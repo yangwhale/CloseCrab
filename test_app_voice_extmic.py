@@ -211,8 +211,9 @@ def test_gesture_confirm():
     try:
         assert L._say_gesture_confirm({"cc.gesture": "nod", "cc.optl": "就这么改"}) == "好，就这么改"
         assert L._say_gesture_confirm({"cc.gesture": "shake"}) == "好的"
+        assert L._say_gesture_confirm({"cc.gesture": "wobble", "cc.optl": "中间"}) == "好，中间"
         assert L._say_gesture_confirm({"cc.gesture": "wink"}) == ""
         assert L._say_gesture_confirm(None) == ""
-        assert said == ["好，就这么改", "好的"]
+        assert said == ["好，就这么改", "好的", "好，中间"]
     finally:
         L._say_extmic_hint = orig
