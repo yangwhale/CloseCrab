@@ -84,6 +84,7 @@ import logging
 import os
 import tempfile
 import time
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .base import Channel
@@ -278,6 +279,64 @@ async def _say_understand_ack(text: str) -> None:
             _say_extmic_hint(ack)
     except Exception as e:  # noqa: BLE001
         log.warning("理解复述失败: %s", e)
+
+
+# ── 位置（Chris 12-23 10:21）：App 位置变了（移动几百米 / 隔半小时 / 换时区）才调一次 RPC `cc.loc {name, tz}`，
+#    手机自己把坐标翻成粗略地名。服务端记下，**下一条**交给 bot 的消息在 `[当前时间: …]` 下面插一行
+#    `[位置: <地名> · 时区 <tz>]`（时区不是香港时再带当地时间），插完就清 —— 不是每句都带。
+#    只收粗略地名和时区，不收坐标（精确位置走加号里的「发送位置」，App 直接发成一条文字）。
+
+LOC_RPC = "cc.loc"
+_LOC_NAME_MAX = 60
+
+
+def _parse_loc(payload: str) -> Optional[dict]:
+    """`cc.loc` 入参 → `{name, tz}`；不合法返回 None。tz 必须是 IANA 时区名（zoneinfo 认得）。"""
+    try:
+        d = _json.loads(payload or "{}")
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(d, dict):
+        return None
+    name = str(d.get("name") or "").strip()[:_LOC_NAME_MAX]
+    tz = str(d.get("tz") or "").strip()
+    if tz:
+        try:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(tz)
+        except Exception:  # noqa: BLE001
+            tz = ""
+    if not name and not tz:
+        return None
+    return {"name": name, "tz": tz}
+
+
+def _loc_line(loc: dict) -> str:
+    """`[位置: 西贡 桥咀洲 · 时区 Asia/Hong_Kong]`；时区不是香港时补当地时间。"""
+    parts = []
+    if loc.get("name"):
+        parts.append(loc["name"])
+    tz = loc.get("tz") or ""
+    if tz:
+        seg = f"时区 {tz}"
+        if tz not in ("Asia/Hong_Kong", "Asia/Shanghai", "Asia/Macau", "Asia/Taipei"):
+            try:
+                from zoneinfo import ZoneInfo
+                seg += f"（当地 {datetime.now(ZoneInfo(tz)).strftime('%m-%d %H:%M')}）"
+            except Exception:  # noqa: BLE001
+                pass
+        parts.append(seg)
+    return f"[位置: {' · '.join(parts)}]"
+
+
+def _inject_loc(content: str, loc: Optional[dict]) -> str:
+    """在 `[当前时间: …]` 那行下面插位置行；没有那行就插在第一行后面。loc 为空原样返回。"""
+    if not loc:
+        return content
+    lines = content.split("\n")
+    at = next((i for i, l in enumerate(lines[:4]) if l.startswith("[当前时间:")), 0)
+    lines.insert(at + 1, _loc_line(loc))
+    return "\n".join(lines)
 
 
 def _missing_atts_line(n: int) -> str:
@@ -752,6 +811,11 @@ class LiveKitChannel(Channel):
         except Exception:
             log.exception("注册 RPC 失败: %s", LINE_GET_RPC)
         try:
+            room.local_participant.register_rpc_method(LOC_RPC, self._rpc_loc)
+            log.info("位置 RPC 已注册: %s", LOC_RPC)
+        except Exception:
+            log.exception("注册 RPC 失败: %s", LOC_RPC)
+        try:
             room.local_participant.register_rpc_method(app_react.RPC, self._rpc_react)
             log.info("App 表情回应 RPC 已注册: %s", app_react.RPC)
         except Exception:
@@ -829,6 +893,19 @@ class LiveKitChannel(Channel):
             status = "resubmitted"
         log.info("cc.line.resubmit %s (from=…%s) → %s", line_id, caller[-8:], status)
         return _json.dumps({"ok": True, "status": status})
+
+    async def _rpc_loc(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.loc {name, tz}`：App 位置变了时调一次。记下来，下一条交给 bot 的消息带上位置行（`_inject_loc`）。
+        回包 `{ok:true}` / `{ok:false, error:"bad_request"}`。只认 App 用户调。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        if not _app_sender_ok(caller):
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        loc = _parse_loc(str(getattr(data, "payload", "") or ""))
+        if loc is None:
+            return _json.dumps({"ok": False, "error": "bad_request"})
+        self._loc_pending = loc
+        log.info("App 位置更新 (from=…%s): %s", caller[-8:], _loc_line(loc))
+        return _json.dumps({"ok": True})
 
     async def _rpc_turn_stop(self, data) -> str:  # noqa: ANN001
         """RPC `cc.turn.stop {log?}`：停掉当前前台这一轮（App 长按「处理中」卡片）。
@@ -1043,10 +1120,11 @@ class LiveKitChannel(Channel):
 
     def _make_msg(self, content: str, display_text: str, *, voice: bool, source: str,
                   app_line: str = "") -> UnifiedMessage:
+        loc, self._loc_pending = getattr(self, "_loc_pending", None), None
         msg = UnifiedMessage(
             channel_type="livekit",
             user_id=self._core.session_key(),
-            content=content,
+            content=_inject_loc(content, loc),
             reply=self._reply,
             # speech：语音模式标记（按住说话 → 念；打字 → 不念）。只在 BotCore 自己跑这一轮时用得上 ——
             # 飞书接的话它按自己的规则重新判（跟原来逐字一样）。
