@@ -250,7 +250,7 @@ def _say_extmic_hint(ack: str) -> str:
 
 _GESTURE_ATTR = "cc.gesture"
 _GESTURE_LABEL_ATTR = "cc.optl"
-_GESTURE_NAMES = {"nod": "点头", "shake": "摇头"}
+_GESTURE_NAMES = {"nod": "点头", "shake": "摇头", "wobble": "摆头"}
 
 
 def _say_gesture_confirm(attrs) -> str:  # noqa: ANN001
