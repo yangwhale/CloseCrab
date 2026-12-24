@@ -286,6 +286,45 @@ async def _say_understand_ack(text: str) -> None:
 #    `[位置: <地名> · 时区 <tz>]`（时区不是香港时再带当地时间），插完就清 —— 不是每句都带。
 #    只收粗略地名和时区，不收坐标（精确位置走加号里的「发送位置」，App 直接发成一条文字）。
 
+# ── App 诊断日志远程上传（Chris 12-24 19:20）：App 把 diag 日志用字节流 `cc.diag` 传上来，服务端落盘到
+#    `~/.closecrab/app-diag/<设备>/`，不用再靠同一 Wi-Fi 的 devicectl 拉。按需拉：往
+#    `~/.closecrab/app-diag/REQUEST` 写分钟数（`scripts/app-diag-pull.sh`），频道每 5 秒查一次，
+#    查到就对房间里的 App 调 RPC `cc.diag.upload {minutes}`，App 收到后上传最近 N 分钟。
+DIAG_TOPIC = "cc.diag"
+DIAG_UPLOAD_RPC = "cc.diag.upload"
+DIAG_DIR = os.path.expanduser("~/.closecrab/app-diag")
+DIAG_REQUEST = os.path.join(DIAG_DIR, "REQUEST")
+DIAG_MAX_BYTES = 30 * 1024 * 1024
+
+
+def _diag_path(sender: str, name: str) -> str:
+    """落盘路径：<DIAG_DIR>/<设备名或 identity>/<HKT 时间>-<文件名>；名字只留安全字符。"""
+    import re
+    from datetime import timezone, timedelta
+    dev = re.sub(r"[^A-Za-z0-9._-]", "_", sender or "unknown")[:64] or "unknown"
+    base = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(name or "diag.log"))[:80] or "diag.log"
+    ts = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d-%H%M%S")
+    return os.path.join(DIAG_DIR, dev, f"{ts}-{base}")
+
+
+def _take_diag_request() -> int:
+    """有 REQUEST 文件就读出分钟数（默认 30，限 1..1440）并删掉；没有返回 0。"""
+    try:
+        with open(DIAG_REQUEST, encoding="utf-8") as f:
+            raw = f.read().strip()
+        os.remove(DIAG_REQUEST)
+    except FileNotFoundError:
+        return 0
+    except Exception as e:  # noqa: BLE001
+        log.warning("读诊断日志请求失败: %s", e)
+        return 0
+    try:
+        n = int(raw or 30)
+    except ValueError:
+        n = 30
+    return max(1, min(n, 1440))
+
+
 LOC_RPC = "cc.loc"
 _LOC_NAME_MAX = 60
 
@@ -791,6 +830,15 @@ class LiveKitChannel(Channel):
         except Exception:
             log.exception("注册附件处理器失败")
         try:
+            room.register_byte_stream_handler(DIAG_TOPIC, self._on_diag_stream)
+            self._diag_room = room
+            if not getattr(self, "_diag_watch_started", False):
+                self._diag_watch_started = True
+                self._spawn(self._diag_request_watch())
+            log.info("App 诊断日志处理器已注册: topic=%s", DIAG_TOPIC)
+        except Exception:
+            log.exception("注册诊断日志处理器失败: %s", DIAG_TOPIC)
+        try:
             room.local_participant.register_rpc_method(LINE_CANCEL_RPC, self._rpc_line_cancel)
             log.info("取消排队消息 RPC 已注册: %s", LINE_CANCEL_RPC)
         except Exception:
@@ -1077,6 +1125,62 @@ class LiveKitChannel(Channel):
     def _on_chat_stream(self, reader, participant_identity: str) -> None:  # noqa: ANN001
         """`register_text_stream_handler` 的回调：同步的，在 livekit loop 里被调。读流要另起 task。"""
         self._spawn(self._deliver_chat(reader, participant_identity))
+
+    def _on_diag_stream(self, reader, participant_identity: str) -> None:  # noqa: ANN001
+        self._spawn(self._deliver_diag(reader, participant_identity))
+
+    async def _deliver_diag(self, reader, sender: str) -> str:  # noqa: ANN001
+        """读完一个 `cc.diag` 字节流并落盘。先读完再判；只收 App 用户、上限 30 MiB。返回落盘路径（不收返回空串）。"""
+        info = getattr(reader, "info", None)
+        ok = _app_sender_ok(sender)
+        buf, size, too_big = bytearray(), 0, False
+        try:
+            async for chunk in reader:
+                size += len(chunk)
+                if ok and not too_big:
+                    if size > DIAG_MAX_BYTES:
+                        too_big = True
+                        buf.clear()
+                    else:
+                        buf.extend(chunk)
+        except Exception as e:  # noqa: BLE001
+            log.warning("读 App 诊断日志流失败 (from=%s): %s", sender, e)
+            return ""
+        if not ok or too_big:
+            log.warning("App 诊断日志不收 (from=%s, %d 字节, 超限=%s)", sender, size, too_big)
+            return ""
+        attrs = dict(getattr(info, "attributes", None) or {})
+        path = _diag_path(attrs.get("cc.device") or sender, str(getattr(info, "name", "") or "diag.log"))
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(bytes(buf))
+        except Exception as e:  # noqa: BLE001
+            log.warning("App 诊断日志落盘失败: %s", e)
+            return ""
+        log.info("App 诊断日志已收 (from=…%s): %s（%d 字节）", sender[-8:], path, size)
+        return path
+
+    async def _diag_request_watch(self) -> None:
+        """【livekit loop】每 5 秒看一眼 REQUEST；有就对房间里每个 App 参与者调 `cc.diag.upload`。"""
+        while True:
+            await asyncio.sleep(5)
+            minutes = _take_diag_request()
+            if not minutes:
+                continue
+            room = getattr(self, "_diag_room", None)
+            targets = [i for i in list(getattr(room, "remote_participants", {}) or {}) if _app_sender_ok(i)] if room else []
+            if not targets:
+                log.warning("诊断日志请求 %d 分钟：房间里没有 App 在线", minutes)
+                continue
+            for ident in targets:
+                try:
+                    resp = await room.local_participant.perform_rpc(
+                        destination_identity=ident, method=DIAG_UPLOAD_RPC,
+                        payload=_json.dumps({"minutes": minutes}), response_timeout=15.0)
+                    log.info("诊断日志请求已发给 …%s（%d 分钟）: %s", ident[-8:], minutes, str(resp)[:120])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("诊断日志请求发给 …%s 失败: %s", ident[-8:], e)
 
     def _on_voice_stream(self, reader, participant_identity: str) -> None:  # noqa: ANN001
         """`register_byte_stream_handler` 的回调：同步的，读流另起 task。"""
