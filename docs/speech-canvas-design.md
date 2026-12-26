@@ -412,6 +412,11 @@ AI 编码时间单独列。编译装机和人测试是另一回事，单独列�
   3. App 体积增量 ＜ 5 MB【推断阈值】；
   4. 没注册 topic 的文本流不会让老代码出错。
 
+**阶段 0 中途结果（2026-12-26，tommy 核实；Chris 10:54 指示暂缓，有空再继续）：**
+- 验收 1 不过：官方 A2UI Swift 包（0.14.0）的构建期程序 `a2ui-manifest` 和传递依赖 `swift-json-schema-manifest` 都被 Santa 拦了，后面还排着 Yams 和构建插件 `A2UISchemaGenerator`。按 §10 第 1 条，**倾向改走 B：自写小渲染器**，协议不变。
+- 验收 4 通过：LiveKit Swift SDK 收到没注册 topic 的文本流会安全丢弃，只在第一次记一条 warning，不抛错、不断连（`IncomingStreamManager.swift:157-164/258/289`）。老 App 收到 `cc.visual` 不会出问题。
+- 验收 2、3 没测。App 仓库已恢复干净，切回 `feat/head-gesture-proto`。
+
 ### 阶段 1：表格 ＋ 卡片 ＋ 句级 show（服务端约 2～3 小时、App 约 3～4 小时）
 
 - 服务端：
