@@ -532,17 +532,26 @@ class UnifiedPlayer:
         except Exception:
             log.debug("进度回调失败", exc_info=True)
 
+    # 允许追帧的最大滞后窗口（秒）。
+    # macOS LaunchAgent（spawn type=daemon）会对进程树启用 75–95ms 级别的内核定时器合并，
+    # 导致 time.sleep(0.02) 实际每次睡 ~80ms。旧代码只要 delay <= 0 就把 next_t 重置为 now，
+    # 彻底放弃追帧，结果每 ~80ms 只发 1 帧 20ms 音频（0.27x 慢放）：LiveKit 直播流饿死断续，
+    # App 本地 1.0x 播放也会每秒被 CCPlaySync 往回 seekLocal 拉半秒（听感卡顿+叠音）。
+    # 小幅滞后（≤ 0.5s，落在 LiveKit AudioSource 1000ms 缓冲内）允许连续补齐欠帧以维持 1.0x 速率；
+    # 只有真卡死/机器休眠唤醒（> 0.5s）或空闲态才重新对表，避免一口气冲出几十秒积压。
+    _MAX_CATCHUP_S = 0.5
+
     def _clock(self) -> None:
         next_t = time.monotonic()
         while not self._stopping:
             next_t += self.frame_interval_s
-            delay = next_t - time.monotonic()
+            now = time.monotonic()
+            delay = next_t - now
             if delay > 0:
                 time.sleep(delay)
-            else:
-                # 落后太多（机器卡了一下）就重新对表，**不追帧**。
-                # 追帧会把攒下的几十帧一口气冲出去，听感是「突然快进一下」。
-                next_t = time.monotonic()
+            elif not self.is_busy() or (-delay) > self._MAX_CATCHUP_S:
+                # 空闲或真卡顿太久（> 0.5s，如机器休眠唤醒）才重新对表，不把积压一口气冲出去。
+                next_t = now
             try:
                 self._tick()
             except Exception:
