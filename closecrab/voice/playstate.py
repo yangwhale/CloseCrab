@@ -74,6 +74,9 @@ class PlayState:
         self.hold = False
         self.queue: list[str] = []
         self.pause_by = ""
+        #: 最近一次改动是谁触发的（快照字段 `op`，2026-12-27）。App 放本地缓存文件时靠它区分
+        #: 「显式操作」（start/pause/resume/seek/end…，要跟）和「服务端对表」（`reanchor` / `dur`，可以不跟）。
+        self.op = ""
         #: fid → 停在第几秒（插入顺序 ＝ 搁置先后）。
         self.shelved: dict[str, float] = {}
         #: 主监听：LiveKit 广播 `cc.playback.state`（`livekit_out` 启动时挂上）。
@@ -90,6 +93,7 @@ class PlayState:
             self.pos, self.at, self.dur = 0.0, now, None
             self.mode, self.hold, self.queue = "", False, []
             self.pause_by, self.shelved = "", {}
+            self.op = ""
 
     # ── 读 ────────────────────────────────────────────────────────────
 
@@ -120,6 +124,7 @@ class PlayState:
             "q": list(self.queue[:QUEUE_MAX]), "queued": len(self.queue),
             "pause_by": self._pause_kind(),
             "shelved": {f: round(p, 3) for f, p in self.shelved.items()},
+            "op": self.op,
         }
 
     def current(self) -> tuple[str, str, str]:
@@ -160,8 +165,9 @@ class PlayState:
 
     # ── 改：每个都返回「变没变」，变了版本号 ＋1 并通知 ─────────────────────
 
-    def _commit(self, now: int) -> dict:
+    def _commit(self, now: int, op: str) -> dict:
         self.ver = max(self.ver + 1, now)
+        self.op = op
         return self._snap(now)
 
     def add_listener(self, fn: Callable[[dict], None]) -> None:
@@ -201,7 +207,7 @@ class PlayState:
                 self.pause_by = ""
             self.queue = [q for q in self.queue if q != fid]
             self.shelved.pop(fid, None)          # 又轮到它了（继续 / 重播）：不再是「搁置」
-            snap = self._commit(now)
+            snap = self._commit(now, "start")
         self._notify(snap)
 
     def pause(self, pos: float | None = None) -> bool:
@@ -213,7 +219,7 @@ class PlayState:
             self.pos = self._position(now) if pos is None else self._clamp(pos)
             self.at, self.st = now, PAUSED
             self.pause_by = ""           # 来源由 `note_pause` 补记；不补 ＝ 手动
-            snap = self._commit(now)
+            snap = self._commit(now, "pause")
         self._notify(snap)
         return True
 
@@ -227,7 +233,7 @@ class PlayState:
                 self.pos = self._clamp(pos)
             self.at, self.st = now, PLAYING
             self.pause_by = ""
-            snap = self._commit(now)
+            snap = self._commit(now, "resume")
         self._notify(snap)
         return True
 
@@ -238,7 +244,7 @@ class PlayState:
                 return False
             now = self._clock()
             self.pos, self.at = self._clamp(pos), now
-            snap = self._commit(now)
+            snap = self._commit(now, "seek")
         self._notify(snap)
         return True
 
@@ -248,7 +254,7 @@ class PlayState:
                 return False
             now = self._clock()
             self.pos, self.at = self._clamp(self._position(now) + seconds), now
-            snap = self._commit(now)
+            snap = self._commit(now, "seek")
         self._notify(snap)
         return True
 
@@ -261,7 +267,7 @@ class PlayState:
             if abs(self._position(now) - pos) < min_drift:
                 return False
             self.pos, self.at = self._clamp(pos), now
-            snap = self._commit(now)
+            snap = self._commit(now, "reanchor")
         self._notify(snap)
         return True
 
@@ -274,7 +280,7 @@ class PlayState:
             # 先按旧的钟把位置结出来，再换分母（不然夹位置时用错总长）
             self.pos, self.at = self._position(now), now
             self.dur = dur
-            snap = self._commit(now)
+            snap = self._commit(now, "dur")
         self._notify(snap)
         return True
 
@@ -286,7 +292,7 @@ class PlayState:
             now = self._clock()
             self.pos = self._position(now)
             self.at, self.st = now, IDLE
-            snap = self._commit(now)
+            snap = self._commit(now, "end")
         self._notify(snap)
         return True
 
@@ -297,7 +303,7 @@ class PlayState:
             self.hold = bool(on)
             if on and self.st != PAUSED:
                 self.pause_by = ""       # 同 `pause`
-            snap = self._commit(self._clock())
+            snap = self._commit(self._clock(), "hold")
         self._notify(snap)
         return True
 
@@ -312,7 +318,7 @@ class PlayState:
             if self.pause_by == by:
                 return False
             self.pause_by = by
-            snap = self._commit(self._clock())
+            snap = self._commit(self._clock(), "pause_by")
         self._notify(snap)
         return True
 
@@ -326,7 +332,7 @@ class PlayState:
             self.shelved[fid] = max(0.0, float(pos))
             while len(self.shelved) > SHELF_MAX:
                 self.shelved.pop(next(iter(self.shelved)))
-            snap = self._commit(self._clock())
+            snap = self._commit(self._clock(), "shelve")
         self._notify(snap)
         return True
 
@@ -335,7 +341,7 @@ class PlayState:
             if fid not in self.shelved:
                 return False
             self.shelved.pop(fid)
-            snap = self._commit(self._clock())
+            snap = self._commit(self._clock(), "unshelve")
         self._notify(snap)
         return True
 
@@ -345,7 +351,7 @@ class PlayState:
             if fids == self.queue:
                 return False
             self.queue = fids
-            snap = self._commit(self._clock())
+            snap = self._commit(self._clock(), "queue")
         self._notify(snap)
         return True
 

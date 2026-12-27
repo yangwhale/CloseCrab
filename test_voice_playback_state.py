@@ -458,3 +458,22 @@ def test_live_gate_ignores_local_state(monkeypatch):
     PS.STATE.start("A", 1, PS.LOCAL, 10.0)
     assert P.progress()[2] is True, "对外的进度认状态"
     assert M._still_playing() is False, "音轨开关不认"
+
+
+def test_snapshot_op_marks_explicit_vs_reanchor():
+    """2026-12-27：快照带 `op`，App 放本地缓存时据此只跟显式操作、不跟服务端对表。"""
+    from closecrab.voice.playstate import PlayState
+    t = [1_000_000]
+    ps = PlayState(clock=lambda: t[0])
+    seen = []
+    ps.listener = seen.append
+    ps.start("f1", 1, "live", 30.0)
+    t[0] += 2000
+    ps.reanchor(1.0)              # 钟算 2.0s，播放器报 1.0s → 对表
+    ps.seek_by(10)
+    ps.pause()
+    ps.resume()
+    ps.set_dur("f1", 40.0)
+    ps.end("f1")
+    assert [s["op"] for s in seen] == ["start", "reanchor", "seek", "pause", "resume", "dur", "end"]
+    assert ps.snapshot()["op"] == "end"
