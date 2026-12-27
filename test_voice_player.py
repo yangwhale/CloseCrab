@@ -380,11 +380,46 @@ def t_wait_playout_waits_for_transient():
           f"只问了 {fake.calls} 次就放行（progress 返回 None 会让它立刻走）")
 
 
+# ── 10. 定时器合并（如 macOS 80ms coalescing）下仍维持 1.0x 实时速率 ──────────
+def t_coalesced_timer_keeps_realtime_pace():
+    import closecrab.voice.player as player_mod
+
+    orig_sleep = player_mod.time.sleep
+
+    def coalesced_sleep(sec):
+        # 模拟 macOS LaunchAgent daemon 定时器合并：每次 sleep(20ms) 实际睡 80ms
+        orig_sleep(max(sec, 0.08))
+
+    lk = FakeSink("livekit")
+    src = ramp(40)  # 40 帧 × 20ms = 0.80s 音频
+    write_buf("coal", src)
+    player_mod.time.sleep = coalesced_sleep
+    try:
+        p = UnifiedPlayer([lk.sink], buf_dir=BUF, frame_interval_s=0.02)
+        p.start()
+        t0 = time.monotonic()
+        p.replay("coal")
+        ok = wait_until(lambda: p.progress() and not p.progress()[2], 4.0)
+        elapsed = time.monotonic() - t0
+        p.close()
+    finally:
+        player_mod.time.sleep = orig_sleep
+
+    # 旧实现 40 帧 × 80ms ≈ 3.2s（0.25x）；修后应在 ~0.8–1.2s 内播完（接近 1.0x）
+    check("定时器合并：40 帧（0.80s）在 1.5s 内按近实时播完",
+          ok and elapsed < 1.5,
+          f"完成={ok} 耗时={elapsed:.2f}s（理论 0.80s，旧版约 3.2s）")
+    check("定时器合并：输出字节一字不差",
+          lk.data == src,
+          f"收到 {len(lk.data)}B / 源 {len(src)}B")
+
+
 def main():
     try:
         for fn in (t_live_fanout, t_pause_resume, t_replay, t_seek,
                    t_underrun, t_negative, t_hot_join, t_transient,
-                   t_wait_playout_waits_for_transient):
+                   t_wait_playout_waits_for_transient,
+                   t_coalesced_timer_keeps_realtime_pace):
             print(f"\n── {fn.__name__} ──")
             fn()
     finally:

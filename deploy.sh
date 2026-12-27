@@ -1761,6 +1761,10 @@ install_timeline_macos() {
     <true/>
     <key>AbandonProcessGroup</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>LegacyTimers</key>
+    <true/>
     <key>EnvironmentVariables</key>
     <dict>
         <key>HOME</key>
