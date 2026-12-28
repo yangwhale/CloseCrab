@@ -302,3 +302,97 @@ def test_bg_result_closes_bg_turn():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ── 3. 2026-12-28 10:45：并进通知轮的回复后面紧跟子 agent 事件 ─────────────────
+
+def test_1045_merged_reply_not_lost_to_sub_agent_events():
+    """通知轮在跑时来了 App 消息，CLI 把它并进那一轮（只出一个 result），这一轮里还派了后台子 agent。
+    旧代码：result 之后紧跟的是子 agent 的事件 ⇒ 认定「后面还有一轮」，把真回复交给后台出口，
+    再去等一个永远不来的 result；子 agent 事件源源不断，连超时都到不了，卡 14 分钟。"""
+    async def go():
+        w = _worker()
+        _feed(w, notification(FIRST[0]))
+        _feed(w, init())
+        reply = "大疆按钮这个功能现在还在摸底阶段。"
+        sub = [text(f"子 agent 第 {i} 步", parent=SECOND[0]) for i in range(5)]
+        progress = {"type": "system", "subtype": "task_started", "task_id": "x"}
+        steps, chunks = [], []
+
+        async def on_step(d):
+            steps.append(d)
+
+        task = asyncio.create_task(w.send("大疆按钮咋样了", on_step=on_step))
+        for _ in range(50):
+            await asyncio.sleep(0)
+            if w._waiting:
+                break
+        for d in [agent(SECOND[0]), text(reply), result(reply)]:
+            _feed(w, d)
+            await asyncio.sleep(0)
+        # 子 agent 一直在出事件，间隔比宽限期短
+        for d in sub + [progress] * 3:
+            _feed(w, d)
+            await asyncio.sleep(0.05)
+        r = await asyncio.wait_for(task, 3)
+        await asyncio.sleep(0)
+        return w, r, sub
+
+    w, r, sub = asyncio.run(go())
+    assert r == "大疆按钮这个功能现在还在摸底阶段。"
+    assert w.bg_results == []
+    assert all(s in w.bg_steps for s in sub)
+
+
+def test_stop_ends_send_even_if_cli_has_no_turn():
+    """send() 在等一个 CLI 根本没在跑的轮次：软中断没有回执，也要在几秒内结束这一轮。"""
+    async def go():
+        w = _worker()
+        w._INTERRUPT_ACK_S = 0.2
+        w._timeout = 30
+        task = asyncio.create_task(w.send("hi"))
+        for _ in range(50):
+            await asyncio.sleep(0)
+            if w._waiting:
+                break
+        assert await w.interrupt()
+        t0 = time.monotonic()
+        r = await asyncio.wait_for(task, 3)
+        return w, r, time.monotonic() - t0
+
+    w, r, dt = asyncio.run(go())
+    assert r == ""
+    assert dt < 1
+    assert not w._interrupted
+
+
+def test_stop_ack_from_cli_wins_and_fallback_is_noop():
+    """CLI 按时回了中断 result：照旧消费掉；之后哨兵不会再塞进下一条消息。"""
+    async def go():
+        w = _worker()
+        w._INTERRUPT_ACK_S = 0.2
+        task = asyncio.create_task(w.send("hi"))
+        for _ in range(50):
+            await asyncio.sleep(0)
+            if w._waiting:
+                break
+        await w.interrupt()
+        _feed(w, {"type": "result", "subtype": "error_during_execution", "result": "", "session_id": "s"})
+        r1 = await asyncio.wait_for(task, 3)
+        await asyncio.sleep(0.3)  # 哨兵的时间过了
+        r2, _, _ = await _send(w, "next", [init(), text("B"), result("B")])
+        return r1, r2
+
+    assert asyncio.run(go()) == ("", "B")
+
+
+def test_interrupt_while_idle_does_not_eat_next_reply():
+    """没有 send() 在等时发「停」：不能记上「被中断」，否则下一条消息的回复会被当成中断回执吞掉。"""
+    async def go():
+        w = _worker()
+        await w.interrupt()
+        assert not w._interrupted
+        r, _, _ = await _send(w, "hi", [init(), text("A"), result("A")])
+        return r
+
+    assert asyncio.run(go()) == "A"

@@ -25,6 +25,8 @@ from closecrab.core.step_format import split_channel_header  # noqa: E402
 
 APP_TEXT = "[channel: text]\n[当前时间: 2026-12-15 23:30 HKT]\n[from: CloseCrab App]\n"
 APP_VOICE = "[channel: voice]\n[当前时间: 2026-12-15 23:30 HKT]\n[from: CloseCrab App · 按住说话]\n"
+#: App 有新位置时 `livekit._inject_loc` 在时间下面插一行（2026-12-28 漏了它，App 里 /restart 不认）
+APP_LOC = "[channel: text]\n[当前时间: 2026-12-28 10:58 HKT]\n[位置: 湾仔区 香港 · 时区 Asia/Hong_Kong]\n[from: CloseCrab App]\n"
 
 
 # ── 1：剥头 ────────────────────────────────────────────────────────────
@@ -43,6 +45,7 @@ def test_split_channel_header():
     assert split_channel_header("[引用消息]\n> a\n\n停")[0] == ""
     assert split_channel_header("") == ("", "")
     assert split_channel_header(None) == ("", "")
+    assert split_channel_header(APP_LOC + "/restart") == (APP_LOC, "/restart")
 
 
 # ── 2/3：飞书接 App 那一轮 ──────────────────────────────────────────────
@@ -152,8 +155,8 @@ def test_plain_stop_without_header_unchanged():
 
 
 def test_app_commands_with_and_without_header():
-    for prefix in (APP_TEXT, APP_VOICE, ""):
-        for text, want in [("/restart", ("/restart", "")), ("/stop", ("/stop", "")),
+    for prefix in (APP_TEXT, APP_VOICE, APP_LOC, ""):
+        for text, want in [("/end", ("/end", "")), ("/restart", ("/restart", "")), ("/stop", ("/stop", "")),
                            ("/model opus", ("/model", "opus"))]:
             core = _Core()
             ch = _feishu(core)

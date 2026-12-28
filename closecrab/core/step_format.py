@@ -46,8 +46,10 @@ STEPS_MAX_BYTES = 700_000
 _OMIT_RE = re.compile(r"^⋯ 省略 (\d+) 行 ⋯$")
 
 
-#: 用户那句话前面通道加的标记：`[channel: voice]`、`[当前时间: …]`、`[from: 飞书私聊]`、`[来自 …]`。
-_USER_TAG_RE = re.compile(r"\[(?:channel|当前时间|from|来自)[^\]]*\]\s*")
+#: 用户那句话前面通道加的标记：`[channel: voice]`、`[当前时间: …]`、`[位置: …]`、`[from: 飞书私聊]`、`[来自 …]`。
+#: `[位置: …]` 是 App 有新位置时插在时间下面的（`livekit._inject_loc`）；漏了它，剥头停在那一行，
+#: App 里打的 `/restart` 第一个词成了 `[位置:`，命令一个都认不出（2026-12-28）。
+_USER_TAG_RE = re.compile(r"\[(?:channel|当前时间|位置|from|来自)[^\]]*\]\s*")
 
 
 def pure_user_text(text: str) -> str:
@@ -61,7 +63,7 @@ def pure_user_text(text: str) -> str:
 
 
 #: 开头连着的一串通道标记（只认开头，正文里出现的 `[from: …]` 不动）。
-_LEADING_TAGS_RE = re.compile(r"^(?:\s*\[(?:channel|当前时间|from|来自)[^\]]*\])+\s*")
+_LEADING_TAGS_RE = re.compile(r"^(?:\s*\[(?:channel|当前时间|位置|from|来自)[^\]]*\])+\s*")
 
 
 def split_channel_header(text: str) -> tuple[str, str]:

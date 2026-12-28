@@ -70,7 +70,7 @@ _COMMANDS: dict[str, tuple[str, ...]] = {
 _NEED_ACTIVE = frozenset({"继续"})
 
 # 跟 bot.py 里 `_pure_text` 同一套前缀，外加 System 头（dirty restart 那种）。
-_PREFIX_RE = re.compile(r"\[(?:channel|当前时间|from|来自|system)[^\]]*\]", re.I)
+_PREFIX_RE = re.compile(r"\[(?:channel|当前时间|位置|from|来自|system)[^\]]*\]", re.I)
 # 标点、符号、空白统统去掉。保留字母数字和汉字。
 _STRIP_RE = re.compile(r"[\W_]+", re.UNICODE)
 # 句末语气词（去完标点之后再去）。「了」不在里面：它是「别播了」「不要了」的一部分。

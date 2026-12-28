@@ -86,6 +86,7 @@ class ClaudeCodeWorker(Worker):
         self.sock_out: Optional[socket.socket] = None   # claude -> bot (stdout)
         self._lock = asyncio.Lock()
         self._interrupted = False
+        self._interrupt_seq = 0
         self._stderr_path: Optional[str] = None
         self._start_time: Optional[float] = None  # session 启动时间 (monotonic)
         self._start_wall: Optional[str] = None   # session 启动时间 (ISO wall clock)
@@ -378,6 +379,18 @@ class ClaudeCodeWorker(Worker):
 
     #: 两轮之间那一轮开始多久以后还没等到 `result` 就不再信它（CLI 出错没发 result 时别一直卡着）
     _BG_TURN_MAX_AGE_S = 600.0
+
+    @staticmethod
+    def _is_side_event(d: dict) -> bool:
+        """不属于主 agent 那一轮的事件：后台子 agent 的步骤（带 parent_tool_use_id）、`system/task_*` 进度。
+
+        它们在两轮之间、一轮中间都可能冒出来，不能拿来判断「CLI 是不是开了新的一轮」——
+        能判断这个的只有 `system/init` 和主 agent 自己的话。
+        """
+        t = d.get("type")
+        if t in ("assistant", "user") and d.get("parent_tool_use_id"):
+            return True
+        return t == "system" and str(d.get("subtype", "")).startswith("task_")
 
     def _bg_turn_open(self) -> bool:
         """CLI 两轮之间自己开的那一轮（后台任务通知触发）是不是还在跑、没出 `result`。"""
@@ -996,9 +1009,18 @@ class ClaudeCodeWorker(Worker):
                 suppressed_result = None
                 _SUPPRESS_GRACE_S = self._SUPPRESS_GRACE_S
 
+                # 宽限期按「截止时刻」算，不按「距上一个事件」算：后台子 agent 一直在出事件，
+                # 按后者算宽限期永远到不了（2026-12-28 10:45 卡死 14 分钟的一半原因）。
+                grace_deadline: Optional[float] = None
+
                 while True:
-                    _wait = (_SUPPRESS_GRACE_S if (suppressed_result or held_bg is not None)
-                             else self._timeout)
+                    if suppressed_result or held_bg is not None:
+                        if grace_deadline is None:
+                            grace_deadline = time.monotonic() + _SUPPRESS_GRACE_S
+                        _wait = max(0.0, grace_deadline - time.monotonic())
+                    else:
+                        grace_deadline = None
+                        _wait = self._timeout
                     try:
                         d = await asyncio.wait_for(
                             self._event_queue.get(), timeout=_wait
@@ -1016,6 +1038,13 @@ class ClaudeCodeWorker(Worker):
                             return suppressed_result
                         return f"[Timeout] Claude Code idle for {self._timeout}s (no output)"
                     if held_bg is not None:
+                        if self._is_side_event(d):
+                            # 后台子 agent 的步骤 / task_* 进度不说明 CLI 开了新一轮 —— 照旧交给两轮之间那条路，
+                            # 接着扣着等。旧代码见到任何事件就认定「后面还有一轮」，把这条消息的真回复（CLI
+                            # 把它并进了通知轮、只出一个 result）当通知轮的交给后台出口，再去等一个永远不会来的
+                            # result；子 agent 的事件源源不断，连超时都等不到（2026-12-28 10:45–11:00）。
+                            self._handle_background_event(d)
+                            continue
                         # 后面还有事件 ⇒ 扣着的那个 result 确实是通知轮自己的，交给后台出口
                         self._handle_background_event(held_bg)
                         held_bg = None
@@ -1033,7 +1062,8 @@ class ClaudeCodeWorker(Worker):
                         continue
                     if d.get("type") not in ("result",):
                         # 有新事件 = 后面还有一轮，被吞的那条确实是通知回复
-                        if suppressed_result and d.get("type") == "assistant":
+                        if (suppressed_result and d.get("type") == "assistant"
+                                and not d.get("parent_tool_use_id")):
                             suppressed_result = None
 
                     # Sentinel: reader task 退出或 interrupt()
@@ -1340,7 +1370,18 @@ class ClaudeCodeWorker(Worker):
         """
         if not self.is_alive():
             return False
-        self._interrupted = True
+        # 只有 send() 正在等结果时才记「被中断」：没人在等时记上，下一条消息的第一个 result
+        # 会被当成中断回执吞掉。CLI 自己在跑两轮之间那一轮时照样发 interrupt，它吐回的空 result
+        # 走两轮之间那条路，空文本本来就不交付。
+        if self._waiting:
+            self._interrupted = True
+            self._interrupt_seq += 1
+            seq = self._interrupt_seq
+            try:
+                asyncio.get_running_loop().call_later(
+                    self._INTERRUPT_ACK_S, self._interrupt_fallback, seq)
+            except RuntimeError:
+                pass
         # ── 软中断：发 interrupt control_request，进程保活 ──
         if self.sock_in:
             try:
@@ -1371,6 +1412,26 @@ class ClaudeCodeWorker(Worker):
             pass
         log.info(f"Claude session hard-interrupted (session_id preserved): {self._session_id}")
         return True
+
+    #: 软中断发出去多久还没等到 CLI 的回执 result，就由 BotCore 这边直接结束 send()
+    _INTERRUPT_ACK_S = 5.0
+
+    def _interrupt_fallback(self, seq: int) -> None:
+        """软中断发出 `_INTERRUPT_ACK_S` 秒后 send() 还在等：塞一个 `_interrupted` 哨兵让它返回。
+
+        CLI 只在**有一轮在跑**时才对 interrupt 回一个 result。send() 若在等一个 CLI 根本没在跑的轮次
+        （比如上面那种把回复错交给后台出口之后），interrupt 石沉大海，「停」怎么发都不停，
+        只能 /restart（2026-12-28 10:52–10:59 连发 5 次停都没用）。哨兵保证「停」一定能把这一轮结束掉，
+        进程照样保活。
+        """
+        if seq != self._interrupt_seq or not self._interrupted or not self._waiting:
+            return
+        log.warning(f"Soft interrupt not acknowledged by CLI within {self._INTERRUPT_ACK_S}s "
+                    f"-- ending send() locally (proc warm)")
+        try:
+            self._event_queue.put_nowait({"type": "_interrupted"})
+        except Exception:
+            pass
 
     @staticmethod
     def _reap(proc: Optional[subprocess.Popen]) -> None:

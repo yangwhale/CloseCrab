@@ -49,6 +49,10 @@ def test_default_spares_background_tasks():
     w = _worker()
     assert asyncio.run(w.interrupt()) is True
     assert _last_request(w) == {"subtype": "interrupt", "spare_background_tasks": True}
+    # 没有 send() 在等：不记「被中断」（否则下一条消息的回复会被当成中断回执吞掉，2026-12-28）
+    assert w._interrupted is False
+    w._waiting = True
+    assert asyncio.run(w.interrupt()) is True
     assert w._interrupted is True
 
 
