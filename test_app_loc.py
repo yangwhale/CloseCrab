@@ -38,3 +38,28 @@ def test_rpc_then_next_message_only(monkeypatch):
     assert "[位置: 西贡 桥咀洲" in m1.content and "[位置:" not in m2.content
     bad = types.SimpleNamespace(caller_identity="someone", payload="{}")
     assert json.loads(asyncio.run(lk._rpc_loc(bad)))["ok"] is False
+
+
+def test_same_place_not_reinjected(monkeypatch):
+    """地名没变时 App 重连 / 定时 / 别的设备再调 cc.loc：不再插（Chris 12-28 11:18「何必每次都发」）；变了才插。"""
+    lk = L.LiveKitChannel.__new__(L.LiveKitChannel)
+    lk._core = types.SimpleNamespace(session_key=lambda: "u")
+    monkeypatch.setattr(L, "_app_sender_ok", lambda who: True)
+
+    def loc(name):
+        asyncio.run(lk._rpc_loc(types.SimpleNamespace(
+            caller_identity="a", payload=json.dumps({"name": name, "tz": "Asia/Hong_Kong"}))))
+
+    def msg():
+        return lk._make_msg("[channel: text]\n[当前时间: x]\n[from: CloseCrab App]\nhi", "hi",
+                            voice=False, source="closecrab-app").content
+
+    loc("湾仔区 香港")
+    assert "[位置: 湾仔区" in msg()
+    for _ in range(3):
+        loc("湾仔区 香港")
+        assert "[位置:" not in msg()
+    loc("中西区 香港")
+    assert "[位置: 中西区" in msg()
+    loc("湾仔区 香港")  # 回到原地也算变了
+    assert "[位置: 湾仔区" in msg()

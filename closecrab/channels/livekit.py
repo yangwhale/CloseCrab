@@ -951,8 +951,15 @@ class LiveKitChannel(Channel):
         loc = _parse_loc(str(getattr(data, "payload", "") or ""))
         if loc is None:
             return _json.dumps({"ok": False, "error": "bad_request"})
+        # 跟上次交给 bot 的位置一样就不再插：App 每次重连、每隔半小时、几台设备各自都会调 cc.loc，
+        # 地名没变也照调；上下文里已经有了，再插一行纯属浪费（Chris 12-28 11:18）。
+        line = _loc_line(loc)
+        if line == getattr(self, "_loc_last_line", None):
+            self._loc_pending = None
+            log.info("App 位置未变 (from=…%s)，不再插: %s", caller[-8:], line)
+            return _json.dumps({"ok": True})
         self._loc_pending = loc
-        log.info("App 位置更新 (from=…%s): %s", caller[-8:], _loc_line(loc))
+        log.info("App 位置更新 (from=…%s): %s", caller[-8:], line)
         return _json.dumps({"ok": True})
 
     async def _rpc_turn_stop(self, data) -> str:  # noqa: ANN001
@@ -1225,6 +1232,8 @@ class LiveKitChannel(Channel):
     def _make_msg(self, content: str, display_text: str, *, voice: bool, source: str,
                   app_line: str = "") -> UnifiedMessage:
         loc, self._loc_pending = getattr(self, "_loc_pending", None), None
+        if loc:
+            self._loc_last_line = _loc_line(loc)
         msg = UnifiedMessage(
             channel_type="livekit",
             user_id=self._core.session_key(),
