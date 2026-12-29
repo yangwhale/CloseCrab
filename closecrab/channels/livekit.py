@@ -1020,16 +1020,17 @@ class LiveKitChannel(Channel):
 
     # ── A2UI 卡片（`<ask-form>` / `<confirm-action>`，closecrab/ui/） ─────────────
 
-    def push_ui(self, sid: str, hold: bool = False) -> bool:
+    def push_ui(self, sid: str) -> bool:
         """【任意线程】BotCore 建好一张卡后调：等这一轮回复进了影子，再把卡片记成影子里的一行、经 `cc.ui` 推给所有 App
-        （`app_ui.enqueue_new_card`）。`hold=True`：记影子但先不推，等 `release_ui`（语音念到它）。"""
+        （`app_ui.enqueue_new_card`）。"""
         from ..ui.store import get_store
-        app_ui.enqueue_new_card(get_store(getattr(self._core, "bot_name", None)), sid, held=hold)
+        app_ui.enqueue_new_card(get_store(getattr(self._core, "bot_name", None)), sid)
         return True
 
-    def release_ui(self, sid: str) -> None:
-        """【任意线程】`push_ui(hold=True)` 的那张卡到点了（`closecrab/ui/card_timing.py`）。"""
-        app_ui.release(sid)
+    def push_ui_now(self, sid: str) -> None:
+        """【任意线程】讲课投屏分段：前一段播完，这张 show 卡现在就记影子并推（`closecrab/ui/card_timing.py`）。"""
+        from ..ui.store import get_store
+        app_ui.push_card_now(get_store(getattr(self._core, "bot_name", None)), sid)
 
     async def _rpc_ui_action(self, data) -> str:  # noqa: ANN001
         """RPC `cc.ui.action`：App 在卡片上点了按钮。入参 `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?}`。
@@ -1970,8 +1971,8 @@ class LiveKitChannel(Channel):
     async def send_files(self, user_key: str, files: list, defer_line: bool = False) -> list:
         """【BotCore 的 loop】BotCore 剥出来的 `<send-file>`（已过黑名单）：拷进附件仓库、记一行 `ccf-`、推给在线 App。
         `files` 是 `[(绝对路径, 说明[, 指定的 att id]), …]`（指定 id 的是讲课投屏，`<ui-card>` 用 `cc-file://<id>` 引用它）。
-        `defer_line=True`（配套的卡片要等语音念到才推，`closecrab/ui/card_timing.py`）：照样先拷进仓库（卡片到了
-        `cc.file.get` 立刻取得到），但 `ccf-` 那一行先不发，等 `release_files` —— 免得图比讲到它早出现在聊天里。
+        `defer_line=True`（讲课投屏分段：配套的 show 卡要等前一段播完才推，`closecrab/ui/card_timing.py`）：照样先拷进
+        仓库（卡片到了 `cc.file.get` 立刻取得到），但 `ccf-` 那一行先不发，等 `release_files` —— 紧挨在卡片前面出。
         返回登记成功的 atts（测试用）。"""
         loop = asyncio.get_running_loop()
         atts = []

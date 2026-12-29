@@ -40,9 +40,9 @@ class UITags:
     confirms: list = field(default_factory=list)
     #: 每个 `<ui-card>` 的 JSON（同上，失败是 `str`）
     cards: list = field(default_factory=list)
-    #: 每个 `<ui-card>` **前面**的正文（剥掉卡片标签后的原文前缀，跟 `cards` 一一对应）——
-    #: 语音按位置推卡用（`closecrab/ui/card_timing.py`：卡片挂到念到它的那一批 TTS 上）
-    card_prefixes: list = field(default_factory=list)
+    #: 每个 `<ui-card>` 在**原文**里的 `(起, 止)`（跟 `cards` 一一对应）——讲课投屏按 show 卡切段用
+    #: （`split_at`，`closecrab/ui/card_timing.py`）
+    card_spans: list = field(default_factory=list)
 
     @property
     def found(self) -> bool:
@@ -75,9 +75,7 @@ def extract_ui_tags(text: str) -> UITags:
         hit = True
         kind = m.group(1).lower()
         if kind == "ui-card":
-            pre = text[:m.start()]
-            pre = _SINGLE.sub("", _PAIRED.sub("", pre))
-            out.card_prefixes.append(pre)
+            out.card_spans.append((m.start(), m.end()))
         {"ask-form": out.forms, "confirm-action": out.confirms, "ui-card": out.cards}[kind].append(_load(m.group(2)))
         return ""
 
@@ -85,9 +83,24 @@ def extract_ui_tags(text: str) -> UITags:
     s, n = _SINGLE.subn("", s)
     if not (hit or n):
         return out
-    s = re.sub(r"[ \t]+\n", "\n", s)
-    out.text = re.sub(r"\n{3,}", "\n\n", s).strip()
+    out.text = _tidy(s)
     return out
+
+
+def _tidy(s: str) -> str:
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+def split_at(text: str, spans: list) -> list:
+    """按给定的卡片位置（`card_spans` 里挑出来的，按先后）把原文切成 `len(spans) + 1` 段，每段剥掉所有卡片标签、
+    收拾空白（同 `extract_ui_tags`）。段可能是空串（卡片在开头 / 结尾 / 两张卡挨着）。"""
+    out, pos = [], 0
+    for a, b in spans:
+        out.append(text[pos:a])
+        pos = b
+    out.append(text[pos:])
+    return [_tidy(_SINGLE.sub("", _PAIRED.sub("", t))) for t in out]
 
 
 def strip_ui_tags(text: str) -> str:

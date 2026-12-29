@@ -136,10 +136,6 @@ class SynthJob:
         self.missing_text = ""    # 没合成出来、轮到时要接着合成的文字（空＝没缺或不知道缺哪）
         self.missing_from = 0     # missing_text 从（切批后的）第几个字开始
         self.incomplete = False   # 被截断了，但合成函数没报切批，不知道缺哪 —— 补不了，这段不推 App
-        # 每批从第几个字节开始（卡片按播放时机推用，`closecrab/ui/card_timing.py`）
-        self.plan_ver = 0         # 每 `set_plan` 一次 +1（断点续合成会重新切批）
-        self.plan_base = 0        # 这次切批时已有的字节数（第 0 批的开头）
-        self.piece_end_bytes: dict[int, int] = {}
 
     # ── 写（合成任务那边） ──
     def _add(self, pcm: bytes) -> None:
@@ -159,9 +155,6 @@ class SynthJob:
         self.pieces = [str(x) for x in pieces]
         self.done_pieces = 0
         self.done_nbytes = self._nbytes
-        self.plan_ver += 1
-        self.plan_base = self._nbytes
-        self.piece_end_bytes = {}
         self.beat(f"切成 {len(self.pieces)} 批")
 
     def piece_done(self, i: int, pending: int = 0) -> None:
@@ -169,19 +162,7 @@ class SynthJob:
             return
         self.done_pieces = max(self.done_pieces, min(i + 1, len(self.pieces)))
         self.done_nbytes = self._nbytes + max(0, pending)
-        self.piece_end_bytes[i] = self.done_nbytes
         self.beat(f"批 #{i + 1}/{len(self.pieces)} 交完")
-
-    def piece_start_s(self, i: int) -> float | None:
-        """第 i 批（0 起）在这段音频里从第几秒开始；它前面的批还没合成完 ⇒ None。
-        并进下一批的那批（太短、0 字节）没有自己的 `piece_done`，它的开头就是下一批的开头 —— 前面的批都交完
-        （`done_pieces >= i`）就算得出来。"""
-        if self.pieces is None or i < 0:
-            return None
-        if i > 0 and self.done_pieces < i:
-            return None
-        ends = [b for j, b in self.piece_end_bytes.items() if j < i]
-        return max([self.plan_base] + ends) / BYTES_PER_SEC
 
     def _trim(self, n: int) -> None:
         """只留前 n 字节（截断时丢掉没念完的半批：续上时从这一批开头重念）。"""

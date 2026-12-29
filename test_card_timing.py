@@ -1,9 +1,9 @@
-"""`<ui-card>` 跟着语音播放的进度弹出（2026-12-29，Chris 18:28：「一边讲一边把图发出来，两个得配套」）。
+"""讲课投屏分段（2026-12-29 Chris 20:24：一段讲稿里插了两张卡就是两节，拆开依次发）。
 
-- 正文里三张卡分别挂到第 1、3、5 批：按播放位置依次推出，没到那一批不推
-- 打断 / 跳过 / 这段结束：剩下的卡一次补推，不丢
-- 没有语音（不念 / 没进播放器 / 开关关了）：回复一出来一次推完
-- 影子顺序：卡片行按正文顺序排在这一轮回复后面；到点推时换新 seq，oseq 不变
+- 回复带 2 张 show 卡 → 3 段：每段各自一个 fid、各自交给播放器（文字先不推），影子顺序「段1、卡1、段2、卡2、段3」
+- 卡 k 在段 k 播完时推（跟着它的配套附件行），段 k+1 的文字紧跟其后
+- 跳过 / 停止：后面还排着的段标成跳过；它们的文字、卡片、附件照样按顺序落影子、推 App
+- 开关关 / 不念 / 没进播放器：整段一个气泡，卡片一次推完（老行为）；文字通道（飞书）不拆
 - `/cardsync on|off|status`：切开关、写回 Firestore
 """
 from __future__ import annotations
@@ -22,12 +22,9 @@ from closecrab.core.types import UnifiedMessage  # noqa: E402
 from closecrab.ui import card_timing  # noqa: E402
 from test_a2ui_cards import _core, store  # noqa: E402,F401
 
-SENT = ["[warmly] 第一句先讲这一节要解决什么问题，咱们从头慢慢来说清楚。",
-        "第二句讲为什么原来的办法不够用，瓶颈到底卡在什么地方上面。",
-        "第三句讲新办法的核心想法，其实就是把一件事拆成两步来做完。",
-        "第四句讲拆开以后每一步各自要花多少时间，以及能不能并行跑。",
-        "第五句讲实测出来的数字，跟我们事先估算的结果基本上对得上。",
-        "第六句收个尾，说说下一节要接着讲的内容是什么，先预告一下。"]
+S1 = "[warmly] 第一节先讲这一节要解决什么问题，咱们从头慢慢来说清楚。"
+S2 = "[calmly] 第二节讲为什么原来的办法不够用，瓶颈到底卡在什么地方。"
+S3 = "[casually] 第三节收个尾，说说下一节要接着讲的内容是什么。"
 
 
 def _show(n: int) -> str:
@@ -35,33 +32,28 @@ def _show(n: int) -> str:
     return "<ui-card>" + json.dumps(spec, ensure_ascii=False) + "</ui-card>"
 
 
-# 卡 1 在第 1 句之前（第 1 批）、卡 2 在第 2、3 句之间（第 3 批）、卡 3 在第 4、5 句之间（第 5 批）
-REPLY = (_show(1) + SENT[0] + SENT[1] + "\n" + _show(2) + SENT[2] + SENT[3] + _show(3) + SENT[4] + SENT[5])
+CHECK = '<ui-card>{"template":"checklist","data":{"title":"待办","items":["a"]}}</ui-card>'
+REPLY = S1 + "\n" + _show(1) + "\n" + S2 + CHECK + _show(2) + S3
 
 
-class _TimedApp:
+class _App:
     def __init__(self):
-        self.pushed: list[str] = []         # 立刻推的
-        self.held: list[str] = []           # 记影子、先不推的
-        self.released: list[str] = []       # 到点推的（按顺序）
+        self.pushed: list[str] = []         # 老路（push_ui，等回复进影子）
+        self.now: list[str] = []            # 分段：前一段播完时推的
+        self.files: list[str] = []
 
-    def push_ui(self, sid, hold=False):
-        (self.held if hold else self.pushed).append(sid)
+    def push_ui(self, sid):
+        self.pushed.append(sid)
         return True
 
-    def release_ui(self, sid):
-        self.released.append(sid)
+    def push_ui_now(self, sid):
+        self.now.append(sid)
 
+    def release_files(self, ids):
+        self.files += list(ids)
 
-class _Job:
-    """`tts_pipeline.SynthJob` 的替身：六批，每批 10 秒。"""
-
-    def __init__(self, pieces, sec=10.0):
-        self.pieces, self.plan_ver, self.finished, self._sec = list(pieces), 1, False, sec
-        self.done_pieces = 0
-
-    def piece_start_s(self, i):
-        return i * self._sec if i <= self.done_pieces else None
+    async def on_bot_speech(self, *a, **k):
+        self.spoke = (a, k)
 
 
 @pytest.fixture(autouse=True)
@@ -71,178 +63,162 @@ def _clean():
     card_timing.reset_for_tests()
 
 
-def _held(core, uk="u"):
-    return core._take_held_cards(uk)
-
-
-def test_three_cards_follow_batches_1_3_5(store):  # noqa: F811
-    app = _TimedApp()
-    core = _core([app])
-    out, _ = core.dispatch_ui(REPLY, "u", timed=True)
-    assert "ui-card" not in out and app.pushed == [] and len(app.held) == 3
-    cards = _held(core)
-    assert [c.sid for c in cards] == app.held
-    job = _Job(SENT)
-    assert [card_timing.batch_index(c.anchor, job.pieces) for c in cards] == [0, 2, 4]
-    card_timing.bind("f1", cards)
-    job.done_pieces = 6
-    card_timing.tick("f1", 0.0, job)
-    assert app.released == [app.held[0]]                       # 开播：第 1 批的卡
-    card_timing.tick("f1", 15.0, job)
-    assert app.released == [app.held[0]]                       # 第 2 批中间：第 3 批的卡还没到
-    card_timing.tick("f1", 19.8, job)
-    assert app.released == app.held[:2]                        # 离第 3 批开头 0.3 秒内就推
-    card_timing.tick("f1", 39.0, job)
-    assert app.released == app.held[:2]
-    card_timing.tick("f1", 40.0, job)
-    assert app.released == app.held                            # 第 5 批
-    assert not card_timing.pending("f1")
-    assert card_timing.finish("f1") == 0                       # 都推过了，结束时不重推
-
-
-def test_batch_not_synthesized_yet_waits(store):  # noqa: F811
-    app = _TimedApp()
-    core = _core([app])
-    core.dispatch_ui(REPLY, "u", timed=True)
-    card_timing.bind("f2", _held(core))
-    job = _Job(SENT)
-    job.done_pieces = 2                                        # 第 3 批开头已知（前两批交完）、第 5 批还不知道
-    card_timing.tick("f2", 100.0, job)
-    assert app.released == app.held[:2]
-    job.done_pieces = 4
-    card_timing.tick("f2", 100.0, job)
-    assert app.released == app.held
-
-
-def test_interrupt_flushes_remaining(store):  # noqa: F811
-    app = _TimedApp()
-    core = _core([app])
-    core.dispatch_ui(REPLY, "u", timed=True)
-    card_timing.bind("f3", _held(core))
-    job = _Job(SENT)
-    job.done_pieces = 6
-    card_timing.tick("f3", 5.0, job)
-    assert app.released == app.held[:1]
-    assert card_timing.finish("f3", "打断") == 2               # 打断：剩下两张一次补推
-    assert app.released == app.held
-    card_timing.tick("f3", 50.0, job)                          # 之后再来的进度不会重推
-    assert app.released == app.held
-
-
-def test_sidecar_play_job_end_flushes(store, monkeypatch):  # noqa: F811
-    """`_play_job` 收尾（不管播完还是被打断）都调 `_finish_cards`；被丢掉的段（`_drop_item`）也一样。"""
-    import inspect
-    from closecrab.voice import discord_voice_sidecar as dvs
-    src = inspect.getsource(dvs._play_job)
-    assert "_start_card_watch(job)" in src and "_stop_card_watch(card_task" in src
-    assert "_finish_cards(fid, \"合成失败\")" in src
-    assert "_finish_cards(item.fid" in inspect.getsource(dvs._drop_item)
-    assert "_finish_cards(_it.fid" in inspect.getsource(dvs._drain_speak_queue)
-    app = _TimedApp()
-    core = _core([app])
-    core.dispatch_ui(REPLY, "u", timed=True)
-    card_timing.bind("f4", _held(core))
-    dvs._stop_card_watch(None, "f4", "打断")
-    assert app.released == app.held
-
-
-def test_card_watch_ticks_with_playback_progress(store, monkeypatch):  # noqa: F811
-    from closecrab.voice import discord_voice_sidecar as dvs, playback
-    app = _TimedApp()
-    core = _core([app])
-    core.dispatch_ui(REPLY, "u", timed=True)
-    card_timing.bind("f5", _held(core))
-    job = _Job(SENT)
-    job.fid, job.done_pieces = "f5", 6
-    pos = {"t": 0.0}
-    monkeypatch.setattr(playback, "progress", lambda: (pos["t"], 60.0, True, "f5"))
-    monkeypatch.setattr(dvs, "_CARD_TICK_S", 0.01)
-
-    async def go():
-        task = dvs._start_card_watch(job)
-        assert task is not None
-        for t in (0.0, 25.0, 45.0):
-            pos["t"] = t
-            await asyncio.sleep(0.05)
-        await asyncio.wait_for(task, 1.0)
-    asyncio.new_event_loop().run_until_complete(go())
-    assert app.released == app.held
-
-
-# ── 没有语音：一次推完 ───────────────────────────────────────────────────
-
-def test_not_timed_pushes_all_at_once(store):  # noqa: F811
-    app = _TimedApp()
-    core = _core([app])
-    core.dispatch_ui(REPLY, "u", timed=False)
-    assert len(app.pushed) == 3 and app.held == [] and _held(core) == []
-
-
 def _msg(speech):
     return UnifiedMessage(channel_type="feishu", user_id="u", content="x", reply=None,
-                          metadata={"speech": speech} if speech else {})
+                          metadata={"speech": speech, "turn_log": "log-1"} if speech else {})
 
 
-def test_switch_off_means_push_at_once(store):  # noqa: F811
-    app = _TimedApp()
+class _VC:
+    def __init__(self, route="player"):
+        self.route, self.calls = route, []
+
+    def say_route(self, text, fid="", **k):
+        self.calls.append(dict(text=text, fid=fid, **k))
+        return self.route
+
+    def live_listeners(self):
+        return {"livekit": True}
+
+
+def _patch_vc(monkeypatch, vc):
+    from closecrab.voice import bot_voice_client
+    monkeypatch.setattr(bot_voice_client, "get_client", lambda: vc)
+
+
+def _published(monkeypatch):
+    """段文字推 App 走 `livekit_out.publish_reply_text`：记下顺序。"""
+    from closecrab.voice import livekit_out
+    got: list = []
+    monkeypatch.setattr(livekit_out, "publish_reply_text",
+                        lambda text, fid, source="voice", **k: got.append((fid, text, k)))
+    return got
+
+
+# ── 切段 ──────────────────────────────────────────────────────────────────
+
+def test_dispatch_splits_at_show_cards_only(store):  # noqa: F811
+    app = _App()
     core = _core([app])
-    assert core.cards_timed(_msg("voice")) is True             # 默认开
+    out, _ = core.dispatch_ui(REPLY, "u", timed=True)
+    assert "ui-card" not in out and S1 in out and S2 in out and S3 in out      # 返回的整条正文（飞书用）不拆
+    plan = core._take_held_cards("u")
+    assert len(app.pushed) == 1 and app.pushed[0] not in [c.sid for c in plan.cards]   # checklist 照旧立刻推
+    kinds = [type(x).__name__ for x in plan.items]
+    assert kinds == ["str", "_HeldCard", "str", "_HeldCard", "str"]
+    assert plan.items[0] == S1 and plan.items[2] == S2 and plan.items[4] == S3
+    assert [c.att for c in plan.cards] == ["ls0001aa", "ls0002aa"] and app.now == []
+
+
+def test_switch_off_or_not_voice_pushes_all_at_once(store):  # noqa: F811
+    app = _App()
+    core = _core([app])
+    assert core.cards_timed(_msg("voice")) is True                             # 默认开
     assert core.cards_timed(_msg("summary")) is False and core.cards_timed(_msg(None)) is False
-    core._card_sync = False                                    # 关掉
+    core._card_sync = False
     assert core.cards_timed(_msg("voice")) is False
     core.dispatch_ui(REPLY, "u", timed=core.cards_timed(_msg("voice")))
-    assert len(app.pushed) == 3 and app.held == []
+    assert len(app.pushed) == 3 and core._take_held_cards("u") is None
 
 
-def test_speak_reply_not_spoken_releases(store, monkeypatch):  # noqa: F811
-    """挂着的卡：这一轮不念（文字模式）/ 没进播放器（没有语音出口）都一次推完。"""
-    app = _TimedApp()
+# ── 分段念 ────────────────────────────────────────────────────────────────
+
+def _speak(core, msg, result="整条"):
+    return asyncio.new_event_loop().run_until_complete(core.speak_reply(msg, result))
+
+
+def test_three_segments_each_own_fid_and_cards_between(store, monkeypatch):  # noqa: F811
+    app = _App()
     core = _core([app])
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    pub = _published(monkeypatch)
+    core.dispatch_ui(REPLY, "u", timed=True)
+    assert _speak(core, _msg("voice")) == "player"
+    # 三段各自交给播放器：各自的 fid，文字先不推，飞书进度卡只挂第一段
+    assert [c["text"] for c in vc.calls] == [S1, S2, S3]
+    fids = [c["fid"] for c in vc.calls]
+    assert len(set(fids)) == 3 and all(fids)
+    assert all(c["publish_text"] is False for c in vc.calls)
+    assert [c["feishu_card"] for c in vc.calls] == [True, False, False]
+    assert [c["display"] for c in vc.calls] == [S1, S2, S3]
+    # 开始：只出段 1 的文字
+    assert [p[0] for p in pub] == fids[:1] and app.now == []
+    assert pub[0][2] == {"log": "log-1", "queued": True}
+    # 段 1 播完：卡 1（先附件行）→ 段 2 的文字
+    card_timing.finish(fids[0])
+    assert app.files == ["ls0001aa"] and len(app.now) == 1 and [p[0] for p in pub] == fids[:2]
+    card_timing.finish(fids[1])
+    assert len(app.now) == 2 and [p[0] for p in pub] == fids
+    card_timing.finish(fids[2])
+    assert not card_timing._bound and len(app.pushed) == 1                   # checklist 只在开头推过一次
 
-    async def go():
-        core.dispatch_ui(REPLY, "u", timed=True)
-        assert await core.speak_reply(_msg(None), "正文") == ""
-        assert app.released == app.held
-        app.released.clear()
-        app.held.clear()
 
-        class VC:
-            def say_route(self, *a, **k):
-                return ""                                      # 一个语音出口都不在线
-        from closecrab.voice import bot_voice_client
-        monkeypatch.setattr(bot_voice_client, "get_client", lambda: VC())
-        core.dispatch_ui(REPLY, "u", timed=True)
-        assert await core.speak_reply(_msg("voice"), "[warmly] 正文") == ""
-        assert app.released == app.held and not card_timing._bound
-    asyncio.new_event_loop().run_until_complete(go())
-
-
-def test_speak_reply_player_binds_by_fid(store, monkeypatch):  # noqa: F811
-    app = _TimedApp()
+def test_skip_returns_rest_and_flushes_in_order(store, monkeypatch):  # noqa: F811
+    app = _App()
     core = _core([app])
-    seen = {}
-
-    class VC:
-        def say_route(self, text, fid="", **k):
-            seen["fid"] = fid
-            seen["bound"] = card_timing.pending(fid)            # 交给播放器之前已经登记好
-            return "player"
-
-        def live_listeners(self):
-            return {"livekit": True}
-    from closecrab.voice import bot_voice_client
-    monkeypatch.setattr(bot_voice_client, "get_client", lambda: VC())
-
-    async def go():
-        core.dispatch_ui(REPLY, "u", timed=True)
-        assert await core.speak_reply(_msg("voice"), "[warmly] 正文") == "player"
-    asyncio.new_event_loop().run_until_complete(go())
-    assert seen["bound"] and app.released == []                # 等播放进度
-    assert card_timing.finish(seen["fid"]) == 3 and app.released == app.held
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    pub = _published(monkeypatch)
+    core.dispatch_ui(REPLY, "u", timed=True)
+    _speak(core, _msg("voice"))
+    fids = [c["fid"] for c in vc.calls]
+    assert card_timing.finish(fids[0], "跳过", stop=True) == fids[1:]          # 后面两段让播放器别再出声
+    assert len(app.now) == 1 and [p[0] for p in pub] == fids[:2]
+    card_timing.finish(fids[1], "这段不播了", stop=True)                        # 轮到时被丢：照样往下放
+    card_timing.finish(fids[2], "这段不播了", stop=True)
+    assert len(app.now) == 2 and [p[0] for p in pub] == fids and not card_timing._bound
 
 
-def test_unclaimed_cards_expire(store, monkeypatch):  # noqa: F811
-    app = _TimedApp()
+def test_barge_in_out_of_order_finishes(store, monkeypatch):  # noqa: F811
+    """barge-in 清队列时后面几段先 finish、当前段后 finish：按顺序等，当前段一结束一口气放完。"""
+    app = _App()
+    core = _core([app])
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    pub = _published(monkeypatch)
+    core.dispatch_ui(REPLY, "u", timed=True)
+    _speak(core, _msg("voice"))
+    fids = [c["fid"] for c in vc.calls]
+    card_timing.finish(fids[1], "打断，队列清空")
+    card_timing.finish(fids[2], "打断，队列清空")
+    assert app.now == [] and [p[0] for p in pub] == fids[:1]
+    assert card_timing.finish(fids[0], "打断", stop=True) == []
+    assert len(app.now) == 2 and [p[0] for p in pub] == fids
+
+
+def test_max_hold_flushes(store, monkeypatch):  # noqa: F811
+    app = _App()
+    core = _core([app])
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    pub = _published(monkeypatch)
+    monkeypatch.setattr(card_timing, "MAX_HOLD_S", 0.05)
+    core.dispatch_ui(REPLY, "u", timed=True)
+    _speak(core, _msg("voice"))
+    import time
+    time.sleep(0.3)
+    assert len(app.now) == 2 and len(pub) == 3 and not card_timing._bound
+
+
+def test_not_spoken_or_no_player_falls_back(store, monkeypatch):  # noqa: F811
+    """不念（文字模式）/ 播放器没收下：卡片走老路一次推完，整段念一次。"""
+    app = _App()
+    core = _core([app])
+    core.dispatch_ui(REPLY, "u", timed=True)
+    assert _speak(core, _msg(None)) == ""
+    assert len(app.pushed) == 3 and app.now == [] and app.files == ["ls0001aa", "ls0002aa"]
+    app.pushed.clear()
+    app.files.clear()
+    vc = _VC(route="")
+    _patch_vc(monkeypatch, vc)
+    core.dispatch_ui(REPLY, "u", timed=True)
+    assert _speak(core, _msg("voice"), "[warmly] 整条回复") == ""
+    assert len(app.pushed) == 3 and app.now == [] and not card_timing._bound
+    assert [c["text"] for c in vc.calls] == [S1, "[warmly] 整条回复"]          # 第一段没收下 → 退回整段念
+
+
+def test_unclaimed_plan_expires(store, monkeypatch):  # noqa: F811
+    app = _App()
     core = _core([app])
     monkeypatch.setattr(type(core), "_CARD_CLAIM_S", 0.02)
 
@@ -250,7 +226,54 @@ def test_unclaimed_cards_expire(store, monkeypatch):  # noqa: F811
         core.dispatch_ui(REPLY, "u", timed=True)
         await asyncio.sleep(0.1)
     asyncio.new_event_loop().run_until_complete(go())
-    assert app.released == app.held and _held(core) == []
+    assert len(app.pushed) == 3 and core._take_held_cards("u") is None
+
+
+def test_adjacent_cards_and_trailing_card(store, monkeypatch):  # noqa: F811
+    """两张卡挨着、卡在最后：空段不占 fid；卡片按顺序挂在前一段后面，最后一段播完一起出。飞书只收到一次「在播」。"""
+    app = _App()
+    core = _core([app])
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    pub = _published(monkeypatch)
+    core.dispatch_ui(S1 + _show(1) + _show(2) + S3 + _show(3), "u", timed=True)
+    _speak(core, _msg("voice"))
+    fids = [c["fid"] for c in vc.calls]
+    assert [c["text"] for c in vc.calls] == [S1, S3]
+    assert app.spoke[1]["fid"] == fids[0]
+    card_timing.finish(fids[0])
+    assert len(app.now) == 2 and [p[0] for p in pub] == fids
+    card_timing.finish(fids[1])
+    assert len(app.now) == 3 and not card_timing._bound
+
+
+# ── 播放器那一侧 ──────────────────────────────────────────────────────────
+
+def test_sidecar_skip_marks_only_queued_rest(monkeypatch):
+    import inspect
+    from closecrab.voice import discord_voice_sidecar as dvs
+    src = inspect.getsource(dvs._play_job)
+    assert "_finish_cards(fid, \"合成失败\")" in src and "stop=bool(_tts_interrupted or stopped)" in src
+    assert "stop=True" in inspect.getsource(dvs._drop_item)
+    assert "_finish_cards(_it.fid" in inspect.getsource(dvs._drain_speak_queue)
+    assert not hasattr(dvs, "_card_watch") and not hasattr(dvs, "_CARD_TICK_S")
+    hit = []
+    ch = card_timing.bind([card_timing.Step(emit=lambda f=f: hit.append(f), fid=f) for f in ("a", "b", "c")])
+    card_timing.start(ch)
+    q = asyncio.Queue()
+    q.put_nowait(types.SimpleNamespace(fid="b"))
+    monkeypatch.setattr(dvs, "_speak_queue", q)
+    monkeypatch.setattr(dvs, "_skip_fids", {})
+    dvs._finish_cards("a", "跳过", stop=True)
+    assert set(dvs._skip_fids) == {"b"}                                       # c 不在队列里：不标（否则会挡住以后重播）
+    assert hit == ["a", "b"]
+
+
+def test_stream_speak_text_can_defer_text(monkeypatch):
+    import inspect
+    from closecrab.voice import discord_voice_sidecar as dvs
+    src = inspect.getsource(dvs.stream_speak_text)
+    assert "if publish_text:" in src and "feishu_card and" in src
 
 
 # ── /cardsync ─────────────────────────────────────────────────────────────
@@ -293,7 +316,7 @@ def test_cardsync_command_persists(store):  # noqa: F811
     asyncio.new_event_loop().run_until_complete(go())
 
 
-# ── 影子顺序 ──────────────────────────────────────────────────────────────
+# ── 真影子：顺序和附件行 ──────────────────────────────────────────────────
 
 from test_app_files import room, shadow  # noqa: E402,F401
 
@@ -313,57 +336,6 @@ def lk_env(tmp_path, monkeypatch, room, shadow):  # noqa: F811
     reset_store_for_tests(None)
 
 
-def test_shadow_order_follows_text(lk_env, room, shadow):  # noqa: F811
-    from closecrab.voice import app_chat_shadow as S, app_ui
-    from test_a2ui_livekit import _ui_texts
-    env, _s = lk_env
-    out, _ = env.core.dispatch_ui(REPLY, "u", timed=True)
-    cards = env.core._take_held_cards("u")
-    assert len(cards) == 3
-    S.record("ccr-lec1", "bot", "voice", out)                    # 播放器收下这段回复（文字先进影子）
-    app_ui.flush_pending_for_tests()
-    assert _ui_texts(room) == []                                  # 记进影子了，但一张都没推
-    reply = shadow.get_line("ccr-lec1")
-    lines = [r for r in shadow.since(0)["lines"] if r["id"].startswith("cck-")]
-    assert len(lines) == 3
-    assert [r["ui"]["sid"] for r in lines] == [c.sid for c in cards]          # 正文顺序
-    assert all(r["oseq"] > reply["oseq"] for r in lines)
-    assert [r["oseq"] for r in lines] == sorted(r["oseq"] for r in lines)
-    before = {r["ui"]["sid"]: dict(r) for r in lines}
-    # 中间来了一条别的（下一轮的回复）：之后推的卡位置不动（oseq 不变）、seq 换新（增量补拉拿得到）
-    S.record("ccr-next", "bot", "voice", "下一段")
-    card_timing.bind("flec", cards)
-    job = _Job(SENT)
-    job.done_pieces = 6
-    for t in (0.0, 20.0, 40.0):
-        card_timing.tick("flec", t, job)
-    sent = _ui_texts(room)
-    assert [a["cc.sid"] for _, _, _, a in sent] == [c.sid for c in cards]     # 按播放顺序推
-    nxt = shadow.get_line("ccr-next")
-    for _, _, _, a in sent:
-        row = shadow.get_line(a["lk.segment_id"])
-        b = before[a["cc.sid"]]
-        assert row["oseq"] == b["oseq"] < nxt["oseq"] and row["seq"] > nxt["seq"] and row["trev"] == b["trev"]
-        assert a["cc.oseq"] == str(b["oseq"])
-    got = [r["id"] for r in shadow.latest()["lines"]]
-    assert got.index("ccr-lec1") < got.index(sent[0][3]["lk.segment_id"]) < got.index("ccr-next")
-
-
-def test_release_before_shadow_record_pushes_on_record(lk_env, room, shadow):  # noqa: F811
-    """卡在第一批：开播比「回复进影子后安静 0.8 秒」还早 —— 记影子时直接推。"""
-    from closecrab.voice import app_chat_shadow as S, app_ui
-    from test_a2ui_livekit import _ui_texts
-    env, _s = lk_env
-    out, _ = env.core.dispatch_ui(_show(1) + SENT[0], "u", timed=True)
-    (c,) = env.core._take_held_cards("u")
-    c.release()
-    assert _ui_texts(room) == []
-    S.record("ccr-lec2", "bot", "voice", out)
-    app_ui.flush_pending_for_tests()
-    (_, _, _, a), = _ui_texts(room)
-    assert a["cc.sid"] == c.sid
-
-
 @pytest.fixture
 def af_store(tmp_path, monkeypatch):
     from closecrab.voice import app_files as AF
@@ -373,38 +345,50 @@ def af_store(tmp_path, monkeypatch):
     AF.configure("", start_pruner=False)
 
 
-def test_paired_send_file_line_waits_for_card(lk_env, room, shadow, af_store, tmp_path):  # noqa: F811
-    """讲课投屏那一对 `<send-file id=X>` ＋ `<ui-card src=cc-file://X>`：附件先拷进仓库（`cc.file.get` 取得到），
-    聊天里的附件行（`ccf-`）等卡片到点才发、紧挨在卡片前面；没配对的附件照旧立刻发。"""
-    from closecrab.voice import app_chat_shadow as S, app_files as AF, app_ui
+def test_shadow_order_seg_card_seg_card_seg(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
+    """影子里：段1、(附件1)、卡1、段2、(附件2)、卡2、段3 —— 各自的行 id / seq / oseq 按顺序；卡片在前一段播完时才推。
+    中途打断（跳过段 2）：后面的文字、卡片、附件照样落影子。"""
+    from closecrab.voice import app_files as AF
     from test_a2ui_livekit import _ui_texts
     from test_app_files import _jpeg
     env, _s = lk_env
-    f = tmp_path / "fig.png"
-    f.write_bytes(_jpeg(400, 300))
-    g = tmp_path / "other.png"
-    g.write_bytes(_jpeg(300, 200))
-    text = (SENT[0] + f'<send-file id="ls0002aa" caption="图 2">{f}</send-file>' + _show(2) + SENT[1]
-            + f"<send-file>{g}</send-file>")
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    figs = []
+    for n in (1, 2):
+        f = tmp_path / f"fig{n}.png"
+        f.write_bytes(_jpeg(400, 300))
+        figs.append(f)
+    text = (S1 + f'\n<send-file id="ls0001aa" caption="图 1">{figs[0]}</send-file>\n' + _show(1) + "\n" + S2
+            + f'\n<send-file id="ls0002aa" caption="图 2">{figs[1]}</send-file>\n' + _show(2) + "\n" + S3)
+    msg = _msg("voice")
 
     async def go():
         out, _ = env.core.dispatch_ui(text, "u", timed=True)
         env.core.dispatch_send_files(out, "u")
         for _ in range(300):
-            if AF.find_meta("ls0002aa") and any(x["id"].startswith("ccf-") for x in shadow._lines):
+            if AF.find_meta("ls0001aa") and AF.find_meta("ls0002aa"):
                 break
             await asyncio.sleep(0.01)
-        return out
-    out = asyncio.run_coroutine_threadsafe(go(), env.loop).result(10)
-    ccf = [x for x in shadow._lines if x["id"].startswith("ccf-")]
-    assert AF.find_meta("ls0002aa") is not None                          # 已经在仓库里
-    assert len(ccf) == 1 and ccf[0]["atts"][0]["id"] != "ls0002aa"       # 只发了没配对的那张
-    (c,) = env.core._take_held_cards("u")
-    assert c.att == "ls0002aa"
-    S.record("ccr-lec3", "bot", "voice", out)
-    app_ui.flush_pending_for_tests()
-    c.release()
-    ccf = [x for x in shadow._lines if x["id"].startswith("ccf-")]
-    assert len(ccf) == 2 and ccf[1]["atts"][0]["id"] == "ls0002aa"
-    (_, _, _, a), = _ui_texts(room)
-    assert a["cc.sid"] == c.sid
+        await asyncio.sleep(0.05)
+        return await env.core.speak_reply(msg, out)
+    assert asyncio.run_coroutine_threadsafe(go(), env.loop).result(10) == "player"
+    fids = [c["fid"] for c in vc.calls]
+    assert len(fids) == 3
+    assert not [x for x in shadow._lines if x["id"].startswith("ccf-")]        # 附件行等卡片
+    assert [x["id"] for x in shadow._lines] == [f"ccr-{fids[0]}"] and _ui_texts(room) == []
+    card_timing.finish(fids[0])
+    assert len(_ui_texts(room)) == 1                                           # 段 1 播完：卡 1 推出
+    assert card_timing.finish(fids[1], "跳过", stop=True) == [fids[2]]        # 跳过段 2
+    card_timing.finish(fids[2], "这段不播了", stop=True)
+    rows = shadow.latest()["lines"]
+    ids = [r["id"] for r in rows]
+    kinds = ["seg" if i.startswith("ccr-") else "card" if i.startswith("cck-") else "file" for i in ids]
+    assert kinds == ["seg", "file", "card", "seg", "file", "card", "seg"]
+    assert [i for i in ids if i.startswith("ccr-")] == [f"ccr-{f}" for f in fids]
+    assert [r["oseq"] for r in rows] == sorted(r["oseq"] for r in rows) and len({r["oseq"] for r in rows}) == 7
+    assert [r["atts"][0]["id"] for r in rows if r["id"].startswith("ccf-")] == ["ls0001aa", "ls0002aa"]
+    assert [a["cc.sid"] for _, _, _, a in _ui_texts(room)] == [r["ui"]["sid"] for r in rows if r["id"].startswith("cck-")]
+    texts = [r["text"] for r in rows if r["id"].startswith("ccr-")]
+    assert "第一节" in texts[0] and "第二节" in texts[1] and "第三节" in texts[2]
+    assert all("send-file" not in t for t in texts)

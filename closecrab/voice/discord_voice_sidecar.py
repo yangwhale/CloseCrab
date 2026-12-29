@@ -2505,7 +2505,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
 
     _get_persistent_source()          # 先把 py-cord 那边唤醒，出口判在线要用
     playback.suppress_livekit(local)
-    card_task = _start_card_watch(job)
+    stopped = False
     try:
         outs = playback.outlets()
         wrote = 0
@@ -2586,6 +2586,8 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
         if _skipping(fid):
             # 跳过本段 / 用户发了新消息：这段到此为止。停掉播放器里这段（停着的也算），
             # 落盘文件等合成完补齐，之后照样能重播（App 那边本来就有整段音频）。
+            # 讲课分段：用户跳过 / 搁置这段 ⇒ 同一条回复后面的段也不再出声；「重播别的段」让路不算（重播完接着往下）
+            stopped = _skip_fids.get(fid, "") != "重播别的段"
             log.info("TTS 跳过 fid=%s seq=%d（%s）", fid, job.seq, _skip_fids.get(fid, ""))
             # 告诉 App 这段不播了：它本地放着 / 停着这段（App 本地播、或者暂停时装到本地的那份）就停掉，
             # 按钮回到「播放」。按跳过的那台自己已经停了，别的设备靠这一包。
@@ -2601,57 +2603,36 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
             _current_reply_fid = ""
         playstate.STATE.end(fid)
         _forget_job(job)
-        _stop_card_watch(card_task, fid, "打断" if _tts_interrupted else "这段结束")
+        _finish_cards(fid, "打断" if _tts_interrupted else ("跳过" if stopped else "这段结束"),
+                      stop=bool(_tts_interrupted or stopped))
 
 
-# ── 卡片跟着播放进度弹出（`closecrab/ui/card_timing.py`，2026-12-29）────────────────────────
+# ── 讲课投屏分段（`closecrab/ui/card_timing.py`，2026-12-29）────────────────────────────────
 #
-# 这段回复带了按播放时机推的 `<ui-card>`（BotCore 交给播放器前按 fid 登记）：播着的时候每 0.25 秒看一眼位置，
-# 到了卡片所在那一批的开头就推；这段不管怎么结束（播完 / 跳过 / 打断 / 搁置 / 合成失败），没推的一次推完。
-
-_CARD_TICK_S = 0.25
-
-
-async def _card_watch(job) -> None:  # noqa: ANN001
-    from closecrab.ui import card_timing
-    from . import playback
-    fid = job.fid
-    while card_timing.pending(fid):
-        try:
-            pr = playback.progress()
-            if pr and pr[3] == fid:
-                card_timing.tick(fid, float(pr[0] or 0.0), job)
-        except Exception:  # noqa: BLE001
-            log.debug("卡片按进度推失败 fid=%s", fid, exc_info=True)
-        await asyncio.sleep(_CARD_TICK_S)
+# 一条回复按 show 卡切成几段、每段一个 fid。每段不管怎么结束（播完 / 跳过 / 打断 / 搁置 / 合成失败 / 被丢），
+# 都告诉 card_timing：它按顺序放出下一张卡和下一段的文字。用户跳过 / 停了这段：同一条回复后面还排着的段
+# 一并标成跳过（不再出声；轮到时照样 finish，文字和卡片落影子，音频合成完照样推 App、可重播）。
 
 
-def _start_card_watch(job):  # noqa: ANN001, ANN202
-    try:
-        from closecrab.ui import card_timing
-        if not card_timing.pending(job.fid):
-            return None
-        return asyncio.get_running_loop().create_task(_card_watch(job))
-    except Exception:  # noqa: BLE001
-        log.debug("起卡片进度任务失败", exc_info=True)
-        return None
-
-
-def _stop_card_watch(task, fid: str, why: str) -> None:  # noqa: ANN001
-    if task is not None and not task.done():
-        task.cancel()
-    _finish_cards(fid, why)
-
-
-def _finish_cards(fid: str, why: str) -> None:
-    """这段不会再往下播了：挂着的卡一次推完（不丢）。"""
+def _finish_cards(fid: str, why: str, stop: bool = False) -> None:
     if not fid:
         return
     try:
         from closecrab.ui import card_timing
-        card_timing.finish(fid, why)
+        rest = card_timing.finish(fid, why, stop=stop)
     except Exception:  # noqa: BLE001
-        log.debug("补推卡片失败 fid=%s", fid, exc_info=True)
+        log.debug("讲课分段收尾失败 fid=%s", fid, exc_info=True)
+        return
+    if not rest:
+        return
+    try:
+        queued = {it.fid for it in list(_speak_queue._queue)} if _speak_queue is not None else set()  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        queued = set()
+    for f in rest:
+        if f in queued:          # 只标还在队列里的：标了不在队列里的 fid 会挡住以后重播它
+            _skip_fids[f] = f"同一条回复的前一段{why}"
+    log.info("讲课分段：%s（%s），后面 %d 段不再出声", fid, why, len([f for f in rest if f in queued]))
 
 
 async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
@@ -3138,7 +3119,7 @@ def _drop_item(item) -> bool:  # noqa: ANN001
         return False
     _skip_fids.pop(item.fid, None)
     log.info("TTS 不播 fid=%s：%s（整段音频照样在 App 上，可重播）", item.fid, why)
-    _finish_cards(item.fid, "这段不播了")
+    _finish_cards(item.fid, "这段不播了", stop=True)
     job = item.job
     try:
         from . import livekit_out
@@ -3340,7 +3321,8 @@ def _publish_reply_text_now(text: str, fid: str, turn_log: str | None) -> None:
 
 
 def stream_speak_text(text: str, fid: str = "", backend: str = "",
-                      turn_log: str | None = None, display: str | None = None) -> bool:
+                      turn_log: str | None = None, display: str | None = None,
+                      publish_text: bool = True, feishu_card: bool = True) -> bool:
     """【飞书/LiveKit 线程调用】流式直生 TTS 推给**所有在线出口**念。线程安全。
 
     一个出口都不在线 / sidecar 未启动 → 静默返回 False (不主动建连, 不费劲)。
@@ -3367,6 +3349,9 @@ def stream_speak_text(text: str, fid: str = "", backend: str = "",
 
     真正的权威判断在 `_do_speak` 开头（唤醒 source 之后才数出口），
     这里放宽了也不会凭空多播 —— 那边一个出口都没有仍然会提前返回。
+
+    `publish_text=False`（讲课投屏分段，`closecrab/ui/card_timing.py`）：照样入队、马上开始合成，但文字先不推，
+    由调用方在前一段播完时推；`feishu_card=False`：不挂飞书语音进度卡（同一条回复只挂第一段那张）。
     """
     if not text or not text.strip():
         return False
@@ -3388,9 +3373,10 @@ def stream_speak_text(text: str, fid: str = "", backend: str = "",
     # 收下了：文字现在就发，不等排到它念（见 `_publish_reply_text_now`）。
     # `turn_log`：这段属于哪一轮（空串＝不属于任何一轮，None＝调用方不知道），随文字一起给 App。
     # `display`：给 App 看的完整回复（含代码块 / 表格，2026-12-21）；没给就用念的这份。
-    _publish_reply_text_now(display if display and display.strip() else text, fid, turn_log)
+    if publish_text:
+        _publish_reply_text_now(display if display and display.strip() else text, fid, turn_log)
     try:
-        if fid and _feishu_ref is not None and _feishu_loop is not None and _feishu_chat_id:
+        if fid and feishu_card and _feishu_ref is not None and _feishu_loop is not None and _feishu_chat_id:
             _notify_feishu_voice_card(fid)
     except Exception:
         # 已经入队、文字也发了：飞书那张进度卡片挂不上不改「收下了」—— 否则调用方会再补发一遍文字。

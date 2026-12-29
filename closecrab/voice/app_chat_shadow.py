@@ -310,23 +310,6 @@ class AppChatShadow:
         self._wake.set()
         return dict(row)
 
-    def touch(self, line_id: str) -> Optional[dict]:
-        """只换一个新 `seq`（`oseq` / `trev` / 内容都不动），挪到最后。给「早记进影子、晚推给 App」的卡片用
-        （按播放时机推，`app_ui.release`）：推的那一刻拿新 seq，App 之前见过更大的 seq 也能用 `since_seq` 补到它，
-        位置仍按 `oseq` 排在原处。没这行 ⇒ None。"""
-        now = self._clock()
-        with self._lock:
-            row = next((r for r in reversed(self._lines) if r["id"] == line_id), None)
-            if row is None:
-                return None
-            seq = self._next_seq(now)
-            row = dict(row, seq=seq)
-            self._lines = [r for r in self._lines if r["id"] != line_id]
-            self._lines.append(row)
-            self._pending[line_id] = row
-        self._wake.set()
-        return dict(row)
-
     def _trim_locked(self, now: float) -> None:
         cutoff = now - KEEP_DAYS * 86400
         if self._lines and self._lines[0]["ts"] < cutoff:
@@ -801,18 +784,6 @@ def set_state(line_id: str, state: str) -> Optional[dict]:
 def attrs_for(line_id: str) -> dict:
     """【任意线程】这一行此刻的 `lk.transcription` 属性（`line_attrs`）。没配置 / 没这行 → 空。"""
     return line_attrs(get_line(line_id))
-
-
-def touch(line_id: str) -> Optional[dict]:
-    """【任意线程】见 `AppChatShadow.touch`。没配置 → None。"""
-    s = _shadow
-    if s is None:
-        return None
-    try:
-        return s.touch(line_id)
-    except Exception:  # noqa: BLE001
-        log.warning("影子换 seq 失败", exc_info=True)
-        return None
 
 
 def get_line(line_id: str) -> Optional[dict]:

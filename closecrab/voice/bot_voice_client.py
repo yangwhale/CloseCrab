@@ -272,7 +272,8 @@ class BotVoiceClient:
 
     def say_route(self, text: str, fid: str = "", backend: str = "", *,
                   zello_fallback: bool = True, turn_log: str | None = None,
-                  display: str | None = None) -> str:
+                  display: str | None = None, publish_text: bool = True,
+                  feishu_card: bool = True) -> str:
         """同 `say`，但告诉你是哪条路收下的：``"player"`` / ``"zello"`` / ``""``。
 
         飞书判「有没有真人在流式听」要分这两条路（`_heard_live`）：
@@ -283,11 +284,14 @@ class BotVoiceClient:
 
         `display`：推给 App 显示的那份（完整回复，含代码块 / 表格）；None ＝ 跟念的同一份。
         只念 `text`。Zello 那条不推 App，用不到它。
+
+        `publish_text` / `feishu_card`：见 `discord_voice_sidecar.stream_speak_text`（讲课投屏分段用）。
         """
         took = False
         try:
+            kw = {} if publish_text and feishu_card else {"publish_text": publish_text, "feishu_card": feishu_card}
             took = bool(_dvs().stream_speak_text(text, fid=fid, backend=backend, turn_log=turn_log,
-                                                 display=display))
+                                                 display=display, **kw))
         except Exception:
             log.debug("统一播放器 say 失败", exc_info=True)
         if took:
