@@ -36,6 +36,9 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
                **只存预览**（text ≤ 200 字）、不存服务器路径；`text` 本身只有正文，不拼引用（`app_quote.preview`）
     reactions  （可缺）bot 回复上点的表情 `{emoji: ts}`（App 表情回应第一期，2026-12-16，`app_react`）；
                user 行上的是 bot 回点的（第二期 `<react/>`，同日）。改表情时这行拿新 seq（ts 不变）→ App 增量补拉拿得到；没有这个键 ＝ 没有表情
+    ui         （可缺）A2UI 卡片行（`cck-` 前缀，side=bot，2026-12-29）：`{v, sid, kind, state, place, msgs}`，
+               `msgs` 是这张卡**当前**的完整快照（A2UI v1.0 消息数组，跟 `cc.ui` 文本流正文一模一样），App 补拉时原样重建；
+               卡片状态变了（答了 / 确认 / 取消 / 过期）就整份换掉、拿新 seq ＋ trev。`text` 是卡片的文字版（预览 / 引用用）
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
                App 记住见过的最大 seq，下次只要比它大的
 
@@ -186,8 +189,10 @@ class AppChatShadow:
     def record(self, line_id: str, side: str, source: str, text: str, *,
                voice_ref: str = "", log: Optional[str] = None,
                atts: Optional[list] = None, quote: Optional[dict] = None,
-               state: Optional[str] = None) -> Optional[dict]:
+               state: Optional[str] = None, ui: Optional[dict] = None) -> Optional[dict]:
         """记一行。空文字 / 没 id 不记。返回记下的行（副本）。永远不抛。
+
+        `ui`：A2UI 卡片行的卡片数据（见模块文档 `ui`）。跟正文同一组：变了就拿新 trev，整份替换。
 
         `atts`：附件元数据（`app_files.public_att` 的输出）。这里再过一遍白名单键，
         防止哪个调用方把带路径的内部 meta 直接塞进来。
@@ -218,7 +223,10 @@ class AppChatShadow:
                 old = next((r for r in reversed(self._lines) if r["id"] == str(line_id)), None)
                 if old is not None:
                     new_text = text[:TEXT_MAX]
-                    changed = new_text != old.get("text") or (state is not None and state != old.get("state"))
+                    clean_ui = _clean_ui(ui)
+                    ui_changed = clean_ui is not None and clean_ui != old.get("ui")
+                    changed = (new_text != old.get("text") or (state is not None and state != old.get("state"))
+                               or ui_changed)
                     row = dict(old)
                     # 只写一次的组：已有就不动
                     if log is not None and "log" not in row:
@@ -240,8 +248,11 @@ class AppChatShadow:
                     if not changed:
                         return dict(old)
                     seq = self._next_seq(now)
-                    if new_text != old.get("text") or (state is not None and state != old.get("state")):
+                    if (new_text != old.get("text") or (state is not None and state != old.get("state"))
+                            or ui_changed):
                         row["trev"] = seq
+                    if ui_changed:
+                        row["ui"] = clean_ui
                     row["text"] = new_text
                     if state is not None:
                         row["state"] = state
@@ -261,6 +272,9 @@ class AppChatShadow:
                         row["quote"] = clean_quote
                     if state is not None:
                         row["state"] = state
+                    clean_ui = _clean_ui(ui)
+                    if clean_ui is not None:
+                        row["ui"] = clean_ui
                 # 拿了新 seq：挪到最后（`_lines` 按 seq 升序，`since_seq` 增量补拉靠它）
                 self._lines = [r for r in self._lines if r["id"] != row["id"]]
                 self._lines.append(row)
@@ -270,6 +284,8 @@ class AppChatShadow:
                     for k in list(self._pending)[: len(self._pending) - _PENDING_MAX]:
                         del self._pending[k]
             self._wake.set()
+            if old is None and side == "bot" and not row["id"].startswith(UI_PREFIX + "-"):
+                _notify_bot_line(row["id"])
             return dict(row)
         except Exception:   # noqa: BLE001 —— 影子是旁路，任何异常都不许冒到显示那边
             _log.warning("影子记一行失败", exc_info=True)
@@ -501,6 +517,9 @@ class AppChatShadow:
                     clean_quote = _clean_quote(r.get("quote"))
                     if clean_quote:
                         got[-1]["quote"] = clean_quote
+                    clean_ui = _clean_ui(r.get("ui"))
+                    if clean_ui is not None:
+                        got[-1]["ui"] = clean_ui
                     if r.get("reactions"):
                         from .app_react import clean as _clean_reactions
                         reactions = _clean_reactions(r.get("reactions"))
@@ -651,6 +670,44 @@ def _clean_quote(q) -> Optional[dict]:  # noqa: ANN001
     return preview(q)
 
 
+#: A2UI 卡片行的段 id 前缀（`cck-<id 主体>`）
+UI_PREFIX = "cck"
+UI_KEYS = ("v", "sid", "kind", "state", "place", "msgs")
+#: 一张卡的 `ui` 序列化后上限（字节）。模板产出的卡 1–3 KB；超了说明哪里不对，不记（App 只看到文字版）
+UI_MAX_BYTES = 12_000
+
+
+def _clean_ui(ui) -> Optional[dict]:  # noqa: ANN001
+    """卡片数据只留白名单键、限大小。不合格 ⇒ None。"""
+    if not isinstance(ui, dict) or not isinstance(ui.get("msgs"), list) or not isinstance(ui.get("sid"), str):
+        return None
+    out = {k: ui[k] for k in UI_KEYS if k in ui}
+    try:
+        if len(_dumps(out).encode("utf-8")) > UI_MAX_BYTES:
+            _log.warning("卡片 %s 太大（>%d 字节），影子里不存卡片本体", ui.get("sid"), UI_MAX_BYTES)
+            return None
+    except (TypeError, ValueError):
+        return None
+    return out
+
+
+#: 「新的一行 bot 话记下了」的监听者（A2UI 卡片排在这一轮回复之后用，`voice/app_ui`）。在记行的线程里同步调，要快、不能抛。
+_bot_line_listeners: list = []
+
+
+def add_bot_line_listener(fn) -> None:  # noqa: ANN001
+    if fn not in _bot_line_listeners:
+        _bot_line_listeners.append(fn)
+
+
+def _notify_bot_line(line_id: str) -> None:
+    for fn in list(_bot_line_listeners):
+        try:
+            fn(line_id)
+        except Exception:  # noqa: BLE001
+            _log.debug("bot 行监听者出错", exc_info=True)
+
+
 def _cut_to_fit(item: dict, room_bytes: int) -> dict:
     """单独一行就超预算：文字截到放得下（二分找最长前缀），标 `cut: true`。"""
     item = dict(item, cut=True)
@@ -701,13 +758,14 @@ def reset() -> None:
 
 def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "",
            log: Optional[str] = None, atts: Optional[list] = None,
-           quote: Optional[dict] = None, state: Optional[str] = None) -> Optional[dict]:
+           quote: Optional[dict] = None, state: Optional[str] = None,
+           ui: Optional[dict] = None) -> Optional[dict]:
     """【任意线程】记一行。没配置（这个 bot 没开 LiveKit）就什么都不做。"""
     s = _shadow
     if s is None:
         return None
     return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log, atts=atts, quote=quote,
-                    state=state)
+                    state=state, ui=ui)
 
 
 def set_state(line_id: str, state: str) -> Optional[dict]:

@@ -6229,6 +6229,18 @@ class FeishuChannel(Channel):
         """
         if not chat_id or self._core is None:
             return
+        # A2UI 卡片（`<ask-form>` / `<confirm-action>`）的文字版：飞书没有卡片，补一条「问题 ＋ 编号选项」，
+        # 用户打字回答（App 上看的是卡片，见 closecrab/ui/）。
+        try:
+            forms = self._core.pop_pending_forms(user_key) if hasattr(self._core, "pop_pending_forms") else []
+        except Exception:
+            log.debug("取卡片文字版失败", exc_info=True)
+            forms = []
+        for t in forms:
+            try:
+                await self._send_long(chat_id, t)
+            except Exception as e:
+                log.warning(f"卡片文字版发送失败: {e}")
         try:
             pending = self._core.pop_pending_ask(user_key)
         except Exception:

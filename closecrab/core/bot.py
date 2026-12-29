@@ -115,6 +115,9 @@ class BotCore:
         #: 它们结束时把这份按钮恢复回去；只有 Chris 自己的下一条消息才清（2026-12-19 22:22：
         #: tommy 的 inbox 回执一来，Chris 那边的选择按钮就被新一轮的空状态冲掉了）。
         self._open_ask: dict[str, tuple[str, list[str], list[str]]] = {}
+        #: user_key -> 这一轮 `<ask-form>` / `<confirm-action>` 的文字版（问题 ＋ 编号选项）。
+        #: 没有卡片的端（飞书）发完正文后取走补一条（`pop_pending_forms`）；App 看卡片，不看这个。
+        self._pending_forms: dict[str, list[str]] = {}
         # user_key -> asyncio.Lock (防并发 get_or_create)
         self._locks: dict[str, asyncio.Lock] = {}
         # user_key -> asyncio.Lock (整个 handle_message turn 串行化)
@@ -927,7 +930,9 @@ class BotCore:
                             from closecrab.utils.ask_user import strip_ask_user
                             from closecrab.core.send_file import strip as _strip_send_file
                             from closecrab.core.reactions import strip as _strip_react
-                            text = _strip_react(_strip_send_file(strip_ask_user((block.get("text", "") or "")))).strip()
+                            from closecrab.ui.tags import strip_ui_tags
+                            text = _strip_react(_strip_send_file(strip_ask_user(strip_ui_tags(
+                                block.get("text", "") or "")))).strip()
                             if text:
                                 _voice_open_state["pending_opening"] = text
                     elif bt == "tool_use":
@@ -935,8 +940,9 @@ class BotCore:
                             from closecrab.utils.ask_user import strip_ask_user
                             from closecrab.core.send_file import strip as _strip_send_file
                             from closecrab.core.reactions import strip as _strip_react
+                            from closecrab.ui.tags import strip_ui_tags
                             _voice_open_state["pending_opening"] = _strip_react(_strip_send_file(
-                                strip_ask_user(_voice_open_state["pending_raw"]))).strip()
+                                strip_ask_user(strip_ui_tags(_voice_open_state["pending_raw"])))).strip()
                         # 见到 tool_use, 把缓存的 opening 推出去 (一次性)。
                         if (on_voice_opening_text
                                 and not _voice_open_state["text_pushed"]
@@ -1085,6 +1091,11 @@ class BotCore:
             _parsed = parse_ask_user(result or "")
             result, _ask, _ask_opts, _ask_labels = (
                 _parsed.text, _parsed.summary, _parsed.options, _parsed.labels)
+            # A2UI 卡片标签（`<ask-form>` / `<confirm-action>`）同一个出口剥：App 上推卡片，飞书拿文字版。
+            # 写了 `<ask-form>` ⇒ 以它为准（`<ask-user>` 只留摘要不留按钮）；能降级的单选直接当 `<ask-user>`。
+            result, _ui_ask = self.dispatch_ui(result, user_key)
+            if _ui_ask is not None:
+                _ask, _ask_opts, _ask_labels = _ui_ask
             if _ask:
                 log.info("bot 举手等用户: %s %s", _ask, _ask_opts or "")
             # `<send-file>` 同一个统一出口剥（App 附件第一期）：标签原地换成「📎 已发到 App：名」/
@@ -1498,6 +1509,10 @@ class BotCore:
         from closecrab.utils.ask_user import parse_ask_user
         _parsed = parse_ask_user(text or "")
         text, ask = _parsed.text, _parsed.summary
+        text, _ui_ask = self.dispatch_ui(text, user_key)
+        if _ui_ask is not None:
+            ask = _ui_ask[0]
+            _parsed.summary, _parsed.options, _parsed.labels = _ui_ask[0], list(_ui_ask[1]), list(_ui_ask[2])
         text = self.dispatch_send_files(text, user_key)
         # 后台回复没有「触发这一轮的用户消息」，`<react/>` 只剥不挂
         from .reactions import strip as _strip_react
@@ -1567,6 +1582,111 @@ class BotCore:
             log.warning("<send-file> 处理失败，只剥标签", exc_info=True)
             from .send_file import strip
             return strip(text or "")
+
+    def dispatch_ui(self, text: str, user_key: str = "") -> tuple[str, Optional[tuple[str, list[str], list[str]]]]:
+        """剥 `<ask-form>` / `<confirm-action>`（`closecrab/ui/`），返回 `(剥干净的文字, 举手覆盖)`。永远不抛。
+
+        - App（有 `push_ui` 的通道，现在只有 LiveKit）：建卡、推 `cc.ui`。卡片内容**不进**正文，所以 TTS 不念。
+        - 飞书等：文字版（问题 ＋ 编号选项）记进 `_pending_forms`，通道发完正文后取走补一条。
+        - 举手覆盖 `(摘要, 完整答案, 按钮字)`：有 `<ask-form>` 就是它的问题（锁屏 / 通知照常提醒「等你回话」）；
+          能降级成 `<ask-user>` 的单选带上按钮，不能降级的不带按钮（选项在卡上）。没有表单 ⇒ None。
+        - 接了 App 但官方 SDK 没装 / 卡片校验不过 ⇒ 文字版接在正文后面（降级，不丢问题）。
+          没接 App ⇒ 只给飞书补文字版（不进正文，飞书语音模式也不会念它）。
+        一条回复只认第一个 `<ask-form>`、第一个 `<confirm-action>`。
+        """
+        try:
+            from closecrab.ui.tags import extract_ui_tags
+            tags = extract_ui_tags(text or "")
+        except Exception:  # noqa: BLE001
+            log.warning("卡片标签解析失败，原文照发", exc_info=True)
+            return text, None
+        if not tags.found:
+            self.__dict__.setdefault("_pending_forms", {}).pop(user_key, None)   # 每轮结尾覆盖（同 `_pending_ask`）
+            return tags.text, None
+        out = tags.text
+        ask: Optional[tuple[str, list[str], list[str]]] = None
+        texts: list[str] = []
+        try:
+            from closecrab.ui import a2ui, ask_form, confirm
+            from closecrab.ui.store import get_store
+            target = None
+            for ch in list(getattr(self, "_channels", None) or []):
+                if callable(getattr(ch, "push_ui", None)):
+                    target = ch
+                    break
+            can_card = target is not None and a2ui.available()
+            if target is not None and not a2ui.available():
+                log.warning("A2UI SDK 不可用（%s），卡片退回文字版", a2ui.import_error())
+            if len(tags.forms) > 1 or len(tags.confirms) > 1:
+                log.info("一条回复写了 %d 个 <ask-form>、%d 个 <confirm-action>，只认第一个",
+                         len(tags.forms), len(tags.confirms))
+            if tags.forms:
+                try:
+                    form = ask_form.parse(tags.forms[0])
+                except ask_form.FormError as e:
+                    log.warning("<ask-form> 写得不对，丢弃: %s", e)
+                    form = None
+                if form is not None:
+                    deg = ask_form.degrade_to_ask_user(form)
+                    if deg is not None:
+                        log.info("<ask-form> 是简单单选，降级成 <ask-user>: %s", form.q)
+                        ask = deg
+                    else:
+                        ask = (form.q[:40], [], [])
+                        texts.append(ask_form.text_version(form))
+                        if can_card:
+                            store = get_store(self.bot_name)
+                            sid = store.create_ask_form(form)
+                            if not self._push_ui_checked(target, sid, store):
+                                out = (out + "\n\n" + texts.pop()).strip()
+                            log.info("<ask-form> → 卡片 %s（%s）: %s", sid, form.type, form.q)
+                        elif target is not None:      # 接了 App 但 SDK 不可用：文字版进正文，App 上也看得到
+                            out = (out + "\n\n" + texts.pop()).strip()
+            if tags.confirms:
+                try:
+                    spec = confirm.parse(tags.confirms[0], self.bot_name)
+                except confirm.ConfirmError as e:
+                    log.warning("<confirm-action> 写得不对，丢弃: %s", e)
+                    spec = None
+                if spec is not None:
+                    texts.append(confirm.text_version(spec))
+                    if can_card:
+                        store = get_store(self.bot_name)
+                        sid = store.create_confirm(spec)
+                        if not self._push_ui_checked(target, sid, store):
+                            out = (out + "\n\n" + texts.pop()).strip()
+                        log.info("<confirm-action> → 确认卡 %s（%s）", sid, spec.kind)
+                    elif target is not None:
+                        out = (out + "\n\n" + texts.pop()).strip()
+        except Exception:  # noqa: BLE001
+            log.warning("卡片处理失败，只剥标签", exc_info=True)
+        pending = self.__dict__.setdefault("_pending_forms", {})
+        if texts:
+            pending[user_key] = texts
+        else:
+            pending.pop(user_key, None)
+        return out, ask
+
+    def _push_ui_checked(self, target, sid: str, store) -> bool:  # noqa: ANN001
+        """校验快照（官方 a2ui-core，STRICT）后交给通道推。校验不过返回 False（调用方退回文字版）。"""
+        from closecrab.ui import a2ui
+        snap = store.snapshot(sid)
+        if snap is None:
+            return False
+        err = a2ui.validate(snap[0])
+        if err:
+            log.error("卡片 %s 没通过 A2UI 校验，不推: %s", sid, err)
+            return False
+        try:
+            target.push_ui(sid)
+        except Exception:  # noqa: BLE001
+            log.warning("推卡片 %s 失败", sid, exc_info=True)
+            return False
+        return True
+
+    def pop_pending_forms(self, user_key: str) -> list[str]:
+        """取走这一轮卡片的文字版（飞书发完正文后补发），取一次就没了。"""
+        return self.__dict__.setdefault("_pending_forms", {}).pop(user_key, None) or []
 
     def dispatch_react(self, text: str, msg: UnifiedMessage) -> str:
         """剥 `<react emoji="…"/>`，第一个白名单里的表情交给每个通道的 `react_to_user`（各自认这条用户消息：

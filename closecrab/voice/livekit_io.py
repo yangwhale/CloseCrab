@@ -144,8 +144,11 @@ def extract_speech_text(text: str) -> str:
 
 def strip_voice_summary_and_file(text: str) -> str:
     """剥掉 <voice-summary> 和 <voice-file> 标签（飞书才用，voice 别念），
-    以及举手标记 <ask-user…>（BotCore 已统一剥过，这里兜底，正则只有 utils/ask_user 一份）。"""
+    以及举手标记 <ask-user…>、卡片标签 <ask-form> / <confirm-action>（BotCore 已统一剥过，这里兜底，
+    正则只有 utils/ask_user 和 ui/tags 各一份）。"""
     from ..utils.ask_user import strip_ask_user
+    from ..ui.tags import strip_ui_tags
+    text = strip_ui_tags(text)
     text = re.sub(r"<voice-summary>.*?</voice-summary>", "", text, flags=re.DOTALL)
     text = re.sub(r"<voice-file>.*?</voice-file>", "", text)
     from ..core.send_file import strip as _strip_send_file

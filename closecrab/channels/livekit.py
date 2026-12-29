@@ -91,7 +91,7 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..utils.stt import archive_voice_corpus
-from ..voice import app_attention, app_audio, app_chat_shadow, app_files, app_quote, app_react, livekit_out
+from ..voice import app_attention, app_audio, app_chat_shadow, app_files, app_quote, app_react, app_ui, livekit_out
 from ..core import app_queue
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
@@ -556,7 +556,7 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
 #: 段 id 前缀 → 影子里的 side。App 按前缀决定画法（ChatView.swift）：
 #:   ccu- 右边（主人说的）  ccm- / ccr- 左边（bot）  ccn- 居中灰字（提示 / 回执 / 别的 bot 来的指令）
 _SIDE_BY_PREFIX = {"ccu": "user", "ccm": "bot", "ccr": "bot", "ccn": "notice", "cca": "user", "ccv": "user",
-                   "ccf": "bot"}
+                   "ccf": "bot", "cck": "bot"}
 
 #: 别的 bot 发来的指令 / 回执在 App 里只显示前这么多字（灰字一大坨没法读；完整的在飞书里）。
 _NOTICE_MAX_CHARS = 1000
@@ -868,6 +868,12 @@ class LiveKitChannel(Channel):
             log.info("App 表情回应 RPC 已注册: %s", app_react.RPC)
         except Exception:
             log.exception("注册 RPC 失败: %s", app_react.RPC)
+        # A2UI 卡片（`closecrab/ui/`）：App 点卡片 → `cc.ui.action`。卡片是聊天影子里的一行，补拉走 `cc.history`。
+        try:
+            room.local_participant.register_rpc_method(app_ui.ACTION_RPC, self._rpc_ui_action)
+            log.info("A2UI 卡片 RPC 已注册: %s", app_ui.ACTION_RPC)
+        except Exception:
+            log.exception("注册 A2UI 卡片 RPC 失败")
         # 能力声明（`cc.caps`）：新 App 看到 quote 才走结构化引用。每次连上（含重连）写一次，跟 cc.status 补发同一时机。
         try:
             asyncio.get_running_loop()
@@ -1010,6 +1016,58 @@ class LiveKitChannel(Channel):
         if not s._loaded.is_set():
             await asyncio.get_running_loop().run_in_executor(None, s.wait_loaded, app_chat_shadow.LOAD_WAIT)
         return app_files.dumps(s.line_status(line_id))
+
+    # ── A2UI 卡片（`<ask-form>` / `<confirm-action>`，closecrab/ui/） ─────────────
+
+    def push_ui(self, sid: str) -> bool:
+        """【任意线程】BotCore 建好一张卡后调：等这一轮回复进了影子，再把卡片记成影子里的一行、经 `cc.ui` 推给所有 App
+        （`app_ui.enqueue_new_card`）。"""
+        from ..ui.store import get_store
+        app_ui.enqueue_new_card(get_store(getattr(self._core, "bot_name", None)), sid)
+        return True
+
+    async def _rpc_ui_action(self, data) -> str:  # noqa: ANN001
+        """RPC `cc.ui.action`：App 在卡片上点了按钮。入参 `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?}`。
+
+        回 `{ok, result: "sent_to_model"|"logged"|"rejected", sid?, line?, reason?, detail?}`。通过校验 ⇒ 改影子里卡片那一行、
+        新快照推给所有 App（另一台设备上的卡同步变只读）→ 那句人话作为用户的一行记进影子、显示在所有 App 上 → 交给 bot 开一轮。
+        确认卡只做票据校验和告诉模型，不执行任何动作（见 `closecrab/ui/confirm.py`）。只认 App 用户调。"""
+        caller = str(getattr(data, "caller_identity", "") or "")
+        if not _app_sender_ok(caller):
+            return _json.dumps({"ok": False, "result": "rejected", "reason": "bad_request"})
+        req = app_ui.parse_json(data)
+        if req is None:
+            return _json.dumps({"ok": False, "result": "rejected", "reason": "bad_request"})
+        app_attention.note(app_ui.ACTION_RPC, caller)
+        from ..ui.store import get_store
+        store = get_store(getattr(self._core, "bot_name", None))
+        try:
+            res = store.handle_action(req)
+        except Exception:  # noqa: BLE001
+            log.exception("cc.ui.action 处理失败")
+            return _json.dumps({"ok": False, "result": "rejected", "reason": "failed"})
+        if res.changed:
+            app_ui.publish_card(store, res.sid)
+        log.info("cc.ui.action %s (from=…%s) → %s", res.sid or "-", caller[-8:], res.reply())
+        if res.ok and res.result == "sent_to_model":
+            if self._core_loop() is None:
+                log.warning("卡片回答收下了但 bot 主通道还没就绪: %s", res.shown[:60])
+            else:
+                seg = _seg_id("cca")
+                _mark_queued(seg, self._core)
+                if self._post(self._submit_ui_answer(res.model_text, res.shown, seg, res.kind), "卡片回答") is not None:
+                    _publish_line(res.shown, seg, source="app")
+                    if res.gesture:
+                        _say_gesture_confirm({_GESTURE_ATTR: res.gesture, _GESTURE_LABEL_ATTR: res.gesture_label})
+        return _json.dumps(res.reply(), ensure_ascii=False)
+
+    async def _submit_ui_answer(self, model_text: str, shown: str, seg: str, kind: str) -> None:
+        """【BotCore 的 loop】卡片回答 → BotCore。头三行同打字那条，`[from: …]` 标出是哪种卡。"""
+        src = "确认卡" if kind == "confirm" else "卡片回答"
+        content = f"[channel: text]\n[当前时间: {_hkt_now()}]\n[from: CloseCrab App · {src}]\n{model_text}"
+        msg = self._make_msg(content, shown, voice=False, source="closecrab-app", app_line=seg)
+        msg.metadata["ui_kind"] = kind
+        await self._core.submit_from_channel(msg, self)
 
     async def _publish_caps(self, room) -> None:  # noqa: ANN001
         try:

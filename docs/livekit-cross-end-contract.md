@@ -50,6 +50,7 @@
 | `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 | `cc.attention` | `{}`（**2026-12-19 加**，App 闲置休眠的全局联动，`voice/app_attention.py`）。App 有用户操作时发给当前房间 bot 的嘴：Mac 看本 App 的键鼠事件、iPhone / iPad 前台时，**App 端节流 60 秒一次**。服务端记「用户最后活跃时刻」（服务端钟毫秒），写进属性 `cc.attention`（§2）。只认 App 用户调 | `{ok:true, t}`（t ＝ 记下的毫秒时刻）/ `{ok:false, error:"not_app"}`。老服务端回 1400（方法不存在），App 忽略 | ✅（`CCAttention`，2026-12-19）|
 | `cc.profile.set` | `{v:1, avatar?, display_name?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`voice/bot_profile.py`）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`if_unset:true` ＝ 迁移用，服务端已有头像就不改（先到先得） | `{ok:true, applied, profile:{rev, display_name?, avatar?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值）；`error:"bad_request"` / `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在 | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）|
+| `cc.ui.action` | `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?: "wobble"}`（**2026-12-29 加**，A2UI 卡片第一批，见 **§5g**）。`message` 就是官方 Swift 渲染器 `outboundListener` 给的那条 `{"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}` 原样 JSON；也可以是 `{"version":"1.0","error":{…}}`（渲染出错报上来，服务端只记日志）。`gesture` 只在头部手势触发时带，确认卡一律拒。入参上限 8 KB | `{ok, result, sid?, line?, reason?, detail?}`（`line` ＝ 这张卡在影子里的行 id `cck-…`）：`result` ∈ `sent_to_model`（收下，已交给 bot）/ `logged`（error 已记）/ `rejected`；`reason` ∈ `bad_request` `bad_version` `unknown_surface` `already_answered` `bad_action` `bad_value` `gesture_not_allowed` `bad_ticket` `unknown_ticket` `wrong_surface` `expired` `already_used` `failed`；`detail` 是给人看的中文原因（`ok:false` 时 App 显示「没成功：detail」）。成功后服务端改影子里卡片那一行（新 seq / trev，oseq 不变）并把新快照经 `cc.ui` 推给**所有** App | ⏳ App 待接（Mac 先做）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
@@ -147,7 +148,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`）；`title` ＝这一轮的概括式短标题（Haiku 后台生成，晚到 1 秒左右、可能没有；空串 / 缺键 App 用截断兜底，2026-12-14 晚加） |
 | `cc.status` | `<房间名>-speaker` | 客户端（聊天页底部那行小灰字） | 跟飞书进度卡片底部那行同一份信息，JSON `{"busy": bool, "started_at": epoch秒\|null, "ctx_pct": int, "turns": int, "worker": "CC", "model": "Opus 5.5"}`。**谁写什么时候写**：LiveKit 通道挂上时一份空闲的（没连上先记下，连上补发）；BotCore 每一轮开始写 `busy=true` ＋ `started_at`，过程中 ctx / 轮次变了再写（3 秒限频），结束（含异常 / 打断）写 `busy=false`、`started_at=null`。**耗时不发**，客户端拿 `started_at` 本地每秒算。`worker` / `model` 是服务端缩好的简称（`shorten_worker_name` / `shorten_model_name`）。老服务端没有这个键，客户端整行不显示（2026-12-13 加） |
-| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts"]`（`voiceatts` 12-21 加：`cc.voice` 认 attributes `cc.atts` / `cc.text`，新 App 看到它才把输入框里的附件和字随按住说话那段一起带上，见下面 `cc.voice` 那行；没有它就跟原来一样，语音单独发、托盘留在输入框里；`resubmit` 12-17 15 点加：有 `cc.line.resubmit`，App 才给已取消的那条出「重发」（同一个编号原样再交给 bot）；`voiceack` 12-17 下午加：语音流在收 / 在转写、影子里还没那一行时 `cc.line.get ccv-<clip>` 回 `pending`，App 凭它把「服务端在处理」和「根本没收到」分开，过 15 秒还是 `gone` 才标「没有送达」；`cancel` 12-17 加：有 `cc.line.cancel`，App 才给排队中的气泡出「取消发送」；`stop` 12-17 加：有 `cc.turn.stop`，App 长按「处理中」卡片才出「停止这一轮」；`react` 2026-12-16 加：有它 App 才出「表情回应」入口；`pipeline2` 同日晚加：行带 `oseq`/`trev`/`rrev`、`cc.history` latest、`cc.line.get`、`cc.post` 回执带序号、`lk.transcription` 带 `cc.*` 属性，新 App 见不到它就只读）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
+| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui"]`（`a2ui` 12-29 加：有 `cc.ui` 卡片流和 `cc.ui.action`，卡片是影子里的 `cck-` 行、`cc.history` 带回，见 **§5g**）（`voiceatts` 12-21 加：`cc.voice` 认 attributes `cc.atts` / `cc.text`，新 App 看到它才把输入框里的附件和字随按住说话那段一起带上，见下面 `cc.voice` 那行；没有它就跟原来一样，语音单独发、托盘留在输入框里；`resubmit` 12-17 15 点加：有 `cc.line.resubmit`，App 才给已取消的那条出「重发」（同一个编号原样再交给 bot）；`voiceack` 12-17 下午加：语音流在收 / 在转写、影子里还没那一行时 `cc.line.get ccv-<clip>` 回 `pending`，App 凭它把「服务端在处理」和「根本没收到」分开，过 15 秒还是 `gone` 才标「没有送达」；`cancel` 12-17 加：有 `cc.line.cancel`，App 才给排队中的气泡出「取消发送」；`stop` 12-17 加：有 `cc.turn.stop`，App 长按「处理中」卡片才出「停止这一轮」；`react` 2026-12-16 加：有它 App 才出「表情回应」入口；`pipeline2` 同日晚加：行带 `oseq`/`trev`/`rrev`、`cc.history` latest、`cc.line.get`、`cc.post` 回执带序号、`lk.transcription` 带 `cc.*` 属性，新 App 见不到它就只读）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
 | `cc.attention` | `<房间名>-speaker`（`app_attention`，2026-12-19 加） | 客户端（手机闲置休眠 `CCIdleSleep`，经 `CCBotStatus` → `CCAttention`） | **用户最后活跃时刻**：`{"t": <毫秒，服务端钟>}`。收到 RPC `cc.attention`，以及 `lk.chat` / `cc.voice` / `cc.post` / `cc.react` / `cc.turn.stop` / `cc.playback.*`（这些本身就是用户动作）时更新；**写入限频 20 秒**（窗口内的只抬高值，到点补写最后那份）；每次连上房间补写。手机把闲置计时起点取成 max(本机最后互动, t)（t 晚于本机现在按现在算）。**跨房间不做服务端共享**：手机同时连着全部勾选的房间、计时是全局一份，任何一个房间的 t 都复位它；Mac 上操作的房间手机没连时收不到。**手机已经休眠（房间断开）时收不到，叫不醒它**（没有推送），只能等用户把手机 App 拿回前台。老 App 不读，忽略 |
 | `lk.agent.state` | 语音助手 agent | 客户端 | `listening` / `thinking` / `speaking` |
 
@@ -173,6 +174,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
 | `lk.chat` attributes `cc.gesture` / `cc.optl` | 客户端（AirPods 头部手势回答，2026-12-22 22:47） | `<房间名>-speaker` | 可缺。bot 在等回话（`cc.bot.state` 有 `wait` 和 ≥2 个 `opts`）时 App 武装 10 秒：点头发 `opts[0]`、摇头发 `opts[1]`，`cc.gesture`=`nod`/`shake`/`wobble`（12-23 加摆头：三选项时点头＝左、摆头＝中、摇头＝右；两选项时摇头＝右），`cc.optl`=对应按钮短标签；服务端照常交给 bot，并按中间提示那一档念「好，<短标签>」（`livekit._say_gesture_confirm`）。不带 ⇒ 跟原来一样 |
+| `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
 | `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「📎 已发到 App」提示行都在；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 `lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
@@ -187,6 +189,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `cca-<字节流 id>` | 主人在**另一台设备**上打的字，发给除发送方以外的 App（12-10，手机和 Mac 同步） | 右边 | — |
 | `cca-<cid>` | 主人在一台设备上发的**带附件的消息**（`cc.post`），发给除发送方以外的 App（先 `cc.line.atts`，后缩略图）；App 本机发送时就用这个 id 记了一行 | 右边，附件气泡 | user |
 | `ccf-` | **bot 发的图 / 文件**（回复里的 `<send-file>`，`LiveKitChannel.send_files`），发给所有 App；文字是「[图片] 名」「[文件] 名」每个一行，有说明另起一行 | 左边，附件气泡 | bot |
+| `cck-` | **A2UI 卡片**（bot 回复里的 `<ask-form>` / `<confirm-action>`，2026-12-29，§5g）：不走 `lk.transcription`，走文本流 `cc.ui`（attributes 带同一个段 id）；影子行带 `ui` | 按 `ui.msgs` 画原生卡片（`place=sheet` 弹出） | bot |
 
 App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送方以外**的其他 App（`_publish_to_other_devices`），发送方自己不收：打字 `cca-<字节流 id>`（side user，source app），
 按住说话的转写 `ccv-<clip id>`（side user，source voice，`voice_ref` ＝ clip id）。
@@ -307,6 +310,7 @@ App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判
 | `seq` | 单调递增：毫秒时间戳起步，同一毫秒 / 时钟回拨就 +1；启动时从 Firestore 读回的最大值之上续，**跨重启也单调** |
 | `quote` | （可缺）这一行引用了哪条（App 引用第一期，2026-12-15），`{id, from, name, kind, part?, text?, att?{id,kind,name}}`，**只存预览**（text ≤ 200 字）、不存服务器路径；`text` 字段本身只放正文、不拼引用。白名单 `app_chat_shadow._clean_quote`（→ `app_quote.preview`），详见 §5d |
 | `reactions` | （可缺）bot 行上点的表情 `{emoji: ts}`（App 表情回应第一期，2026-12-16）；**user 行上的是 bot 回点的**（第二期 `<react/>`，同日），只留白名单里的表情（`app_react.clean`）。**改表情时这行拿新 seq、ts 不变**，所以别的设备增量补拉拿得到、显示位置不动；没有这个键 ＝ 没有表情。同 id 重记（文字变了）时保留。详见 §5e |
+| `ui` | （可缺）**A2UI 卡片行**（`cck-`，2026-12-29，§5g）：`{v:1, sid, kind, state, place, msgs}`，`msgs` 是这张卡**当前**的完整快照（同 `cc.ui` 正文），App 补拉时原样重建 Surface；卡片答了 / 确认 / 取消 / 过期就整份换掉、拿新 `seq` ＋ `trev`（`oseq` 不变，位置不动）。这种行的 `text` 是卡片的文字版（预览 / 引用 / 老 App 兜底用）。序列化后超 12 KB 不存（只剩文字版） |
 | `cut` | 只出现在 RPC 回包里：这一行为塞进 15 KiB 被截短了 |
 
 - **存哪**：Firestore `bots/{bot}/app_chat/{room}/lines/{id}`（room 默认 ＝ bot 名）。新加的子集合，
@@ -497,6 +501,67 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 - **迁移**：App 升级后把本机设过的 emoji 用 `if_unset:true` 推一次；几台设备都有本地值时先到先得，之后以服务端为准、本机只做缓存。
 - **只有 emoji**：图片头像不同步（Chris 20:30），设过图片的设备上图片照旧盖在 emoji 上面；活脸（`CCFaceSkin`）也仍是每台设备各自的。
 - 主库里没有的名片字段，登记时把 rooms 里的同名字段删掉；读主库失败时一个都不写（宁旧勿空）。改主库后要 bot 重启（或 App 改一次）才会抄到 rooms。
+
+## 5g. A2UI 卡片：升级版选项卡 ＋ 操作确认卡（服务端 `closecrab/ui/` ＋ `voice/app_ui.py`，2026-12-29）
+
+方案见 [`a2ui-proposal.md`](a2ui-proposal.md)（以开头「12-29 已定」为准：不做老 App 兼容、只用官方 Basic 清单、先 Mac）。
+App 对接细节、怎么从历史行重建卡片、假数据见 [`a2ui-app-handoff.md`](a2ui-app-handoff.md)。
+
+- **协议**：A2UI **v1.0**，默认清单 Basic v1（`https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json`），
+  不用自定义组件。服务端用官方 Python SDK 拼组件和消息，下发前用官方 `a2ui-core`（STRICT）校验一遍。
+- **来源**：bot 在回复里写 `<ask-form>{JSON}</ask-form>`（② 选项卡：single / multi / slider / datetime）或
+  `<confirm-action>{JSON}</confirm-action>`（③ 确认卡：`restart_bot` / `install_app`）。BotCore 统一出口剥掉标签
+  （TTS 不念），建卡；同时 `cc.bot.state.wait` 置成问题（锁屏 / 通知照常提醒）。
+  简单单选（≤4 个、无补充、无跳过）直接降级成 `<ask-user>` 按钮，不出卡片。飞书等收到文字版（问题 ＋ 编号选项），打字回答。
+- **一张卡 ＝ 聊天影子里的一行**（Chris 12-29 11:36：卡片重启就没、在列表里沉底 —— 因为没进影子）：
+  段 id `cck-<id 主体>`，side `bot`，source `app`，`text` 是文字版，字段 `ui` ＝ `{v:1, sid, kind, state, place, msgs}`。
+  跟普通消息**同一套** `seq` / `oseq` / `trev` / `ts`：App 按 `oseq` 排序，卡片跟着别的消息一起往上走；
+  `cc.history`（`since_seq` 增量 / `mode:"latest"` 翻页）原样带回，写进 Firestore、重启后照样在。**没有单独的补拉接口。**
+- **排在这一轮回复后面**：建卡时这一轮的回复往往还没进影子（语音回复等播放器收下才记），所以服务端先挂着，
+  等下一行 bot 的话进了影子、安静 0.8 秒再记卡片行并推 `cc.ui`；20 秒没等到（这一轮只有卡片）就直接记。
+- **一张卡的生命周期**：记行、推 `cc.ui`（`open` / `pending`）→ 用户在任一台设备提交 → `cc.ui.action` → 服务端校验 →
+  **改同一行**（`ui.state` / `ui.msgs` 换成只读一行结论，新 `seq` ＋ `trev`，`oseq` 不变）、推 `cc.ui` 给所有 App
+  （另一台设备同步变只读）→ 那句人话作为用户的一行（`cca-` 前缀，影子 side=user）用 `lk.transcription` 发给所有 App →
+  交给 bot 开一轮。确认卡 5 分钟没点 ⇒ 服务端到点把那一行改成 `expired` 再推一次。
+
+**action 的名字和来源组件**（服务端只认这几对，别的一律 `bad_action`）：
+
+| 卡 | `action.name` | `sourceComponentId` | `context` |
+|---|---|---|---|
+| ask_form | `ask_submit` | `submit` | `choice`（选项值数组，`o1`…`oN`）或 `value`（slider 数 / datetime ISO 字符串），可带 `note`（补充） |
+| ask_form | `ask_skip` | `skip` | `{}` |
+| confirm | `confirm_approve` | `approve` | `{"ticket": "t_…"}` |
+| confirm | `confirm_cancel` | `cancel` | `{"ticket": "t_…"}` |
+
+`context` 都是卡片里写好的绑定（`{"@path": "/choice"}` 等），**渲染器点击时自己求值**，App 不用拼。
+
+**例子**（`cc.ui.action` 入参，多选卡提交）：
+
+```json
+{"message": {"version": "1.0", "action": {
+  "name": "ask_submit", "surfaceId": "ccui_3f2a9c1d5e7b8a04", "sourceComponentId": "submit",
+  "timestamp": "2026-12-29T03:24:32.417Z",
+  "context": {"choice": ["o1", "o3"], "note": "先别动锁屏那块"}}}}
+```
+
+回包 `{"ok": true, "result": "sent_to_model", "sid": "ccui_3f2a9c1d5e7b8a04", "line": "cck-19b6a1f0c2d-1a2b3c4d"}`；
+bot 收到的是「先做升级版选项卡；先做后台助手看板；补充：先别动锁屏那块」＋ 一行结构化附注。
+
+**`cc.history` 里的卡片行**（节选；`msgs` 就是 `cc.ui` 正文）：
+
+```json
+{"id": "cck-19b6a1f0c2d-1a2b3c4d", "ts": 1767000000.123, "side": "bot", "source": "app",
+ "text": "❓ 这周先做哪几个？（可多选，1–2 个）\n1. 选项卡 — 先做升级版选项卡（推荐）\n…", "voice_ref": "",
+ "seq": 1767000000500, "oseq": 1767000000123, "trev": 1767000000500, "rrev": 0,
+ "ui": {"v": 1, "sid": "ccui_3f2a9c1d5e7b8a04", "kind": "ask_form", "state": "answered", "place": "inline",
+        "msgs": [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_3f2a9c1d5e7b8a04"}},
+                 {"version": "1.0", "createSurface": {"surfaceId": "ccui_3f2a9c1d5e7b8a04", "…": "…"}}]}}
+```
+
+**确认卡的安全**：票据 128 位随机、只存服务端、绑定这张卡和 kind、单次有效、5 分钟过期；回传的票据跟卡上发出去的
+对不上（伪造 / 串卡）⇒ `bad_ticket`；点过的再点 ⇒ `already_used`；过期 ⇒ `expired`；手势不能确认。
+**放行只是告诉 bot「用户确认了」，服务端不执行任何动作**；执行侧想硬校验用 `scripts/ui-ticket-check.py`（放行即作废）。
+票据在影子行里只出现在 `ui.msgs` 的按钮 `context` 里（App 点按钮要回传它）；卡片处理完后的快照不再带按钮和票据。
 
 ## 怎么选：RPC / 属性 / 数据消息
 

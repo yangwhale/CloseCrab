@@ -295,6 +295,21 @@ def build_system_prompt(
         "用户可能用摆头(印度式认可)直接选第一个按钮, 所以带按钮时第一个必须是你推荐的。"
     )
 
+    # A2UI 卡片（2026-12-29 第一批）: BotCore 统一剥; App 上画原生卡片, 飞书等收文字版(问题＋编号选项)。
+    # web 是对外通道, 不加。写短: 每个 bot 冷启动都付。
+    if channel_type != "web":
+        prompt += (
+            "\n\n## `<ask-form>` 选项卡 / `<confirm-action>` 确认卡\n"
+            "`<ask-user>` 表达不了的提问(多选、单选＋补充、数值、日期时间)在回复末尾写一个 `<ask-form>{JSON}</ask-form>`, "
+            "App 上是卡片, 用户提交后你会收到一句完整的回答: "
+            "`{\"q\":\"这周先做哪几个？\",\"type\":\"multi\",\"min\":1,\"options\":[{\"label\":\"选项卡\",\"full\":\"先做升级版选项卡\"},\"看板\"],"
+            "\"note\":true,\"skip\":\"都先不做\",\"default\":[\"看板\"]}`。type: single(可加 note) / multi(min,max) / "
+            "slider(min,max,step,unit,default) / datetime(mode: date|time|both, default ISO)。2~4 个按钮的简单单选仍用 `<ask-user>`。"
+            "要用户确认重启 bot / 装 App 时(什么时候需要确认照原来的规矩, 这里不新增)写 `<confirm-action>{\"kind\":\"restart_bot\"或\"install_app\",\"what\":\"做什么\",\"impact\":\"影响\",\"reversible\":false}</confirm-action>`, "
+            "等用户点「确认」(会收到带票据的消息)再照原流程做, 取消就不做。卡片内容不会念出来, 语音里照样说问题和推荐项。"
+            "只有确认卡的票据算高风险确认, `<ask-form>` 的回答不算。"
+        )
+
     # 回点表情（App 表情回应第二期, Chris 2026-12-16）: BotCore 统一剥, 挂到这一轮那条用户消息上
     # (飞书原消息 / Discord 原消息 / App 那一行; 钉钉只剥)。三个 IM 通道一样注入; web 是对外通道, 不加。写短。
     if channel_type != "web":
