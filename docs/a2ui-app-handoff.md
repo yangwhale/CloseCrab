@@ -1,4 +1,4 @@
-# A2UI 卡片 · App 端对接说明（第一批：升级版选项卡 ＋ 操作确认卡）
+# A2UI 卡片 · App 端对接说明（第一批：升级版选项卡 ＋ 操作确认卡；第二批：场景卡，见 §11）
 
 > 给 App（`agent-starter-swift`，先 **macOS**，Mac 上都通了再移植 iPhone / iPad）。服务端已就绪，等 bot 统一重启后生效。
 > 接口权威表：[`livekit-cross-end-contract.md`](livekit-cross-end-contract.md) 的 `cc.ui` / `cc.ui.action` / 影子字段 `ui`（§1、§3b、§5、§5g）。
@@ -352,7 +352,7 @@ attributes 例子：`{"lk.segment_id":"cck-19b6a1f0c2d-1a2b3c4d","cc.oseq":"1767
 
 1. bot 重启后（服务端改动要等统一重启），在 App 里对 bot 说「用 ask-form 问我一个多选题」/「出一张重启确认卡给我看看」。
 2. 服务端日志 `~/.claude/closecrab/<bot>/bot.log` 搜 `cc.ui` / `cc.ui.action`：每次推送和回传都有一行（含 sid、行 id、trev、结果）。
-3. 服务端单测：`python3 -m pytest -q test_a2ui_cards.py test_a2ui_livekit.py`（用官方 `a2ui-core` 当渲染器点按钮，验证的就是上面这套往返）。
+3. 服务端单测：`python3 -m pytest -q test_a2ui_cards.py test_a2ui_livekit.py test_a2ui_scene_cards.py`（用官方 `a2ui-core` 当渲染器点按钮，验证的就是上面这套往返）。
 
 ## 10. 验收（第一批）
 
@@ -361,3 +361,80 @@ attributes 例子：`{"lk.segment_id":"cck-19b6a1f0c2d-1a2b3c4d","cc.oseq":"1767
 - 确认卡：点确认 → bot 收到带票据的消息；再点（或另一台设备点）→ `already_used`；等 5 分钟 → 卡片变「已过期」。
 - Mac 和 iPhone 同时在线：一端提交，另一端的卡同步变只读（第一阶段只有 Mac 也可以先开两个房间连接验）。
 - 断网重连 / App 重启 / bot 重启后，`cc.history` 补回卡片当前状态，位置跟着 `oseq` 排在原来那轮回复后面。
+
+## 11. 第二批：场景卡 `<ui-card>`（bg_board / lesson / checklist，12-29）
+
+服务端已就绪（等 bot 重启生效）。**接入方式不变**：同一个 `cc.ui` 文本流、同一个 `cc.ui.action`、同一套影子行 / `cc.history` 重建，
+App 不用加新接口。区别只在这几处：
+
+- `cc.kind = "ui_card"`，`cc.place = "inline"`，另带 attribute **`cc.template`**（`bg_board` / `lesson` / `checklist`），
+  影子行 `ui.template` 同值。外壳想按模板换样式可以看它，不看也能画。
+- `cc.state`：bg_board 一直 `open`；lesson `open` → 点「下一节」后 `advanced`（没按钮，图 / 动画 / 录音还在、还能放）；
+  checklist `open` → 提交后 `submitted`（只读 ✅/⬜，没有 CheckBox 了）。
+- 卡片满额时比第一批大：bg_board 12 个助手各 8 条未决约 36 KB（影子行上限已放到 64 KB）。`cc.ui` 文本流本来就分帧，不用改。
+
+### 11.1 这批第一次用到的 8 个官方组件（以下行为都在 0.14.0 源码里核过，文件名是 `swift/swiftui/Sources/BasicCatalog/` 下的）
+
+| 组件 | 在哪张卡 | App 要注意的 |
+|---|---|---|
+| `Tabs` | bg_board「在跑（N）/ 已收官（M）」 | `A2UITabs.swift`：胶囊按钮 ＋ 分隔线 ＋ 当前页内容，**选中页是本地 `@State`**。服务端重推快照（delete＋create）会把选中页重置回第一页 —— bg_board 上的按钮（看日报 / 详情）都不触发重推，正常用不会碰到 |
+| `List` | bg_board 每页一个（行之间夹 `Divider`）、checklist 的勾选项 | ⚠️ `A2UIList.swift` 竖向 List **自带 `ScrollView(.vertical)` ＋ `LazyVStack`**。卡片放在聊天列表的一行里、高度没约束时，**可能塌成很矮或者出现卡内滚动**。请先在 Mac 上实测：塌了就告诉服务端，我们把模板里的 `List` 换成不带滚动的 `Column`（服务端一行改动，不碰官方代码）。Modal 里的未决事项已经用 `Column`（sheet 本身包着 ScrollView，避免滚动套滚动） |
+| `Divider` | bg_board 行与行之间、详情 Modal 里 | 系统 `Divider`，无事 |
+| `Modal` | bg_board 每行「详情（N）」、lesson「追问…」 | `A2UIModal.swift`：trigger 是 `Button` 时，点按钮**先跑按钮自己的 action 再弹 sheet**（`NavigationStack ＋ ScrollView`，左上角系统「Close」按钮）。我们把 trigger 按钮的 action 设成**本地纯函数** `{"functionCall":{"@call":"not","args":{"value":false}}}` —— 渲染器求值即丢，**不会经 `outboundListener` 发任何东西**，开关完全在 App 本地。App 不用为它做事；如果 `outboundListener` 意外收到 `functionCall` 之类的东西，别发给服务端（服务端也只会回 `bad_request`）。lesson 追问点「发送」后服务端会重推这张卡（显示「已追问 N 次」、清空输入框），delete＋create 会让 sheet 跟着消失 ——**请实测 sheet 是否干净收起**，没收起就在 `trev` 变了时由 App 主动收 |
+| `Image` | lesson 配图 | `A2UIImage.swift`：`AsyncImage`，加载中转圈、失败显示 `photo` 图标；我们用 `variant: mediumFeature` ＋ `fit: contain`。URL 先过官方 `BasicCatalog.sanitizeMediaURL` |
+| `Video` | lesson 动画 | `A2UIVideo.swift`：AVKit `VideoPlayer`，最小高 220、圆角 8；有 `posterUrl` 才盖一层海报 ＋ 播放键（演示数据没给海报，直接是播放器）。**macOS 上是 `AVPlayerView`**；它在 xctest / swiftpm 测试进程里会崩，所以官方在测试进程里换成黑块 —— **只有真 App 里能看到画面**，单测里看不到别以为坏了。`onDisappear` 会 `cleanUp()`，卡片滚出屏幕再回来要重新点播放 |
+| `AudioPlayer` | lesson 这节录音 | `A2UIAudioPlayer.swift`：一行（描述 ＋ 播放/暂停圆键 ＋ 进度条 ＋ 时间），底色灰、圆角 10；`AVPlayer` 播放，**官方没有设 `AVAudioSession`**。Mac 上没有 session 概念，直接出声，但会**跟 bot 的 TTS / LiveKit 播放叠在一起** —— 是否在用户点卡上播放时暂停 bot 语音，App 外壳自己定（建议先不做，试用后再说）。iPhone 移植时要看它跟 App 现有 session（LiveKit 那份）会不会互相打断 |
+| `CheckBox` | checklist 每一项 | `A2UICheckBox.swift`：`Toggle(label, isOn:)`，绑定 `value: {"@path": "/iN"}`，点了**只改本地 dataModel**，不回传；点「提交」时按钮的 `context`（`{"i1": {"@path":"/i1"}, …}`）由渲染器求值成布尔回传。**macOS 上 Toggle 默认画成勾选框，iOS 上是开关** —— iPhone 移植时如果要勾选框样式，在 App 外壳给 Surface 加 `.toggleStyle(...)`，不改官方代码 |
+
+**媒体格式**：官方 Swift 渲染器走 AVFoundation，服务端只放行 mp4 / mov / m4v 视频和 mp3 音频（webm / ogg 一律不下发，卡上显示「（媒体不可用）」）。
+媒体域名白名单在服务端（`upload.wikimedia.org`、`commons.wikimedia.org`、CC Pages 域名），App 不用再管。
+
+### 11.2 演示素材（全部 Wikimedia Commons 公有领域，NASA 作品；12-29 用 curl 核过能访问、格式对）
+
+| 用途 | URL | 实测 |
+|---|---|---|
+| 配图 `Image` | `https://upload.wikimedia.org/wikipedia/commons/a/a8/NASA-Apollo8-Dec24-Earthrise.jpg` | 200 `image/jpeg`，311 KB，2400×2400（Commons 页 `File:NASA-Apollo8-Dec24-Earthrise.jpg`，Public domain） |
+| 动画 `Video` | `https://upload.wikimedia.org/wikipedia/commons/transcoded/e/e8/Animation_Of_Webb%27s_Orbit.webm/Animation_Of_Webb%27s_Orbit.webm.360p.mpeg4.mov` | 200 `video/quicktime`，3.75 MB，19.45 秒，MPEG-4 Part 2 Simple Profile 640×360 60fps，无音轨；支持 Range（206）。Commons 原件是 webm，这是 Commons 自己出的 mov 转码（`File:Animation Of Webb's Orbit.webm`，Public domain）。⚠️ 60fps 的 MPEG-4 Part 2：Mac 上应能放，iPhone 移植时要实测 |
+| 录音 `AudioPlayer` | `https://upload.wikimedia.org/wikipedia/commons/transcoded/2/2e/Apollo_8_genesis_reading.ogg/Apollo_8_genesis_reading.ogg.mp3` | 200 `audio/mpeg`，1.18 MB，115.7 秒，MP3 64 kbps 44.1 kHz（Commons 原件是 ogg，这是 Commons 出的 mp3 转码；`File:Apollo 8 genesis reading.ogg`，Public domain） |
+
+Commons 的缩略图地址正在迁到 `thumb.wikimedia.org`（不在白名单里），所以配图用的是原图地址。
+
+### 11.3 回传（服务端只认这几对）
+
+| 模板 | `action.name` | 按钮 id | context | bot 收到 |
+|---|---|---|---|---|
+| bg_board | `bg_report` | `rep_<行号>` | `{"agent": 行号}` | 「[卡片] 看日报：<名字>」 |
+| lesson | `lesson_next` / `lesson_replay` | `next` / `replay` | `{}` | 「[卡片] 下一节」/「[卡片] 重听第 3 节《…》」 |
+| lesson | `lesson_ask` | `ask_send` | `{"q": "问题"}`（按钮带 `required` 检查，空的渲染器自己拦） | 「[讲课追问] 第 3 节《…》：问题」 |
+| checklist | `list_submit` | `submit` | `{"i1": true, …}` | 「购物清单已买：牛奶、鸡蛋」 |
+
+场景卡**不响应头部手势**（服务端回 `gesture_not_allowed`）。
+
+### 11.4 假数据（服务端模板真实产出）
+
+**lesson**（`cc.kind=ui_card`，`cc.template=lesson`，`cc.state=open`）：
+
+```json
+[{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_lesson"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_lesson", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "head", "text": "📖 **第 3 节 / 共 9 节 · 注意力怎么省显存**"}, {"component": "Text", "id": "thread", "text": "主线：KV 缓存为什么会爆 → 分组共享 → 再压一维"}, {"component": "Image", "id": "img", "url": "https://upload.wikimedia.org/wikipedia/commons/a/a8/NASA-Apollo8-Dec24-Earthrise.jpg", "description": "注意力怎么省显存", "fit": "contain", "variant": "mediumFeature"}, {"component": "Video", "id": "vid", "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/e/e8/Animation_Of_Webb%27s_Orbit.webm/Animation_Of_Webb%27s_Orbit.webm.360p.mpeg4.mov"}, {"component": "AudioPlayer", "id": "aud", "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/2/2e/Apollo_8_genesis_reading.ogg/Apollo_8_genesis_reading.ogg.mp3", "description": "第 3 节讲课录音"}, {"component": "Text", "id": "replay_t", "text": "重听"}, {"component": "Button", "id": "replay", "child": "replay_t", "action": {"event": {"name": "lesson_replay"}}}, {"component": "Text", "id": "ask_open_t", "text": "追问…"}, {"component": "Button", "id": "ask_open", "child": "ask_open_t", "action": {"functionCall": {"@call": "not", "args": {"value": false}}}}, {"component": "Text", "id": "ask_title", "text": "追问 · 第 3 节《注意力怎么省显存》"}, {"component": "TextField", "id": "ask_q", "label": "你的问题", "value": {"@path": "/ask"}}, {"component": "Text", "id": "ask_send_t", "text": "发送"}, {"component": "Button", "id": "ask_send", "child": "ask_send_t", "variant": "primary", "action": {"event": {"name": "lesson_ask", "context": {"q": {"@path": "/ask"}}}}, "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/ask"}}}, "message": "先写问题"}]}, {"component": "Row", "id": "ask_btns", "children": ["ask_send"], "justify": "end"}, {"component": "Column", "id": "ask_col", "children": ["ask_title", "ask_q", "ask_btns"]}, {"component": "Modal", "id": "ask", "trigger": "ask_open", "content": "ask_col"}, {"component": "Text", "id": "next_t", "text": "下一节"}, {"component": "Button", "id": "next", "child": "next_t", "variant": "primary", "action": {"event": {"name": "lesson_next"}}}, {"component": "Row", "id": "btns", "children": ["replay", "ask", "next"], "justify": "end"}, {"component": "Column", "id": "col", "children": ["head", "thread", "img", "vid", "aud", "btns"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {"ask": ""}}}]
+```
+
+**checklist**（`cc.template=checklist`）：
+
+```json
+[{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_check"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_check", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "head", "text": "**购物清单**"}, {"component": "CheckBox", "id": "c1", "label": "牛奶", "value": {"@path": "/i1"}}, {"component": "CheckBox", "id": "c2", "label": "鸡蛋", "value": {"@path": "/i2"}}, {"component": "CheckBox", "id": "c3", "label": "洗衣液", "value": {"@path": "/i3"}}, {"component": "List", "id": "items", "children": ["c1", "c2", "c3"]}, {"component": "Text", "id": "submit_t", "text": "提交"}, {"component": "Button", "id": "submit", "child": "submit_t", "variant": "primary", "action": {"event": {"name": "list_submit", "context": {"i1": {"@path": "/i1"}, "i2": {"@path": "/i2"}, "i3": {"@path": "/i3"}}}}}, {"component": "Row", "id": "btns", "children": ["submit"], "justify": "end"}, {"component": "Column", "id": "col", "children": ["head", "items", "btns"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {"i1": false, "i2": false, "i3": true}}}]
+```
+
+**bg_board**（`cc.template=bg_board`，3 个助手：2 个在跑、1 个已收官）：
+
+```json
+[{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_board"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_board", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "head", "text": "**后台助手** · 2 个在跑 · 1 个已收官"}, {"component": "Text", "id": "updated", "text": "更新于 12-29 16:10", "variant": "caption"}, {"component": "Text", "id": "a0_name", "text": "**写书·第三棒** · 🔒 Private"}, {"component": "Text", "id": "a0_meta", "text": "负责：第二章 · 第 12 轮 · 文档 v23", "variant": "caption"}, {"component": "Text", "id": "a0_last", "text": "最新：在写第二章的实验部分"}, {"component": "Text", "id": "a0_rep_t", "text": "看日报"}, {"component": "Button", "id": "rep_0", "child": "a0_rep_t", "action": {"event": {"name": "bg_report", "context": {"agent": 0}}}}, {"component": "Text", "id": "a0_detail_t", "text": "详情（2）"}, {"component": "Button", "id": "a0_detail_btn", "child": "a0_detail_t", "variant": "borderless", "action": {"functionCall": {"@call": "not", "args": {"value": false}}}}, {"component": "Text", "id": "a0_dtitle", "text": "**写书·第三棒 · 未决事项**"}, {"component": "Text", "id": "a0_dmeta", "text": "负责：第二章 · 第 12 轮 · v23 · Private", "variant": "caption"}, {"component": "Divider", "id": "a0_ddiv"}, {"component": "Text", "id": "a0_pi0", "text": "1. 图 2-3 要重画"}, {"component": "Text", "id": "a0_pi1", "text": "2. 第 4 节数字待核"}, {"component": "Column", "id": "a0_plist", "children": ["a0_pi0", "a0_pi1"]}, {"component": "Column", "id": "a0_dcol", "children": ["a0_dtitle", "a0_dmeta", "a0_ddiv", "a0_plist"]}, {"component": "Modal", "id": "a0_detail", "trigger": "a0_detail_btn", "content": "a0_dcol"}, {"component": "Row", "id": "a0_btns", "children": ["rep_0", "a0_detail"], "justify": "end"}, {"component": "Column", "id": "a0_row", "children": ["a0_name", "a0_meta", "a0_last", "a0_btns"]}, {"component": "Divider", "id": "run_div1"}, {"component": "Text", "id": "a1_name", "text": "**调研助手** · 🔒 Private"}, {"component": "Text", "id": "a1_meta", "text": "负责：竞品对比 · 第 4 轮 · 文档 v5", "variant": "caption"}, {"component": "Text", "id": "a1_last", "text": "最新：核对三个来源的数字"}, {"component": "Text", "id": "a1_rep_t", "text": "看日报"}, {"component": "Button", "id": "rep_1", "child": "a1_rep_t", "action": {"event": {"name": "bg_report", "context": {"agent": 1}}}}, {"component": "Text", "id": "a1_detail_t", "text": "详情（0）"}, {"component": "Button", "id": "a1_detail_btn", "child": "a1_detail_t", "variant": "borderless", "action": {"functionCall": {"@call": "not", "args": {"value": false}}}}, {"component": "Text", "id": "a1_dtitle", "text": "**调研助手 · 未决事项**"}, {"component": "Text", "id": "a1_dmeta", "text": "负责：竞品对比 · 第 4 轮 · v5 · Private", "variant": "caption"}, {"component": "Divider", "id": "a1_ddiv"}, {"component": "Text", "id": "a1_pnone", "text": "没有未决事项"}, {"component": "Column", "id": "a1_dcol", "children": ["a1_dtitle", "a1_dmeta", "a1_ddiv", "a1_pnone"]}, {"component": "Modal", "id": "a1_detail", "trigger": "a1_detail_btn", "content": "a1_dcol"}, {"component": "Row", "id": "a1_btns", "children": ["rep_1", "a1_detail"], "justify": "end"}, {"component": "Column", "id": "a1_row", "children": ["a1_name", "a1_meta", "a1_last", "a1_btns"]}, {"component": "List", "id": "run_list", "children": ["a0_row", "run_div1", "a1_row"]}, {"component": "Text", "id": "a2_name", "text": "**评审助手** · Public"}, {"component": "Text", "id": "a2_meta", "text": "负责：全书通读 · 第 23 轮 · 文档 v25", "variant": "caption"}, {"component": "Text", "id": "a2_last", "text": "最新：23 轮收官"}, {"component": "Text", "id": "a2_rep_t", "text": "看日报"}, {"component": "Button", "id": "rep_2", "child": "a2_rep_t", "action": {"event": {"name": "bg_report", "context": {"agent": 2}}}}, {"component": "Text", "id": "a2_detail_t", "text": "详情（0）"}, {"component": "Button", "id": "a2_detail_btn", "child": "a2_detail_t", "variant": "borderless", "action": {"functionCall": {"@call": "not", "args": {"value": false}}}}, {"component": "Text", "id": "a2_dtitle", "text": "**评审助手 · 未决事项**"}, {"component": "Text", "id": "a2_dmeta", "text": "负责：全书通读 · 第 23 轮 · v25 · Public", "variant": "caption"}, {"component": "Divider", "id": "a2_ddiv"}, {"component": "Text", "id": "a2_pnone", "text": "没有未决事项"}, {"component": "Column", "id": "a2_dcol", "children": ["a2_dtitle", "a2_dmeta", "a2_ddiv", "a2_pnone"]}, {"component": "Modal", "id": "a2_detail", "trigger": "a2_detail_btn", "content": "a2_dcol"}, {"component": "Row", "id": "a2_btns", "children": ["rep_2", "a2_detail"], "justify": "end"}, {"component": "Column", "id": "a2_row", "children": ["a2_name", "a2_meta", "a2_last", "a2_btns"]}, {"component": "List", "id": "done_list", "children": ["a2_row"]}, {"component": "Tabs", "id": "tabs", "tabs": [{"title": "在跑（2）", "child": "run_list"}, {"title": "已收官（1）", "child": "done_list"}]}, {"component": "Column", "id": "col", "children": ["head", "updated", "tabs"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {}}}]
+```
+
+### 11.5 验收（第二批）
+
+- 三张卡都能画出来：Tabs 能切页、行间有分隔线；详情 / 追问能弹出、能关，**弹出时服务端日志没有 `cc.ui.action`**。
+- 配图、动画、录音在 Mac 上都能显示 / 播放；滚出屏幕再回来不崩。
+- 勾几项点提交 → 聊天右边出现「购物清单已买：…」，卡片变只读；另一台设备同步变只读。
+- 追问写一句点发送 → 右边出现「[讲课追问] 第 3 节《…》：…」，卡上变「已追问 1 次」、输入框清空、sheet 收起。
+- 点「下一节」→ 卡片变「已进入下一节」、没有按钮；点「看日报」→ 右边出现「[卡片] 看日报：…」。
+- App 重启 / 断线重连后，`cc.history` 补回三张卡的当前状态。

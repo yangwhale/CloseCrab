@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""回复里两种卡片标签的**唯一一份**正则：`<ask-form>{JSON}</ask-form>`、`<confirm-action>{JSON}</confirm-action>`。
+"""回复里卡片标签的**唯一一份**正则：`<ask-form>{JSON}</ask-form>`、`<confirm-action>{JSON}</confirm-action>`、
+`<ui-card>{"template": …, "data": {…}}</ui-card>`（场景卡，`cards.py`）。
 
 剥离点跟 `<ask-user>` 一样不止一个（BotCore 统一出口、后台回复、voice 开场白和 TTS 兜底），
 全部调这里，免得哪一处漏了让 TTS 念出一串 JSON。
@@ -26,9 +27,9 @@ from dataclasses import dataclass, field
 
 __all__ = ["UITags", "extract_ui_tags", "strip_ui_tags"]
 
-_PAIRED = re.compile(r"<\s*(ask-form|confirm-action)\s*>(.*?)<\s*/\s*\1\s*>", re.IGNORECASE | re.DOTALL)
+_PAIRED = re.compile(r"<\s*(ask-form|confirm-action|ui-card)\s*>(.*?)<\s*/\s*\1\s*>", re.IGNORECASE | re.DOTALL)
 # 落单的开 / 闭标签（模型写漏了另一半）：只剥标签本身
-_SINGLE = re.compile(r"<\s*/?\s*(?:ask-form|confirm-action)\s*/?\s*>", re.IGNORECASE)
+_SINGLE = re.compile(r"<\s*/?\s*(?:ask-form|confirm-action|ui-card)\s*/?\s*>", re.IGNORECASE)
 
 
 @dataclass
@@ -37,10 +38,12 @@ class UITags:
     #: 每个 `<ask-form>` 的 JSON 解析结果；解析失败的是 `str`（错误说明）
     forms: list = field(default_factory=list)
     confirms: list = field(default_factory=list)
+    #: 每个 `<ui-card>` 的 JSON（同上，失败是 `str`）
+    cards: list = field(default_factory=list)
 
     @property
     def found(self) -> bool:
-        return bool(self.forms or self.confirms)
+        return bool(self.forms or self.confirms or self.cards)
 
 
 def _load(body: str):  # noqa: ANN202
@@ -67,7 +70,8 @@ def extract_ui_tags(text: str) -> UITags:
     def _take(m: re.Match) -> str:
         nonlocal hit
         hit = True
-        (out.forms if m.group(1).lower() == "ask-form" else out.confirms).append(_load(m.group(2)))
+        kind = m.group(1).lower()
+        {"ask-form": out.forms, "confirm-action": out.confirms, "ui-card": out.cards}[kind].append(_load(m.group(2)))
         return ""
 
     s = _PAIRED.sub(_take, text)

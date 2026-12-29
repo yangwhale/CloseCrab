@@ -20,7 +20,7 @@
 
 | 名字 | 类型 | 方向 | 内容 |
 |---|---|---|---|
-| `cc.ui` | 文本流 | bot → 所有 App | 正文 ＝ 这张卡当前的 A2UI v1.0 消息数组（`[deleteSurface, createSurface]`），跟影子行 `ui.msgs` 一样；attributes ＝ 这一行的 `cc.oseq` / `cc.trev` / `cc.ts`（同 `lk.transcription`）＋ `lk.segment_id`（行 id）＋ `cc.sid` / `cc.kind` / `cc.state` / `cc.place` |
+| `cc.ui` | 文本流 | bot → 所有 App | 正文 ＝ 这张卡当前的 A2UI v1.0 消息数组（`[deleteSurface, createSurface]`），跟影子行 `ui.msgs` 一样；attributes ＝ 这一行的 `cc.oseq` / `cc.trev` / `cc.ts`（同 `lk.transcription`）＋ `lk.segment_id`（行 id）＋ `cc.sid` / `cc.kind` / `cc.state` / `cc.place`（场景卡另有 `cc.template`） |
 | `cc.ui.action` | RPC | App → bot | `{"message": <A2UI renderer→agent 消息>, "gesture"?: "wobble"}` → `{ok, result, sid?, line?, reason?, detail?}` |
 
 **排在这一轮回复后面**：BotCore 建卡时这一轮的回复文字往往还没进影子（语音回复要等播放器收下才记），
@@ -53,8 +53,11 @@ MAX_WAIT_S = 20.0
 
 def row_ui(msgs: list, meta: dict) -> dict:
     """影子行里的 `ui` 字段。"""
-    return {"v": 1, "sid": meta["sid"], "kind": meta["kind"], "state": meta["state"], "place": meta["place"],
-            "msgs": msgs}
+    out = {"v": 1, "sid": meta["sid"], "kind": meta["kind"], "state": meta["state"], "place": meta["place"],
+           "msgs": msgs}
+    if meta.get("template"):
+        out["template"] = meta["template"]
+    return out
 
 
 def publish_card(store, sid: str) -> dict | None:  # noqa: ANN001
@@ -68,7 +71,8 @@ def publish_card(store, sid: str) -> dict | None:  # noqa: ANN001
     msgs, meta = snap
     row = app_chat_shadow.record(meta["line"], "bot", "app", meta["text"], ui=row_ui(msgs, meta))
     attrs = {"lk.segment_id": meta["line"], "cc.sid": sid, "cc.kind": meta["kind"], "cc.state": meta["state"],
-             "cc.place": meta["place"], **app_chat_shadow.line_attrs(row)}
+             "cc.place": meta["place"], **({"cc.template": meta["template"]} if meta.get("template") else {}),
+             **app_chat_shadow.line_attrs(row)}
     body = json.dumps(msgs, ensure_ascii=False, separators=(",", ":"))
 
     async def _do(room) -> None:  # noqa: ANN001

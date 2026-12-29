@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import a2ui, ask_form, confirm
+from . import a2ui, ask_form, cards, confirm
 
 log = logging.getLogger("closecrab.ui.store")
 
@@ -45,7 +45,8 @@ GESTURES = ("wobble",)
 
 KIND_ASK = "ask_form"
 KIND_CONFIRM = "confirm"
-PLACE = {KIND_ASK: "inline", KIND_CONFIRM: "sheet"}
+KIND_CARD = "ui_card"
+PLACE = {KIND_ASK: "inline", KIND_CONFIRM: "sheet", KIND_CARD: "inline"}
 
 
 @dataclass
@@ -166,6 +167,15 @@ class SurfaceStore:
             self._save_locked()
         return sid
 
+    def create_ui_card(self, card: cards.UICard, now: float | None = None) -> str:
+        now = time.time() if now is None else now
+        with self._lock:
+            sid = _new_sid()
+            self._entries[sid] = Entry(sid=sid, kind=KIND_CARD, spec=card.to_dict(), state="open", created=now,
+                                       line_id=_new_line_id())
+            self._save_locked()
+        return sid
+
     # ── 快照 ──────────────────────────────────────────────────────────────
 
     def get(self, sid: str) -> Entry | None:
@@ -184,8 +194,12 @@ class SurfaceStore:
                 e.state, e.seq = "expired", e.seq + 1
                 self._save_locked()
             kind, spec, state, answer = e.kind, dict(e.spec), e.state, e.answer
-            ticket, expires, line_id = e.ticket, e.expires, e.line_id
-        if kind == KIND_ASK:
+            ticket, expires, line_id, extra = e.ticket, e.expires, e.line_id, dict(e.extra or {})
+        if kind == KIND_CARD:
+            card = cards.UICard.from_dict(spec)
+            msgs = cards.build_messages(sid, card, state, extra)
+            text = cards.text_version(card, state, extra)
+        elif kind == KIND_ASK:
             form = ask_form.AskForm.from_dict(spec)
             msgs = ask_form.build_messages(sid, form, state, answer)
             text = ask_form.text_version(form) if state == "open" else \
@@ -196,6 +210,8 @@ class SurfaceStore:
             text = confirm.text_version(cs) if state == confirm.PENDING else \
                 f"🔒 {cs.title}\n" + {confirm.CONFIRMED: "✅ 已确认", confirm.CANCELLED: "❌ 已取消"}.get(state, "⌛ 已过期，没有执行")
         meta = {"sid": sid, "kind": kind, "state": state, "place": PLACE[kind], "line": line_id, "text": text}
+        if kind == KIND_CARD:
+            meta["template"] = spec.get("template", "")
         return msgs, meta
 
     def text_version(self, sid: str) -> str:
@@ -204,6 +220,8 @@ class SurfaceStore:
             return ""
         if e.kind == KIND_ASK:
             return ask_form.text_version(ask_form.AskForm.from_dict(e.spec))
+        if e.kind == KIND_CARD:
+            return cards.text_version(cards.UICard.from_dict(e.spec), e.state, e.extra)
         return confirm.text_version(confirm.ConfirmSpec.from_dict(e.spec))
 
     # ── 回传 ──────────────────────────────────────────────────────────────
@@ -241,6 +259,8 @@ class SurfaceStore:
             base = ActionResult(False, sid=sid, seq=e.seq, kind=e.kind, gesture=gesture, line=e.line_id)
             if e.kind == KIND_ASK:
                 return self._ask_locked(e, base, name, src, ctx, gesture)
+            if e.kind == KIND_CARD:
+                return self._card_locked(e, base, name, src, ctx, gesture)
             return self._confirm_locked(e, base, name, src, ctx, gesture, now)
 
     def _ask_locked(self, e: Entry, r: ActionResult, name: str, src: str, ctx: dict, gesture: str) -> ActionResult:
@@ -260,6 +280,25 @@ class SurfaceStore:
         self._save_locked()
         r.ok, r.result, r.seq, r.changed = True, "sent_to_model", e.seq, True
         r.shown, r.model_text, r.gesture_label = ans.sentence, ans.model_text, ans.short
+        return r
+
+    def _card_locked(self, e: Entry, r: ActionResult, name: str, src: str, ctx: dict, gesture: str) -> ActionResult:
+        if gesture:
+            r.reason, r.detail = "gesture_not_allowed", "场景卡只能用手点"
+            return r
+        card = cards.UICard.from_dict(e.spec)
+        try:
+            ans = cards.resolve(card, e.state, dict(e.extra or {}), name, src, ctx)
+        except cards.ActionRejected as ex:
+            r.reason, r.detail = ex.reason, str(ex)
+            return r
+        e.state, e.extra = ans.state, ans.extra
+        if ans.changed:
+            e.seq += 1
+            e.answer = ans.sentence
+        self._save_locked()
+        r.ok, r.result, r.seq, r.changed = True, "sent_to_model", e.seq, ans.changed
+        r.shown, r.model_text = ans.sentence, ans.model_text
         return r
 
     def _confirm_locked(self, e: Entry, r: ActionResult, name: str, src: str, ctx: dict, gesture: str,

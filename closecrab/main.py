@@ -308,6 +308,11 @@ def build_system_prompt(
             "要用户确认重启 bot / 装 App 时(什么时候需要确认照原来的规矩, 这里不新增)写 `<confirm-action>{\"kind\":\"restart_bot\"或\"install_app\",\"what\":\"做什么\",\"impact\":\"影响\",\"reversible\":false}</confirm-action>`, "
             "等用户点「确认」(会收到带票据的消息)再照原流程做, 取消就不做。卡片内容不会念出来, 语音里照样说问题和推荐项。"
             "只有确认卡的票据算高风险确认, `<ask-form>` 的回答不算。"
+            "\n场景卡 `<ui-card>{\"template\":名,\"data\":{…}}</ui-card>`(只有三个模板, 别的会被丢掉): "
+            "用户要看后台助手全貌时 `bg_board` {agents:[{name,area,round,version,private,status:running|done,last,pending:[未决]}]}; "
+            "开讲一节时 `lesson` {no,total,title,thread(主线),image,video,audio}; 购物清单/待办 `checklist` {title,done_word(如已买),items:[字或{label,checked}]}。"
+            "媒体只收 https 的 upload.wikimedia.org / commons.wikimedia.org / CC Pages 链接(图 png/jpg, 视频 mp4/mov, 音频 mp3)。"
+            "用户点了你会收到一句话(如「购物清单已买：牛奶」「[讲课追问] 第 3 节《…》：…」「[卡片] 下一节」)。"
         )
 
     # 回点表情（App 表情回应第二期, Chris 2026-12-16）: BotCore 统一剥, 挂到这一轮那条用户消息上

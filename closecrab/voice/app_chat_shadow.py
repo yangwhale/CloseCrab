@@ -36,7 +36,7 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
                **只存预览**（text ≤ 200 字）、不存服务器路径；`text` 本身只有正文，不拼引用（`app_quote.preview`）
     reactions  （可缺）bot 回复上点的表情 `{emoji: ts}`（App 表情回应第一期，2026-12-16，`app_react`）；
                user 行上的是 bot 回点的（第二期 `<react/>`，同日）。改表情时这行拿新 seq（ts 不变）→ App 增量补拉拿得到；没有这个键 ＝ 没有表情
-    ui         （可缺）A2UI 卡片行（`cck-` 前缀，side=bot，2026-12-29）：`{v, sid, kind, state, place, msgs}`，
+    ui         （可缺）A2UI 卡片行（`cck-` 前缀，side=bot，2026-12-29）：`{v, sid, kind, state, place, msgs, template?}`（`template` 只有场景卡 `ui_card` 有），
                `msgs` 是这张卡**当前**的完整快照（A2UI v1.0 消息数组，跟 `cc.ui` 文本流正文一模一样），App 补拉时原样重建；
                卡片状态变了（答了 / 确认 / 取消 / 过期）就整份换掉、拿新 seq ＋ trev。`text` 是卡片的文字版（预览 / 引用用）
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
@@ -672,9 +672,10 @@ def _clean_quote(q) -> Optional[dict]:  # noqa: ANN001
 
 #: A2UI 卡片行的段 id 前缀（`cck-<id 主体>`）
 UI_PREFIX = "cck"
-UI_KEYS = ("v", "sid", "kind", "state", "place", "msgs")
-#: 一张卡的 `ui` 序列化后上限（字节）。模板产出的卡 1–3 KB；超了说明哪里不对，不记（App 只看到文字版）
-UI_MAX_BYTES = 12_000
+UI_KEYS = ("v", "sid", "kind", "state", "place", "msgs", "template")
+#: 一张卡的 `ui` 序列化后上限（字节）。选项卡 / 确认卡 1–3 KB；场景卡 `bg_board` 满额（12 个助手、各 8 条未决）约 36 KB。
+#: 超了说明哪里不对，不记（App 只看到文字版）。Firestore 单文档上限 1 MiB，离得远。
+UI_MAX_BYTES = 64_000
 
 
 def _clean_ui(ui) -> Optional[dict]:  # noqa: ANN001

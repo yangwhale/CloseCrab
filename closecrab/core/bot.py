@@ -1586,7 +1586,7 @@ class BotCore:
             return strip(text or "")
 
     def dispatch_ui(self, text: str, user_key: str = "") -> tuple[str, Optional[tuple[str, list[str], list[str]]]]:
-        """剥 `<ask-form>` / `<confirm-action>`（`closecrab/ui/`），返回 `(剥干净的文字, 举手覆盖)`。永远不抛。
+        """剥 `<ask-form>` / `<confirm-action>` / `<ui-card>`（`closecrab/ui/`），返回 `(剥干净的文字, 举手覆盖)`。永远不抛。
 
         - App（有 `push_ui` 的通道，现在只有 LiveKit）：建卡、推 `cc.ui`。卡片内容**不进**正文，所以 TTS 不念。
         - 飞书等：文字版（问题 ＋ 编号选项）记进 `_pending_forms`，通道发完正文后取走补一条。
@@ -1594,7 +1594,8 @@ class BotCore:
           能降级成 `<ask-user>` 的单选带上按钮，不能降级的不带按钮（选项在卡上）。没有表单 ⇒ None。
         - 接了 App 但官方 SDK 没装 / 卡片校验不过 ⇒ 文字版接在正文后面（降级，不丢问题）。
           没接 App ⇒ 只给飞书补文字版（不进正文，飞书语音模式也不会念它）。
-        一条回复里每个 `<ask-form>` / `<confirm-action>` 各出一张卡（每种最多 MAX_CARDS_PER_REPLY 张）；
+        一条回复里每个 `<ask-form>` / `<confirm-action>` / `<ui-card>` 各出一张卡（每种最多 MAX_CARDS_PER_REPLY 张；
+        `<ui-card>` 模板不在白名单的整张丢掉、写日志，不举手）；
         能降级成 `<ask-user>` 的只有第一个简单单选，其余一律出卡片。
         """
         try:
@@ -1655,6 +1656,22 @@ class BotCore:
                     if not self._push_ui_checked(target, sid, store):
                         out = (out + "\n\n" + texts.pop()).strip()
                     log.info("<confirm-action> → 确认卡 %s（%s）", sid, spec.kind)
+                elif target is not None:
+                    out = (out + "\n\n" + texts.pop()).strip()
+            from closecrab.ui import cards as ui_cards
+            for raw in tags.cards[:MAX_CARDS_PER_REPLY]:
+                try:
+                    card = ui_cards.parse(raw)
+                except ui_cards.CardError as e:
+                    log.warning("<ui-card> 不认识或写得不对，整张丢弃: %s", e)
+                    continue
+                texts.append(ui_cards.text_version(card))
+                if can_card:
+                    store = get_store(self.bot_name)
+                    sid = store.create_ui_card(card)
+                    if not self._push_ui_checked(target, sid, store):
+                        out = (out + "\n\n" + texts.pop()).strip()
+                    log.info("<ui-card> → 场景卡 %s（%s）", sid, card.template)
                 elif target is not None:
                     out = (out + "\n\n" + texts.pop()).strip()
         except Exception:  # noqa: BLE001

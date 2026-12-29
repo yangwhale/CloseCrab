@@ -1063,7 +1063,7 @@ class LiveKitChannel(Channel):
 
     async def _submit_ui_answer(self, model_text: str, shown: str, seg: str, kind: str) -> None:
         """【BotCore 的 loop】卡片回答 → BotCore。头三行同打字那条，`[from: …]` 标出是哪种卡。"""
-        src = "确认卡" if kind == "confirm" else "卡片回答"
+        src = {"confirm": "确认卡", "ui_card": "场景卡"}.get(kind, "卡片回答")
         content = f"[channel: text]\n[当前时间: {_hkt_now()}]\n[from: CloseCrab App · {src}]\n{model_text}"
         msg = self._make_msg(content, shown, voice=False, source="closecrab-app", app_line=seg)
         msg.metadata["ui_kind"] = kind
