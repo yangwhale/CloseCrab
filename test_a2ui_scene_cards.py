@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -38,7 +39,14 @@ LESSON = {"template": "lesson", "data": {"no": 3, "total": 9, "title": "注意�
                                          "image": IMG, "video": VID, "audio": AUD}}
 CHECK = {"template": "checklist", "data": {"title": "购物清单", "done_word": "已买",
                                            "items": ["牛奶", "鸡蛋", {"label": "洗衣液", "checked": True}]}}
-STATES = {"bg_board": ["open"], "lesson": ["open", "advanced"], "checklist": ["open", "submitted"]}
+TABLE = {"template": "table", "data": {
+    "title": "三个方案对比", "columns": ["方案", "延迟", "成本", "风险", "推荐"],
+    "rows": [["A 全量重写", "120 ms", "高", "中", "—"], ["B 增量改造", "80 ms", "中", "低", "推荐"],
+             ["C 外包", 200, "低", "高", "—"]],
+    "highlight_row": "B 增量改造", "note": "B 改动最小、延迟最低。",
+    "actions": [{"label": "按 B 往下做", "reply": "按 B 往下做"}, "再比一下"]}}
+STATES = {"bg_board": ["open"], "lesson": ["open", "advanced"], "checklist": ["open", "submitted"],
+          "table": ["open", "picked"]}
 
 
 @pytest.fixture(autouse=True)
@@ -100,7 +108,7 @@ def test_fields_clipped_and_untrusted_structure_ignored():
 
 # ── 快照（官方校验） ────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("spec", [BG, LESSON, CHECK], ids=lambda s: s["template"])
+@pytest.mark.parametrize("spec", [BG, LESSON, CHECK, TABLE], ids=lambda s: s["template"])
 def test_snapshots_pass_strict_validation(spec):
     c = cards.parse(spec)
     for state in STATES[c.template]:
@@ -114,7 +122,8 @@ def test_the_eight_components_are_used():
     used = set()
     for spec in (BG, LESSON, CHECK):
         used |= _kinds(cards.build_messages("ccui_s", cards.parse(spec)))
-    assert {"Image", "Video", "AudioPlayer", "CheckBox", "Divider", "List", "Tabs", "Modal"} <= used
+    assert {"Image", "Video", "AudioPlayer", "CheckBox", "Divider", "Tabs", "Modal"} <= used
+    assert "List" not in used                       # Swift 的竖向 List 自带 ScrollView，会吞滚轮（12-29 第三轮）
 
 
 def test_bg_board_layout():
@@ -122,7 +131,8 @@ def test_bg_board_layout():
     c = _comps(msgs)
     tabs = c["tabs"]["tabs"]
     assert [t["title"] for t in tabs] == ["在跑（2）", "已收官（1）"]
-    assert c["run_list"]["component"] == "List" and c["run_list"]["children"] == ["a0_row", "run_div1", "a1_row"]
+    assert c["run_list"]["component"] == "Column" and c["run_list"]["children"] == ["a0_row", "run_div1", "a1_row"]
+    assert "List" not in _kinds(msgs)
     assert c["run_div1"]["component"] == "Divider"
     assert "Private" in c["a0_name"]["text"] and "第 12 轮" in c["a0_meta"]["text"] and "v23" in c["a0_meta"]["text"]
     assert c["rep_0"]["action"]["event"] == {"name": "bg_report", "context": {"agent": 0}}
@@ -179,7 +189,8 @@ def test_checklist_submit_sentence(store):  # noqa: F811
     msgs2, meta2 = store.snapshot(sid)
     assert meta2["state"] == "submitted" and "CheckBox" not in _kinds(msgs2) and a2ui.validate(msgs2) is None
     assert "1. ☑ 牛奶" in meta2["text"] and "3. ☐ 洗衣液" in meta2["text"]
-    assert store.handle_action(req).reason == "already_answered"
+    assert store.handle_action(req).reason == "duplicate"                         # 5 秒内连点
+    assert store.handle_action(req, now=time.time() + 10).reason == "already_answered"
 
 
 def test_checklist_rejects_bad_values(store):  # noqa: F811
@@ -224,7 +235,7 @@ def test_lesson_next_and_replay(store):  # noqa: F811
     assert r.ok and r.shown == "[卡片] 下一节" and r.changed and "刚讲完第 3 节" in r.model_text
     msgs, meta = store.snapshot(sid)
     assert meta["state"] == "advanced" and "next" not in _comps(msgs) and "aud" in _comps(msgs)
-    assert store.handle_action(rep).reason == "already_answered"
+    assert store.handle_action(rep, now=time.time() + 10).reason == "already_answered"
 
 
 def test_bg_report(store):  # noqa: F811
@@ -343,3 +354,147 @@ def test_checklist_over_livekit(lk_env, room, shadow):  # noqa: F811
     after = shadow.get_line(line)
     assert after["ui"]["state"] == "submitted" and _ui_texts(room)[-1][3]["cc.state"] == "submitted"
     assert line in [r["id"] for r in shadow.since(0)["lines"]]
+
+
+# ── 第三轮（12-29 13:34 Chris 在 Mac 上看过）：table、不用 List、按钮统一、防重 ─────────────────
+
+def _buttons(msgs) -> list[dict]:
+    return [c for c in msgs[1]["createSurface"]["components"] if c["component"] == "Button"]
+
+
+def test_table_grid_layout():
+    msgs = cards.build_messages("ccui_t", cards.parse(TABLE))
+    c = _comps(msgs)
+    assert a2ui.validate(msgs) is None and "List" not in _kinds(msgs)
+    assert c["grid"]["component"] == "Column" and c["grid"]["children"][:2] == ["hrow", "hdiv"]
+    assert c["hrow"]["children"] == ["h0", "h1", "h2", "h3", "h4"] and c["h0"]["text"] == "**方案**"
+    assert all(c[f"r0c{j}"]["weight"] == 1 for j in range(5))              # 等宽列
+    assert c["r1c0"]["text"] == "⭐ **B 增量改造**" and c["r1c1"]["text"] == "**80 ms**"   # 推荐行
+    assert c["r0c0"]["text"] == "A 全量重写" and c["r2c1"]["text"] == "200"
+    assert c["rdiv1"]["component"] == "Divider" and c["note"]["text"] == "B 改动最小、延迟最低。"
+    assert "cut" not in c
+    assert c["btns"]["children"] == ["act_0", "act_1"]
+    assert c["act_0"]["action"]["event"] == {"name": "table_pick", "context": {"i": 0}}
+    t = cards.text_version(cards.parse(TABLE))
+    assert "| 方案 | 延迟 | 成本 | 风险 | 推荐 |" in t and "|---|---|---|---|---|" in t
+    assert "| ⭐ **B 增量改造** | **80 ms** |" in t and "回复「按 B 往下做」或「再比一下」" in t
+
+
+def test_table_truncation():
+    big = {"template": "table", "data": {"title": "大表", "columns": [f"列{j}" for j in range(9)],
+                                         "rows": [[f"r{i}c{j}" for j in range(9)] for i in range(30)],
+                                         "highlight_row": 2, "actions": ["a", "b", "c", "d"]}}
+    card = cards.parse(big)
+    msgs = cards.build_messages("ccui_big", card)
+    c = _comps(msgs)
+    assert a2ui.validate(msgs) is None
+    assert len(c["hrow"]["children"]) == cards.TABLE_COLS_MAX
+    assert sum(1 for k in c if k.startswith("row")) == cards.TABLE_ROWS_MAX and "row12" not in c
+    assert c["cut"]["text"] == "共 30 行 × 9 列，卡上只显示前 12 行 × 6 列，完整表见文字版"
+    assert len(c["btns"]["children"]) == cards.TABLE_ACTIONS_MAX
+    t = cards.text_version(card)
+    assert "r29c8" in t and sum(1 for ln in t.splitlines() if ln.startswith("| ")) == 31   # 文字版是完整表（表头＋30 行）
+    huge = {"template": "table", "data": {"columns": ["x"] * 20, "rows": [["v"] * 20] * 100}}
+    hc = cards.parse(huge)
+    assert len(hc.data["rows"]) == cards.TABLE_ROWS_KEEP and len(hc.data["columns"]) == cards.TABLE_COLS_KEEP
+    assert "原表 100 行 × 20 列" in cards.text_version(hc)
+    for bad in [{"template": "table", "data": {"columns": [], "rows": [["a"]]}},
+                {"template": "table", "data": {"columns": ["a"], "rows": []}},
+                {"template": "table", "data": {"columns": ["a"], "rows": "x"}}]:
+        with pytest.raises(cards.CardError):
+            cards.parse(bad)
+
+
+def test_table_pick_roundtrip(store):  # noqa: F811
+    sid = store.create_ui_card(cards.parse(TABLE))
+    msgs, meta = store.snapshot(sid)
+    assert meta["template"] == "table"
+    p, got = _render(msgs)
+    (req,) = _click(p, got, sid, "act_0")
+    r = store.handle_action(req)
+    assert r.ok and r.shown == "[卡片] 按 B 往下做" and r.changed
+    assert '"highlight": "B 增量改造"' in r.model_text and "<ui-card> table" in r.model_text
+    msgs2, meta2 = store.snapshot(sid)
+    assert meta2["state"] == "picked" and not _buttons(msgs2) and a2ui.validate(msgs2) is None
+    assert _comps(msgs2)["done"]["text"] == "已选：按 B 往下做" and "✅ 已选：按 B 往下做" in meta2["text"]
+    forged = {"message": {"version": "1.0", "action": dict(req["message"]["action"], sourceComponentId="act_1",
+                                                           context={"i": 0})}}
+    sid2 = store.create_ui_card(cards.parse(TABLE))
+    forged["message"]["action"]["surfaceId"] = sid2
+    assert store.handle_action(forged).reason == "bad_value"
+
+
+@pytest.mark.parametrize("spec", [BG, LESSON, CHECK, TABLE], ids=lambda s: s["template"])
+def test_buttons_unified(spec):
+    """同一张卡的按钮：都是 Button，variant 只有 primary 或不写（default），没有 borderless；一行最多一个 primary。"""
+    msgs = cards.build_messages("ccui_v", cards.parse(spec))
+    comps = msgs[1]["createSurface"]["components"]
+    byid = {c["id"]: c for c in comps}
+    assert all(b.get("variant") in (None, "primary") for b in _buttons(msgs))
+    for row in (c for c in comps if c["component"] == "Row"):
+        kids = [byid[k] for k in row["children"]]
+        btnish = [k for k in kids if k["component"] in ("Button", "Modal")]
+        if not btnish:
+            continue
+        # Modal 的入口也必须是 Button（不是文字链接），这样跟旁边的按钮同一种外观
+        assert all(byid[m["trigger"]]["component"] == "Button" for m in btnish if m["component"] == "Modal")
+        prim = [b for b in btnish if (byid[b["trigger"]] if b["component"] == "Modal" else b).get("variant") == "primary"]
+        assert len(prim) <= 1
+
+
+def test_ask_form_skip_is_not_borderless():
+    from closecrab.ui import ask_form
+    f = ask_form.parse({"q": "先做哪个？", "type": "multi", "options": ["a", "b", "c", "d", "e"], "skip": "都不做"})
+    btns = {c["id"]: c for c in ask_form.build_messages("ccui_f", f)[1]["createSurface"]["components"]
+            if c["component"] == "Button"}
+    assert btns[ask_form.SUBMIT_ID]["variant"] == "primary" and "variant" not in btns[ask_form.SKIP_ID]
+
+
+def test_bg_report_dedupe(store):  # noqa: F811
+    """Chris 连点三次「看日报」：5 秒内同卡同动作同 context 只认第一次；过了窗口又能点。"""
+    sid = store.create_ui_card(cards.parse(BG))
+    p, got = _render(store.snapshot(sid)[0])
+    (req,) = _click(p, got, sid, "rep_0")
+    t0 = time.time()
+    r1 = store.handle_action(req, now=t0)
+    r2 = store.handle_action(req, now=t0 + 1)
+    r3 = store.handle_action(req, now=t0 + 4.9)
+    assert r1.result == "sent_to_model"
+    for r in (r2, r3):
+        assert r.ok and r.result == "ignored" and r.reason == "duplicate" and not r.model_text and not r.changed
+        assert r.reply() == {"ok": True, "result": "ignored", "sid": sid, "line": r1.line, "reason": "duplicate"}
+    (other,) = _click(p, got, sid, "rep_1")                                   # 别的助手：不算重复
+    assert store.handle_action(other, now=t0 + 2).result == "sent_to_model"
+    assert store.handle_action(req, now=t0 + 6).result == "sent_to_model"    # 窗口过了
+    # 被拒的不进防重表
+    bad = {"message": {"version": "1.0", "action": dict(req["message"]["action"], context={"agent": 5})}}
+    assert store.handle_action(bad, now=t0 + 7).reason == "bad_value"
+    assert store.handle_action(bad, now=t0 + 7.1).reason == "bad_value"
+
+
+def test_lesson_ask_different_questions_not_deduped(store):  # noqa: F811
+    sid = store.create_ui_card(cards.parse(LESSON))
+    t0 = time.time()
+    for q in ("为什么是 8？", "那 4 呢？"):
+        p, got = _render(store.snapshot(sid)[0])
+        (req,) = _click(p, got, sid, "ask_send", {"/ask": q})
+        assert store.handle_action(req, now=t0).result == "sent_to_model"
+    assert store.handle_action(req, now=t0 + 1).reason == "duplicate"         # 同一句连点两次才算重复
+
+
+def test_bg_report_dedupe_over_livekit(lk_env, room, shadow):  # noqa: F811
+    from test_a2ui_livekit import _rpc, _ui_texts
+    from closecrab.voice import app_ui
+    env, s = lk_env
+    env.core.dispatch_ui("<ui-card>" + json.dumps(BG, ensure_ascii=False) + "</ui-card>", "u")
+    app_ui.flush_pending_for_tests()
+    attrs = _ui_texts(room)[-1][3]
+    sid, line = attrs["cc.sid"], attrs["lk.segment_id"]
+    act = {"message": {"version": "1.0", "action": {"name": "bg_report", "surfaceId": sid, "sourceComponentId": "rep_0",
+                                                    "timestamp": "2026-12-29T00:00:00Z", "context": {"agent": 0}}}}
+    assert _rpc(env, act)["result"] == "sent_to_model"
+    for _ in range(2):
+        assert _rpc(env, act) == {"ok": True, "result": "ignored", "sid": sid, "line": line, "reason": "duplicate"}
+    assert env.wait(lambda: len(env.handled) == 1)
+    time.sleep(0.3)
+    assert len(env.handled) == 1 and env.handled[0].metadata["display_text"] == "[卡片] 看日报：写书·第三棒"

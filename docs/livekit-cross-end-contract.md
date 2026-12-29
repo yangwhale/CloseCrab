@@ -50,7 +50,7 @@
 | `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 | `cc.attention` | `{}`（**2026-12-19 加**，App 闲置休眠的全局联动，`voice/app_attention.py`）。App 有用户操作时发给当前房间 bot 的嘴：Mac 看本 App 的键鼠事件、iPhone / iPad 前台时，**App 端节流 60 秒一次**。服务端记「用户最后活跃时刻」（服务端钟毫秒），写进属性 `cc.attention`（§2）。只认 App 用户调 | `{ok:true, t}`（t ＝ 记下的毫秒时刻）/ `{ok:false, error:"not_app"}`。老服务端回 1400（方法不存在），App 忽略 | ✅（`CCAttention`，2026-12-19）|
 | `cc.profile.set` | `{v:1, avatar?, display_name?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`voice/bot_profile.py`）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`if_unset:true` ＝ 迁移用，服务端已有头像就不改（先到先得） | `{ok:true, applied, profile:{rev, display_name?, avatar?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值）；`error:"bad_request"` / `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在 | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）|
-| `cc.ui.action` | `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?: "wobble"}`（**2026-12-29 加**，A2UI 卡片第一批，见 **§5g**）。`message` 就是官方 Swift 渲染器 `outboundListener` 给的那条 `{"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}` 原样 JSON；也可以是 `{"version":"1.0","error":{…}}`（渲染出错报上来，服务端只记日志）。`gesture` 只在头部手势触发时带，确认卡一律拒。入参上限 8 KB | `{ok, result, sid?, line?, reason?, detail?}`（`line` ＝ 这张卡在影子里的行 id `cck-…`）：`result` ∈ `sent_to_model`（收下，已交给 bot）/ `logged`（error 已记）/ `rejected`；`reason` ∈ `bad_request` `bad_version` `unknown_surface` `already_answered` `bad_action` `bad_value` `gesture_not_allowed` `bad_ticket` `unknown_ticket` `wrong_surface` `expired` `already_used` `failed`；`detail` 是给人看的中文原因（`ok:false` 时 App 显示「没成功：detail」）。成功后服务端改影子里卡片那一行（新 seq / trev，oseq 不变）并把新快照经 `cc.ui` 推给**所有** App | ⏳ App 待接（Mac 先做）|
+| `cc.ui.action` | `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?: "wobble"}`（**2026-12-29 加**，A2UI 卡片第一批，见 **§5g**）。`message` 就是官方 Swift 渲染器 `outboundListener` 给的那条 `{"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}` 原样 JSON；也可以是 `{"version":"1.0","error":{…}}`（渲染出错报上来，服务端只记日志）。`gesture` 只在头部手势触发时带，确认卡一律拒。入参上限 8 KB | `{ok, result, sid?, line?, reason?, detail?}`（`line` ＝ 这张卡在影子里的行 id `cck-…`）：`result` ∈ `sent_to_model`（收下，已交给 bot）/ `logged`（error 已记）/ `ignored`（重复点击，见下）/ `rejected`；**防重（12-29 第三轮）**：同一张卡、同一个 `name` ＋ `sourceComponentId`、同样的 `context`，在第一次被收下后 **5 秒内**再来 ⇒ `{ok: true, result: "ignored", reason: "duplicate"}`，不交给 bot、不改卡、不推 `cc.ui`（App 当成功处理即可，别提示失败）；讲课追问每次问题不同，不受影响；`reason` ∈ `duplicate` `bad_request` `bad_version` `unknown_surface` `already_answered` `bad_action` `bad_value` `gesture_not_allowed` `bad_ticket` `unknown_ticket` `wrong_surface` `expired` `already_used` `failed`；`detail` 是给人看的中文原因（`ok:false` 时 App 显示「没成功：detail」）。成功后服务端改影子里卡片那一行（新 seq / trev，oseq 不变）并把新快照经 `cc.ui` 推给**所有** App | ⏳ App 待接（Mac 先做）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
@@ -174,7 +174,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
 | `lk.chat` attributes `cc.gesture` / `cc.optl` | 客户端（AirPods 头部手势回答，2026-12-22 22:47） | `<房间名>-speaker` | 可缺。bot 在等回话（`cc.bot.state` 有 `wait` 和 ≥2 个 `opts`）时 App 武装 10 秒：点头发 `opts[0]`、摇头发 `opts[1]`，`cc.gesture`=`nod`/`shake`/`wobble`（12-23 加摆头：三选项时点头＝左、摆头＝中、摇头＝右；两选项时摇头＝右），`cc.optl`=对应按钮短标签；服务端照常交给 bot，并按中间提示那一档念「好，<短标签>」（`livekit._say_gesture_confirm`）。不带 ⇒ 跟原来一样 |
-| `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`，12-29 第二批，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
+| `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了）/`picked`（table 点了按钮））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`/`table`，12-29 第二、三批，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
 | `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「📎 已发到 App」提示行都在；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 `lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
@@ -538,6 +538,7 @@ App 对接细节、怎么从历史行重建卡片、假数据见 [`a2ui-app-hand
 | ui_card · lesson | `lesson_replay`（重听） | `replay` | `{}` |
 | ui_card · lesson | `lesson_ask`（追问…→ 发送） | `ask_send` | `{"q": "问题"}` |
 | ui_card · checklist | `list_submit`（提交） | `submit` | `{"i1": true, "i2": false, …}`（每项一个布尔） |
+| ui_card · table | `table_pick`（表下的按钮） | `act_<序号>`（0 / 1） | `{"i": <序号>}` |
 
 `context` 都是卡片里写好的绑定（`{"@path": "/choice"}` 等），**渲染器点击时自己求值**，App 不用拼。
 场景卡里 `Modal` 的弹出按钮（bg_board「详情」、lesson「追问…」）的 action 是**本地纯函数** `functionCall`（Basic 清单的 `not`），
@@ -571,7 +572,7 @@ bot 收到的是「先做升级版选项卡；先做后台助手看板；补充�
 **放行只是告诉 bot「用户确认了」，服务端不执行任何动作**；执行侧想硬校验用 `scripts/ui-ticket-check.py`（放行即作废）。
 票据在影子行里只出现在 `ui.msgs` 的按钮 `context` 里（App 点按钮要回传它）；卡片处理完后的快照不再带按钮和票据。
 
-### 5g-2. 场景卡 `<ui-card>`（12-29 第二批：bg_board / lesson / checklist）
+### 5g-2. 场景卡 `<ui-card>`（12-29 第二批：bg_board / lesson / checklist；第三批：table）
 
 bot 写 `<ui-card>{"template": "<名字>", "data": {…}}</ui-card>`；**组件树、按钮、动作名全由服务端模板拼**（`closecrab/ui/cards.py`），
 模型只填 `data`，服务端只认列出的字段、截断超长、丢掉类型不对的。模板不在白名单的整张丢掉、写日志。卡片走同一套
@@ -579,9 +580,18 @@ bot 写 `<ui-card>{"template": "<名字>", "data": {…}}</ui-card>`；**组件�
 
 | 模板 | 场景 | 用到的 Basic 组件 | `data` | 回传后 bot 收到 | 卡片状态 |
 |---|---|---|---|---|---|
-| `bg_board` | 后台助手看板（方案 §5.1） | `Tabs`（在跑 / 已收官）、`List` ＋ `Divider`、`Modal`（详情 ＝ 未决事项）、`Button` | `agents[≤12]: {name, area, round, version, private, status: running\|done, last, pending[≤8]}`，`title`、`updated` | 「[卡片] 看日报：<名字>」 | 一直 `open` |
+| `bg_board` | 后台助手看板（方案 §5.1） | `Tabs`（在跑 / 已收官）、`Column` ＋ `Divider`、`Modal`（详情 ＝ 未决事项）、`Button` | `agents[≤12]: {name, area, round, version, private, status: running\|done, last, pending[≤8]}`，`title`、`updated` | 「[卡片] 看日报：<名字>」 | 一直 `open` |
 | `lesson` | 讲课卡（§5.4） | `Image`（配图）、`Video`（动画）、`AudioPlayer`（录音）、`Modal` ＋ `TextField`（追问） | `no, total, title, thread（主线）, image, video, poster, audio, image_alt, audio_desc` | 「[卡片] 下一节」/「[卡片] 重听第 3 节《…》」/「[讲课追问] 第 3 节《…》：问题」 | 下一节 ⇒ `advanced`（没按钮、媒体还能放）；追问 ⇒ 仍 `open`、卡上显示「已追问 N 次」并清空输入框 |
-| `checklist` | 购物清单 / 待办（§5.6） | `CheckBox`（每项一个）、`List`、`Button` | `title, done_word（如「已买」）, submit, items[≤20]: 字 或 {label, checked}` | 「购物清单已买：牛奶、鸡蛋」（附注里有没勾的） | 提交 ⇒ `submitted`（只读 ✅/⬜） |
+| `checklist` | 购物清单 / 待办（§5.6） | `CheckBox`（每项一个）、`Column`、`Button` | `title, done_word（如「已买」）, submit, items[≤20]: 字 或 {label, checked}` | 「购物清单已买：牛奶、鸡蛋」（附注里有没勾的） | 提交 ⇒ `submitted`（只读 ✅/⬜） |
+| `table` | 报告和对比表（§5.5） | `Column`（网格）＋ 每行一个 `Row`、每格一个 `Text`（`weight: 1` 等宽，表头加粗）、`Divider`、`Button`（≤2） | `title, columns[], rows[][], highlight_row（推荐行：1 起的行号，或首格文字）, note, actions[≤2]: 字 或 {label, reply, primary}`。卡上最多 **12 行 × 6 列**，超了截断并在表下注明「共 N 行 × M 列，卡上只显示前 12 行 × 6 列，完整表见文字版」；文字版（飞书 / 影子行 `text`）是 markdown 表格，最多 40 行 × 10 列 | 「[卡片] <reply，没写就是 label>」（如「[卡片] 按 B 往下做」） | 点按钮 ⇒ `picked`（按钮换成「已选：…」） |
+
+**布局与按钮约定**（12-29 第三轮）：
+- 模板**不用会自带滚动的容器**：官方 Swift 渲染器的竖向 `List` 是 `ScrollView ＋ LazyVStack`，嵌在聊天行里会吞掉滚轮、可能塌高，
+  所以一律 `Column`（行间夹 `Divider`）。`Tabs` 的页签条本身是横向 `ScrollView`（只包页签按钮，内容区不滚），这是官方实现，保留。
+- **同一行的按钮都是 `Button`，主次只靠 `variant`**：主按钮 `primary`，其余不写（＝ `default`），**不用 `borderless`**。
+  `Modal` 的入口也是一个同样的 `Button`（action 是上面说的本地 `functionCall`）。ask_form 的「跳过」也从 `borderless` 改成了 default。
+- **没有主题字段**：A2UI v1.0 删掉了 `createSurface.theme` 和 `primaryColor`（官方 v1.0 Evolution Guide），服务端的消息里不带任何颜色 / 字体，
+  样式只能由 App 外壳定（Swift 渲染器的公开入口是 `.a2uiButtonStyle(...)` 等环境修饰符）。
 
 **媒体 URL**（`image` / `video` / `poster` / `audio`）：只收 `https`、默认端口、无账号，域名在白名单里
 （`upload.wikimedia.org`、`commons.wikimedia.org`、`config/global.cc_pages_url` 的域名），扩展名对得上

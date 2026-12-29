@@ -210,8 +210,11 @@ def test_multi_submit_roundtrip(store):
     assert meta2["state"] == "answered" and meta2["line"] == meta["line"] and "✅ 已选：" in meta2["text"]
     texts = [c.get("text") for c in msgs2[1]["createSurface"]["components"]]
     assert "✅ 已选：" + r.shown in texts
-    # 另一台设备再提交：已经回答过
-    again = store.handle_action(req)
+    # 5 秒内同样的再来一遍：防重，回 ok 但不交给模型、不改卡
+    dup = store.handle_action(req)
+    assert dup.ok and dup.result == "ignored" and dup.reason == "duplicate" and not dup.changed and not dup.model_text
+    # 过了防重窗口，另一台设备再提交：已经回答过
+    again = store.handle_action(req, now=time.time() + 10)
     assert not again.ok and again.reason == "already_answered"
 
 
@@ -303,7 +306,7 @@ def test_confirm_approve_then_replay(store):
     assert ticket in r.model_text and "kind=restart_bot" in r.model_text and "ui-ticket-check.py" in r.model_text
     assert store.snapshot(sid)[1]["state"] == "confirmed"
     # 重放：同一张卡再点确认 / 取消都不行
-    r2 = store.handle_action(_action(sid, "confirm_approve", "approve", {"ticket": ticket}))
+    r2 = store.handle_action(_action(sid, "confirm_approve", "approve", {"ticket": ticket}), now=time.time() + 10)
     assert not r2.ok and r2.reason == "already_used"
     r3 = store.handle_action(_action(sid, "confirm_cancel", "cancel", {"ticket": ticket}))
     assert not r3.ok and r3.reason == "already_used"

@@ -21,6 +21,9 @@
 - 落盘：`~/.claude/closecrab/<bot>/ui/surfaces.json`（只留最近 200 张、30 天内，跟聊天影子一致）——服务端自己校验回传用的规格和状态，
   重启后还能回答。票据另存（`confirm.TicketStore`），重启**不**影响票据校验。
 - 线程：BotCore 的 loop 建卡、LiveKit 的 loop 处理回传 ⇒ 一把 `threading.Lock`。
+- 防重：被收下（交给模型）的回传记一笔 `(sid, name, 按钮 id, context)`，`DEDUPE_S` 秒内再来一模一样的 ⇒
+  `{ok: true, result: "ignored", reason: "duplicate"}`，不交给 bot、不改卡。只在内存里（重启清零无妨）。
+  讲课追问每次问题不同 ⇒ context 不同，不受影响。
 """
 
 from __future__ import annotations
@@ -42,6 +45,8 @@ log = logging.getLogger("closecrab.ui.store")
 KEEP_N = 200
 KEEP_S = 30 * 24 * 3600   # 跟聊天影子的保留期一致：历史里看得到的卡都还能答
 GESTURES = ("wobble",)
+#: 防重：同一张卡、同一个动作（name ＋ 按钮 id）、同样的 context，在这么多秒内只认第一次（12-29 Chris 连点三次「看日报」开了三轮）
+DEDUPE_S = 5.0
 
 KIND_ASK = "ask_form"
 KIND_CONFIRM = "confirm"
@@ -110,6 +115,7 @@ class SurfaceStore:
         self.bot_name = bot_name
         self._lock = threading.Lock()
         self._entries: dict[str, Entry] = {}
+        self._recent: dict[tuple, float] = {}      # 防重：(sid, name, src, context JSON) → 第一次收下的时刻
         self._load()
 
     # ── 持久化 ────────────────────────────────────────────────────────────
@@ -252,16 +258,31 @@ class SurfaceStore:
             return ActionResult(False, sid=sid, reason="bad_request", detail="不认识的手势")
         ctx = act.get("context") if isinstance(act.get("context"), dict) else {}
 
+        try:
+            key = (sid, name, src, json.dumps(ctx, sort_keys=True, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            key = (sid, name, src, repr(ctx))
+
         with self._lock:
             e = self._entries.get(sid)
             if e is None:
                 return ActionResult(False, sid=sid, reason="unknown_surface", detail="这张卡已经不在了")
+            first = self._recent.get(key)
+            if first is not None and 0 <= now - first < DEDUPE_S:
+                log.info("cc.ui.action 重复（%.1f 秒内同卡同动作同内容），不再交给 bot: %s %s", now - first, sid, name)
+                return ActionResult(True, result="ignored", reason="duplicate", sid=sid, seq=e.seq, kind=e.kind,
+                                    gesture=gesture, line=e.line_id)
             base = ActionResult(False, sid=sid, seq=e.seq, kind=e.kind, gesture=gesture, line=e.line_id)
             if e.kind == KIND_ASK:
-                return self._ask_locked(e, base, name, src, ctx, gesture)
-            if e.kind == KIND_CARD:
-                return self._card_locked(e, base, name, src, ctx, gesture)
-            return self._confirm_locked(e, base, name, src, ctx, gesture, now)
+                r = self._ask_locked(e, base, name, src, ctx, gesture)
+            elif e.kind == KIND_CARD:
+                r = self._card_locked(e, base, name, src, ctx, gesture)
+            else:
+                r = self._confirm_locked(e, base, name, src, ctx, gesture, now)
+            if r.ok and r.result == "sent_to_model":
+                self._recent = {k: t for k, t in self._recent.items() if now - t < DEDUPE_S}
+                self._recent[key] = now
+            return r
 
     def _ask_locked(self, e: Entry, r: ActionResult, name: str, src: str, ctx: dict, gesture: str) -> ActionResult:
         if e.state != "open":

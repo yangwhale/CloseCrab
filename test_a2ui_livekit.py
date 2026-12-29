@@ -122,7 +122,12 @@ def test_answer_updates_the_same_line(env, room, shadow, ui_store):  # noqa: F81
     assert any(t[3]["lk.segment_id"] == m.metadata["app_line"] for t in lines)
     # 增量补拉（App 记着答之前的 seq）拿得到改过的卡片行
     assert line in [x["id"] for x in shadow.since(before["seq"])["lines"]]
+    # 5 秒内同样的再来一遍（连点 / 另一台设备）：防重，ok 但不交给 bot
+    assert _rpc(env, act, caller=OTHER_APP) == {"ok": True, "result": "ignored", "sid": sid, "line": line,
+                                                 "reason": "duplicate"}
+    ui_store._recent.clear()                                         # 过了防重窗口
     assert _rpc(env, act, caller=OTHER_APP)["reason"] == "already_answered"
+    assert len(env.handled) == 1
 
 
 def test_confirm_card_lifecycle(env, room, shadow, ui_store):  # noqa: F811
@@ -146,6 +151,8 @@ def test_confirm_card_lifecycle(env, room, shadow, ui_store):  # noqa: F811
     assert env.wait(lambda: len(env.handled) == 1)
     assert "[from: CloseCrab App · 确认卡]" in env.handled[0].content and ticket in env.handled[0].content
     assert shadow.get_line(line)["ui"]["state"] == "confirmed"
+    assert _rpc(env, act(ticket))["reason"] == "duplicate"
+    ui_store._recent.clear()
     assert _rpc(env, act(ticket))["reason"] == "already_used"
     assert len(env.handled) == 1
 

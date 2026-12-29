@@ -24,7 +24,7 @@ App 对接见 `docs/a2ui-app-handoff.md`。
 | `tags` | 回复里三种标签的**唯一**一份正则（BotCore 统一出口、voice 兜底都调这里） |
 | `ask_form` | ② 的规格解析、卡片模板、文字版、回传还原成一句话 |
 | `confirm` | ③ 的规格解析、一次性票据、卡片模板、文字版 |
-| `cards` | `<ui-card>` 场景卡：模板白名单（bg_board / lesson / checklist）、data 校验、媒体 URL 白名单、文字版、回传还原 |
+| `cards` | `<ui-card>` 场景卡：模板白名单（bg_board / lesson / checklist / table）、data 校验、媒体 URL 白名单、文字版、回传还原 |
 | `store` | 每张卡的当前状态（落盘），按状态现拼完整快照；处理 `cc.ui.action` |
 
 只用 A2UI 官方 Basic 清单里的组件，不写自定义组件（12-29 已定第 2 条）。

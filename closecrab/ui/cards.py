@@ -18,9 +18,17 @@
 
 | 模板 | 场景（`docs/a2ui-proposal.md`） | 用到的 Basic 组件 |
 |---|---|---|
-| `bg_board` | §5.1 后台助手看板 | `Tabs`（在跑 / 已收官）、`List` ＋ `Divider`（一行一个助手）、`Modal`（详情：未决事项）、`Button` |
+| `bg_board` | §5.1 后台助手看板 | `Tabs`（在跑 / 已收官）、`Column` ＋ `Divider`（一行一个助手）、`Modal`（详情：未决事项）、`Button` |
 | `lesson` | §5.4 讲课卡 | `Image`（配图）、`Video`（动画）、`AudioPlayer`（这节录音）、`Modal` ＋ `TextField`（追问） |
 | `checklist` | §5.6 生活小卡（购物清单 / 待办） | `CheckBox`（每项一个）、`Button`（提交） |
+| `table` | §5.5 报告和对比表 | `Row` × `Text`（网格，列 `weight=1` 等宽）、`Divider`、`Button`（最多 2 个） |
+
+**布局规矩**（12-29 第三轮，Chris 在 Mac 上看过之后）：
+- **不用会自带滚动的容器**：官方 Swift 渲染器的竖向 `List` 是 `ScrollView ＋ LazyVStack`，嵌在聊天行里会吞掉滚轮、可能塌高，
+  所以一律用 `Column`（行间夹 `Divider`）。`Tabs` 的页签条是横向 `ScrollView`，只包两个胶囊按钮，内容区不滚，保留。
+- **按钮统一**：同一行的按钮都是 `Button`，主次只靠 `variant`（主按钮 `primary`，其余不写 ＝ `default`），不用 `borderless`
+  （它在 Swift 默认样式里是没有底色和内边距的蓝字，跟旁边的按钮一大一小）。`Modal` 的入口也是一个同样的 `Button`。
+- **没有主题入口**：v1.0 把 `createSurface` 的 `theme` / `primaryColor` 删了（v1.0 Evolution Guide），颜色字体只能由 App 外壳定。
 
 **不信模型**：`data` 里只认每个模板列出的字段，类型不对的丢掉、超长的截断；结构（组件树、按钮、动作名）全由这里拼。
 媒体（`image` / `video` / `poster` / `audio`）只收 https ＋ 域名白名单 ＋ 对应扩展名（官方 Swift 渲染器 0.14.0 走 AVFoundation，
@@ -45,13 +53,14 @@ from . import a2ui
 
 log = logging.getLogger("closecrab.ui.cards")
 
-TEMPLATES = ("bg_board", "lesson", "checklist")
+TEMPLATES = ("bg_board", "lesson", "checklist", "table")
 
 #: 模板 → {action 名: 按钮 id（`rep_*` 表示 `rep_<行号>`）}
 ACTIONS: dict[str, dict[str, str]] = {
     "bg_board": {"bg_report": "rep_*"},
     "lesson": {"lesson_next": "next", "lesson_replay": "replay", "lesson_ask": "ask_send"},
     "checklist": {"list_submit": "submit"},
+    "table": {"table_pick": "act_*"},
 }
 
 MEDIA_HOSTS_BASE = frozenset({"upload.wikimedia.org", "commons.wikimedia.org"})
@@ -68,6 +77,15 @@ BG_PENDING_MAX = 8
 LIST_ITEMS_MAX = 20
 ASK_MAX = 300
 ASKED_KEEP = 5
+
+#: table：卡上最多画这么多（超了截断、卡上提示「完整表见文字版」）；文字版（飞书 / 影子行 text）最多到 *_KEEP
+TABLE_ROWS_MAX = 12
+TABLE_COLS_MAX = 6
+TABLE_ROWS_KEEP = 40
+TABLE_COLS_KEEP = 10
+TABLE_CELL_MAX = 24
+TABLE_ACTIONS_MAX = 2
+TABLE_CUT_HINT = "完整表见文字版"
 
 
 class CardError(ValueError):
@@ -238,7 +256,65 @@ def _parse_checklist(d: dict) -> dict:
             "submit": _clip(d.get("submit"), 8) or "提交", "items": items}
 
 
-_PARSERS = {"bg_board": _parse_bg_board, "lesson": _parse_lesson, "checklist": _parse_checklist}
+def _cell(v: Any, n: int = TABLE_CELL_MAX) -> str:
+    """表格单元格：数字照写，其余按字符串截断；去掉 `*` `` ` `` `|`，免得把表头加粗 / markdown 表格弄坏。"""
+    if isinstance(v, bool):
+        v = "是" if v else "否"
+    elif isinstance(v, (int, float)):
+        v = f"{v:g}" if isinstance(v, float) else str(v)
+    return _clip(v, n).replace("*", "").replace("`", "").replace("|", "／")
+
+
+def _parse_table(d: dict) -> dict:
+    cols_raw, rows_raw = d.get("columns"), d.get("rows")
+    if not isinstance(cols_raw, list) or not isinstance(rows_raw, list):
+        raise CardError("table 要有 columns 数组和 rows 二维数组")
+    cols_all = [_cell(c, 16) for c in cols_raw]
+    while cols_all and not cols_all[-1]:
+        cols_all.pop()
+    if not cols_all:
+        raise CardError("table 至少要有一列")
+    ncols_total = len(cols_all)
+    cols = [c or f"列{i + 1}" for i, c in enumerate(cols_all[:TABLE_COLS_KEEP])]
+    rows_ok = [r for r in rows_raw if isinstance(r, list) and any(_cell(x) for x in r)]
+    if not rows_ok:
+        raise CardError("table 至少要有一行")
+    rows = [[_cell(r[j]) if j < len(r) else "" for j in range(len(cols))] for r in rows_ok[:TABLE_ROWS_KEEP]]
+    hl = d.get("highlight_row")
+    hi: int | None = None
+    if isinstance(hl, str) and not hl.strip().isdigit():
+        key = _cell(hl)
+        hi = next((i for i, r in enumerate(rows) if key and r[0] == key), None)
+    else:
+        n = _int(hl, 1, len(rows))
+        hi = n - 1 if n is not None else None
+    acts, seen = [], set()
+    raw_acts = d.get("actions") if isinstance(d.get("actions"), list) else []
+    for a in raw_acts:
+        if len(acts) >= TABLE_ACTIONS_MAX:
+            break
+        if isinstance(a, dict):
+            label, reply, prim = _clip(a.get("label"), 12), _clip(a.get("reply"), 60), a.get("primary") is True
+        else:
+            label, reply, prim = _clip(a, 12), "", False
+        if not label or label in seen:
+            continue
+        seen.add(label)
+        acts.append({"label": label, "reply": reply or label, "primary": prim})
+    if acts and not any(a["primary"] for a in acts):
+        acts[0]["primary"] = True           # 没指定就第一个是主按钮
+    first = True
+    for a in acts:                          # 最多一个主按钮
+        if a["primary"] and not first:
+            a["primary"] = False
+        first = first and not a["primary"]
+    return {"title": _clip(d.get("title"), 30), "columns": cols, "rows": rows, "highlight": hi,
+            "note": _clip(d.get("note"), 80), "actions": acts,
+            "n_rows": len(rows_ok), "n_cols": ncols_total}
+
+
+_PARSERS = {"bg_board": _parse_bg_board, "lesson": _parse_lesson, "checklist": _parse_checklist,
+            "table": _parse_table}
 
 
 def parse(obj: Any) -> UICard:
@@ -305,7 +381,7 @@ def _bg_row(N, i: int, a: dict):  # noqa: ANN001, ANN202
         plist = N.Text(id=p + "pnone", text="没有未决事项")
     detail = N.Modal(
         id=p + "detail",
-        trigger=N.Button(id=p + "detail_btn", variant="borderless",
+        trigger=N.Button(id=p + "detail_btn",      # 跟「看日报」同一种 Button、同一个 variant（default）
                          child=N.Text(id=p + "detail_t", text=f"详情（{len(pend)}）"), action=_noop_action()),
         content=N.Column(id=p + "dcol", children=[
             N.Text(id=p + "dtitle", text=f"**{a['name']} · 未决事项**"),
@@ -335,7 +411,7 @@ def _bg_build(d: dict, state: str, extra: dict):  # noqa: ANN202, ARG001
             if k:
                 kids.append(N.Divider(id=f"{key}_div{k}"))
             kids.append(_bg_row(N, i, a))
-        return N.List(id=f"{key}_list", children=kids)
+        return N.Column(id=f"{key}_list", children=kids)   # 不用 List：Swift 的竖向 List 自带 ScrollView
 
     head = f"**{d['title']}** · {len(running)} 个在跑 · {len(done)} 个已收官"
     kids = [N.Text(id="head", text=head)]
@@ -405,7 +481,7 @@ def _check_build(d: dict, state: str, extra: dict):  # noqa: ANN202
         kids.append(N.Text(id="done", variant="caption", text=f"已提交 · {d['done_word']} {len(got)} / {len(items)} 项"))
         return N.Card(id="root", child=N.Column(id="col", children=kids)), {}
     boxes = [N.CheckBox(id=f"c{i}", label=it["label"], value=a2ui.bind(f"/i{i}")) for i, it in enumerate(items, 1)]
-    kids.append(N.List(id="items", children=boxes))
+    kids.append(N.Column(id="items", children=boxes))   # 不用 List：同 bg_board
     ctx = {f"i{i}": a2ui.bind(f"/i{i}") for i in range(1, len(items) + 1)}
     kids.append(N.Row(id="btns", justify="end", children=[
         N.Button(id="submit", variant="primary", child=N.Text(id="submit_t", text=d["submit"]),
@@ -415,7 +491,58 @@ def _check_build(d: dict, state: str, extra: dict):  # noqa: ANN202
     return N.Card(id="root", child=N.Column(id="col", children=kids)), data
 
 
-_BUILDERS = {"bg_board": _bg_build, "lesson": _lesson_build, "checklist": _check_build}
+def _table_cut_text(d: dict) -> str:
+    nr, nc = d["n_rows"], d["n_cols"]
+    if nr <= TABLE_ROWS_MAX and nc <= TABLE_COLS_MAX:
+        return ""
+    return (f"共 {nr} 行 × {nc} 列，卡上只显示前 {min(nr, TABLE_ROWS_MAX)} 行 × {min(nc, TABLE_COLS_MAX)} 列，"
+            f"{TABLE_CUT_HINT}")
+
+
+def _table_build(d: dict, state: str, extra: dict):  # noqa: ANN202
+    """网格 ＝ `Column`（表头 `Row` ＋ `Divider` ＋ 每行一个 `Row`，行间夹 `Divider`）；每格一个 `Text`、`weight=1` 等宽。
+    推荐行：第一格前加「⭐」、整行加粗。Basic 清单没有 Table 组件，这是只用官方组件的拼法。"""
+    N = a2ui.N
+    ncol = min(len(d["columns"]), TABLE_COLS_MAX)
+    rows = d["rows"][:TABLE_ROWS_MAX]
+    hi = d.get("highlight")
+    kids: list = []
+    if d.get("title"):
+        kids.append(N.Text(id="head", text=f"**{d['title']}**"))
+    grid: list = [N.Row(id="hrow", align="start", children=[
+        N.Text(id=f"h{j}", text=f"**{d['columns'][j]}**", weight=1) for j in range(ncol)])]
+    grid.append(N.Divider(id="hdiv"))
+    for i, r in enumerate(rows):
+        if i:
+            grid.append(N.Divider(id=f"rdiv{i}"))
+        mark = i == hi
+        cells = []
+        for j in range(ncol):
+            t = r[j] or "—"
+            if mark:
+                t = ("⭐ " if j == 0 else "") + f"**{t}**"
+            cells.append(N.Text(id=f"r{i}c{j}", text=t, weight=1))
+        grid.append(N.Row(id=f"row{i}", align="start", children=cells))
+    kids.append(N.Column(id="grid", align="stretch", children=grid))
+    cut = _table_cut_text(d)
+    if cut:
+        kids.append(N.Text(id="cut", variant="caption", text=cut))
+    if d.get("note"):
+        kids.append(N.Text(id="note", text=d["note"]))
+    acts = d.get("actions") or []
+    if state == "picked":
+        kids.append(N.Text(id="done", variant="caption", text=f"已选：{extra.get('picked') or '—'}"))
+    elif acts:
+        btns = []
+        for k, a in enumerate(acts):
+            kw = {"variant": "primary"} if a["primary"] else {}
+            btns.append(N.Button(id=f"act_{k}", child=N.Text(id=f"act_{k}_t", text=a["label"]),
+                                 action=a2ui.event_action("table_pick", {"i": k}), **kw))
+        kids.append(N.Row(id="btns", justify="end", children=btns))
+    return N.Card(id="root", child=N.Column(id="col", children=kids)), {}
+
+
+_BUILDERS = {"bg_board": _bg_build, "lesson": _lesson_build, "checklist": _check_build, "table": _table_build}
 
 
 def build_messages(sid: str, card: UICard, state: str = "open", extra: dict | None = None) -> list[dict]:
@@ -444,6 +571,25 @@ def text_version(card: UICard, state: str = "open", extra: dict | None = None) -
                 if a.get("pending"):
                     lines.append("  未决：" + "；".join(a["pending"]))
         lines.append("要看谁的日报，回复「看日报 + 名字」。")
+        return "\n".join(lines)
+    if card.template == "table":
+        cols, hi = d["columns"], d.get("highlight")
+        lines = [f"📊 {d['title']}"] if d.get("title") else []
+        lines.append("| " + " | ".join(cols) + " |")
+        lines.append("|" + "---|" * len(cols))
+        for i, r in enumerate(d["rows"]):
+            cells = [c or "—" for c in r]
+            if i == hi:
+                cells = [("⭐ " if j == 0 else "") + f"**{c}**" for j, c in enumerate(cells)]
+            lines.append("| " + " | ".join(cells) + " |")
+        if d["n_rows"] > len(d["rows"]) or d["n_cols"] > len(cols):
+            lines.append(f"（原表 {d['n_rows']} 行 × {d['n_cols']} 列，这里只列前 {len(d['rows'])} 行 × {len(cols)} 列）")
+        if d.get("note"):
+            lines.append(d["note"])
+        if state == "picked":
+            lines.append(f"✅ 已选：{extra.get('picked') or '—'}")
+        elif d.get("actions"):
+            lines.append("回复「" + "」或「".join(a["label"] for a in d["actions"]) + "」。")
         return "\n".join(lines)
     if card.template == "lesson":
         lines = [f"📖 {_lesson_title(d)}"]
@@ -507,6 +653,22 @@ def resolve(card: UICard, state: str, extra: dict, name: str, src: str, ctx: Any
                 "version": a.get("version") or None, "status": a["status"]}
         return Answer(sentence, _model_text(card, sentence, {k: v for k, v in meta.items() if v is not None}),
                       state, extra, False)
+
+    if name == "table_pick":
+        acts = d.get("actions") or []
+        try:
+            k = int(src[len("act_"):])
+        except ValueError:
+            raise ActionRejected("bad_action", "按钮 id 不对") from None
+        if not 0 <= k < len(acts) or ctx.get("i") != k:
+            raise ActionRejected("bad_value", "没有这个按钮")
+        a = acts[k]
+        sentence = f"[卡片] {a['reply']}"
+        extra["picked"] = a["label"]
+        meta = {"table": d.get("title") or None, "button": a["label"],
+                "highlight": d["rows"][d["highlight"]][0] if d.get("highlight") is not None else None}
+        return Answer(sentence, _model_text(card, sentence, {k2: v for k2, v in meta.items() if v is not None}),
+                      "picked", extra, True)
 
     if card.template == "lesson":
         where = f"第 {d['no']} 节《{d['title']}》"

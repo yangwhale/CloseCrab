@@ -281,7 +281,8 @@ def build_messages(sid: str, f: AskForm, state: str = "open", answer_text: str =
     buttons = [N.Button(id=SUBMIT_ID, variant="primary", child=N.Text(id="submit_t", text=f.submit),
                         action=a2ui.event_action(SUBMIT, ctx), checks=checks)]
     if f.skip:
-        buttons.append(N.Button(id=SKIP_ID, variant="borderless", child=N.Text(id="skip_t", text=f.skip),
+        # 跟「提交」同一种 Button，主次只靠 variant（提交 primary、跳过 default），不用 borderless（会变成一大一小）
+        buttons.append(N.Button(id=SKIP_ID, child=N.Text(id="skip_t", text=f.skip),
                                 action=a2ui.event_action(SKIP)))
     kids.append(N.Row(id="btns", justify="end", children=buttons))
     root = N.Card(id="root", child=N.Column(id="col", children=kids))
