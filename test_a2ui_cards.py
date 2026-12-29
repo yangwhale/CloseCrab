@@ -449,3 +449,18 @@ def test_dispatch_ui_falls_back_to_text_without_sdk(store, monkeypatch):
 def test_dispatch_ui_no_tags_is_noop(store):
     core = _core([_FakeApp()])
     assert core.dispatch_ui("普通回复 <ask-user>要吗？</ask-user>", "u") == ("普通回复 <ask-user>要吗？</ask-user>", None)
+
+
+def test_dispatch_ui_multiple_cards_in_one_reply(store):
+    """12-29：一条回复里写多张卡，每张都要出（之前只认第一个，演示一排只出来两张）。"""
+    app = _FakeApp()
+    core = _core([app])
+    text = ("一排演示\n<ask-form>" + json.dumps(MULTI, ensure_ascii=False) + "</ask-form>"
+            "<ask-form>" + json.dumps(SLIDER, ensure_ascii=False) + "</ask-form>"
+            '<confirm-action>{"kind":"restart_bot","what":"演示"}</confirm-action>'
+            '<confirm-action>{"kind":"install_app","what":"演示"}</confirm-action>')
+    out, ask = core.dispatch_ui(text, "u")
+    assert out == "一排演示"
+    assert ask == ("这周先做哪几个？", [], [])
+    kinds = [store.get(s).kind for s in app.pushed]
+    assert kinds.count("ask_form") == 2 and len(app.pushed) == 4

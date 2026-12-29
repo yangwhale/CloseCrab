@@ -42,6 +42,8 @@ if TYPE_CHECKING:
     from ..channels.base import Channel
     from google.cloud.firestore import Client as FirestoreClient
 
+MAX_CARDS_PER_REPLY = 8   # 一条回复里每种卡片最多几张
+
 log = logging.getLogger("closecrab.core.bot")
 
 
@@ -1592,7 +1594,8 @@ class BotCore:
           能降级成 `<ask-user>` 的单选带上按钮，不能降级的不带按钮（选项在卡上）。没有表单 ⇒ None。
         - 接了 App 但官方 SDK 没装 / 卡片校验不过 ⇒ 文字版接在正文后面（降级，不丢问题）。
           没接 App ⇒ 只给飞书补文字版（不进正文，飞书语音模式也不会念它）。
-        一条回复只认第一个 `<ask-form>`、第一个 `<confirm-action>`。
+        一条回复里每个 `<ask-form>` / `<confirm-action>` 各出一张卡（每种最多 MAX_CARDS_PER_REPLY 张）；
+        能降级成 `<ask-user>` 的只有第一个简单单选，其余一律出卡片。
         """
         try:
             from closecrab.ui.tags import extract_ui_tags
@@ -1617,47 +1620,43 @@ class BotCore:
             can_card = target is not None and a2ui.available()
             if target is not None and not a2ui.available():
                 log.warning("A2UI SDK 不可用（%s），卡片退回文字版", a2ui.import_error())
-            if len(tags.forms) > 1 or len(tags.confirms) > 1:
-                log.info("一条回复写了 %d 个 <ask-form>、%d 个 <confirm-action>，只认第一个",
-                         len(tags.forms), len(tags.confirms))
-            if tags.forms:
+            for raw in tags.forms[:MAX_CARDS_PER_REPLY]:
                 try:
-                    form = ask_form.parse(tags.forms[0])
+                    form = ask_form.parse(raw)
                 except ask_form.FormError as e:
                     log.warning("<ask-form> 写得不对，丢弃: %s", e)
-                    form = None
-                if form is not None:
-                    deg = ask_form.degrade_to_ask_user(form)
-                    if deg is not None:
-                        log.info("<ask-form> 是简单单选，降级成 <ask-user>: %s", form.q)
-                        ask = deg
-                    else:
-                        ask = (form.q[:40], [], [])
-                        texts.append(ask_form.text_version(form))
-                        if can_card:
-                            store = get_store(self.bot_name)
-                            sid = store.create_ask_form(form)
-                            if not self._push_ui_checked(target, sid, store):
-                                out = (out + "\n\n" + texts.pop()).strip()
-                            log.info("<ask-form> → 卡片 %s（%s）: %s", sid, form.type, form.q)
-                        elif target is not None:      # 接了 App 但 SDK 不可用：文字版进正文，App 上也看得到
-                            out = (out + "\n\n" + texts.pop()).strip()
-            if tags.confirms:
+                    continue
+                deg = ask_form.degrade_to_ask_user(form) if ask is None else None
+                if deg is not None:
+                    log.info("<ask-form> 是简单单选，降级成 <ask-user>: %s", form.q)
+                    ask = deg
+                    continue
+                if ask is None:
+                    ask = (form.q[:40], [], [])
+                texts.append(ask_form.text_version(form))
+                if can_card:
+                    store = get_store(self.bot_name)
+                    sid = store.create_ask_form(form)
+                    if not self._push_ui_checked(target, sid, store):
+                        out = (out + "\n\n" + texts.pop()).strip()
+                    log.info("<ask-form> → 卡片 %s（%s）: %s", sid, form.type, form.q)
+                elif target is not None:      # 接了 App 但 SDK 不可用：文字版进正文，App 上也看得到
+                    out = (out + "\n\n" + texts.pop()).strip()
+            for raw in tags.confirms[:MAX_CARDS_PER_REPLY]:
                 try:
-                    spec = confirm.parse(tags.confirms[0], self.bot_name)
+                    spec = confirm.parse(raw, self.bot_name)
                 except confirm.ConfirmError as e:
                     log.warning("<confirm-action> 写得不对，丢弃: %s", e)
-                    spec = None
-                if spec is not None:
-                    texts.append(confirm.text_version(spec))
-                    if can_card:
-                        store = get_store(self.bot_name)
-                        sid = store.create_confirm(spec)
-                        if not self._push_ui_checked(target, sid, store):
-                            out = (out + "\n\n" + texts.pop()).strip()
-                        log.info("<confirm-action> → 确认卡 %s（%s）", sid, spec.kind)
-                    elif target is not None:
+                    continue
+                texts.append(confirm.text_version(spec))
+                if can_card:
+                    store = get_store(self.bot_name)
+                    sid = store.create_confirm(spec)
+                    if not self._push_ui_checked(target, sid, store):
                         out = (out + "\n\n" + texts.pop()).strip()
+                    log.info("<confirm-action> → 确认卡 %s（%s）", sid, spec.kind)
+                elif target is not None:
+                    out = (out + "\n\n" + texts.pop()).strip()
         except Exception:  # noqa: BLE001
             log.warning("卡片处理失败，只剥标签", exc_info=True)
         pending = self.__dict__.setdefault("_pending_forms", {})
