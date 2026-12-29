@@ -16,6 +16,11 @@
 
     <send-file>/abs/path/chart.png</send-file>
     <send-file caption="本周 MFU 曲线">/abs/path/chart.png</send-file>
+    <send-file id="ls3f9a…" caption="图 3">/abs/path/fig.png</send-file>
+
+- `id`（可缺，12-29 讲课投屏加）：指定附件 id（`[0-9a-zA-Z_-]{1,64}`），同一条回复里的 `<ui-card>` 就能用
+  `cc-file://<id>` 引用这份附件（`show` 模板，`scripts/lecture-show.py` 产出）。不合法的 id 忽略、照常发（id 由服务端起）。
+  同一个 id 已经在附件仓库里 ⇒ 不重拷，照旧发一行（重复投同一张图是幂等的）。
 
 - 只有**一个**标签（拍板第 5 条），是图还是文件由服务端判；一条回复最多 9 个，多的拒发。
 - BotCore 统一剥（同 `<ask-user/>`，所有通道都剥）：每个标签原地换成一行人话 ——
@@ -43,6 +48,8 @@ _TAG_RE = re.compile(
 #: 落单的、没闭合的、自闭合的 —— 也剥掉，别让裸标签露给用户。
 _STRAY_RE = re.compile(r"<\s*/?\s*send-file\b[^>]*>", re.IGNORECASE)
 _CAPTION_RE = re.compile(r"caption\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
+_ID_ATTR_RE = re.compile(r"(?:^|\s)id\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNORECASE)
+_ATT_ID_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")
 
 SENT_PREFIX = "📎"
 
@@ -82,6 +89,8 @@ class SendFile:
     ok: bool = False
     reason: str = ""
     size: int = 0
+    #: 指定的附件 id（`id="…"`，合法才有；空 ＝ 服务端自己起）
+    att_id: str = ""
 
     @property
     def name(self) -> str:
@@ -164,7 +173,10 @@ def parse(text: str, *, home: str | None = None, validate: bool = True) -> Parse
         cm = _CAPTION_RE.search(m.group("attrs") or "")
         cap = (cm.group(1) if cm and cm.group(1) is not None else (cm.group(2) if cm else "")) or ""
         cap = " ".join(cap.split())[:200]
-        f = SendFile(path=(m.group("path") or "").strip(), caption=cap)
+        im = _ID_ATTR_RE.search(_CAPTION_RE.sub("", m.group("attrs") or ""))
+        aid = ((im.group(1) if im.group(1) is not None else im.group(2)) or "").strip() if im else ""
+        f = SendFile(path=(m.group("path") or "").strip(), caption=cap,
+                     att_id=aid if _ATT_ID_RE.match(aid) else "")
         if len(files) >= MAX_FILES:
             f.reason = f"一条回复最多发 {MAX_FILES} 个"
         elif validate:

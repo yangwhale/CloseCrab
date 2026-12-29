@@ -1,4 +1,4 @@
-# A2UI 卡片 · App 端对接说明（第一批：升级版选项卡 ＋ 操作确认卡；第二批：场景卡，见 §11；第三批：table ＋ 样式约定 ＋ 防重，见 §12）
+# A2UI 卡片 · App 端对接说明（第一批：升级版选项卡 ＋ 操作确认卡；第二批：场景卡，见 §11；第三批：table ＋ 样式约定 ＋ 防重，见 §12；讲课投屏 show ＋ cc-file，见 §13）
 
 > 给 App（`agent-starter-swift`，先 **macOS**，Mac 上都通了再移植 iPhone / iPad）。服务端已就绪，等 bot 统一重启后生效。
 > 接口权威表：[`livekit-cross-end-contract.md`](livekit-cross-end-contract.md) 的 `cc.ui` / `cc.ui.action` / 影子字段 `ui`（§1、§3b、§5、§5g）。
@@ -523,3 +523,58 @@ App 当成功处理即可（别弹「没成功」）。讲课追问每次问题�
 - table 能画出来：表头加粗、列对齐、推荐行有 ⭐ 且加粗；两个按钮一样大、一个 primary 一个 default；点「按 B 往下做」→ 右边出现「[卡片] 按 B 往下做」，按钮变「已选：按 B 往下做」。
 - bg_board「看日报」「详情（N）」两个按钮外观一致（大小相同，都是 default）；鼠标停在卡片上滚轮能滚动聊天列表。
 - 连点三次「看日报」只开一轮 bot（服务端日志有两行「cc.ui.action 重复」）。
+
+## 13. 讲课投屏：`show` 模板 ＋ `cc-file://`（12-29 晚）
+
+服务端已就绪（等 bot 统一重启后生效）。接口见契约 §5g-3。jarvis 语音讲书时，讲到某张图 / 表 / 动画，回复里同时出现：
+
+```
+<send-file id="ls<24 位 hex>" caption="图 3 · 一、先算账">…png / …mp4</send-file>   → 普通附件（§5c 那条字节流，ccf- 行）
+<ui-card>{"template":"show", …}</ui-card>                                         → cc.ui，cc.template = "show"
+```
+
+### 13.1 卡片长什么样（服务端模板真实产出）
+
+`Card > Column`：`head`（🖼/🎬/📊 ＋ **标题**）→ `sec`（caption 变体，节名）→ 可视元素 → `cap`（图注第一句）→（表格时 `cut` 截断说明）→
+`btns` 一个 `Modal`（trigger ＝ `Button`「放大看」，action 是本地 `functionCall`，**不回传**；content ＝ 标题 ＋ 同一个元素再画一份 ＋ 图注）。
+
+| kind | 卡上的元素 id | 放大看里的 id | `url` |
+|---|---|---|---|
+| image | `v_img`（`Image`，`fit: contain`，`variant: mediumFeature`） | `z_img`（`variant: largeFeature`） | `cc-file://<att id>` |
+| video | `v_vid`（`Video`） | `z_vid` | `cc-file://<att id>` |
+| table | `v_grid`（`Column` ＋ `Row` × `Text`，同 §12.1 table 的网格） | `z_grid` | — |
+
+`show` 没有任何 `cc.ui.action`（`ACTIONS["show"] = {}`），卡片状态一直 `open`。
+
+### 13.2 App 要做的（需要 tommy 配合）
+
+1. **把 `Image` / `Video` 的 `cc-file://<att id>` 解析成本地文件。** 官方 0.14.0 的 `BasicCatalog.sanitizeMediaURL`
+   （`BasicCatalog+MediaURL.swift`）只放行 `http(s)://`、`data:` 和相对路径，其余 scheme 一律返回 nil ⇒ `A2UIImage` 画占位图标、
+   `A2UIVideo` 显示「No video URL provided」。所以光把 `cc-file` 交给官方组件是看不到图的。建议做法（不改 vendored 代码）：
+   - 在传给 `Surface(viewModel:catalogs:)` 的 catalogs 里，用 App 自己的实现**替换 Basic 的 `Image` 和 `Video` 两个组件的渲染**
+     （组件名 / 属性不变，仍是 Basic 清单，不是自定义组件）：`url` 以 `cc-file://` 开头 ⇒ 取 id，先看
+     `CCFileStore.fullURL(room:id:)`，没有就 `await CCFileStore.fetch(slot, id: id, variant: .full)`（底下就是 `cc.file.get {id, variant:"full"}`），
+     拿到本地 URL 后图用 `CCFileStore.image(at:)` 画、视频用 `AVPlayer(url: 本地文件)`；其它 URL 原样交给官方 `A2UIImage` / `A2UIVideo`。
+     ⚠️ 0.14.0 的 catalog 是否允许按组件名覆盖、具体 API 怎么写，我这边没在 Swift 里验证过，请 tommy 以 vendored 源码为准；
+     如果不能覆盖，退一步在 `CCUISurfaceStore` 交给 `processMessages` **之前**改写消息：图片把 `cc-file://<id>` 换成本地文件读出来的
+     `data:image/png;base64,…`（`sanitizeMediaURL` 放行 `data:`；AsyncImage 吃不吃 data URL 也请实测），视频这条路走不通。
+     改写只用于渲染，**落库 / 历史里保留原始 `cc-file://`**（换设备、缓存被清后还能按 id 重取）。
+   - 附件可能**比卡片晚到**（`<send-file>` 的拷贝和缩略图是异步的，`cc.ui` 可能先到）：解析不到就显示加载中并去 `fetch`，别直接画失败。
+   - 视频是 `kind: "file"` 的附件（mp4，没有缩略图），只能取 `variant: "full"`；单个几百 KB 到几 MB。
+2. **`cc.history` 补拉的卡片**同样走这条解析（行里 `ui.msgs` 带的就是 `cc-file://`），附件过期（30 天）时 `cc.file.get` 回 `expired`，画占位即可。
+3. 「放大看」的 Modal 里那份 `z_img` / `z_vid` 跟卡上是同一个 id，复用同一份本地文件。
+4. 可选：卡片能正常显示图后，聊天里同一个 att id 的附件气泡就重复了。要隐藏的话按 `cc.line.atts` 里的 `id` 跟最近一张 `show` 卡的
+   `cc-file` id 对上就折叠 —— 不做也没关系，服务端**故意**一直发附件，这是 App 不认 `cc-file` 时的兜底。
+
+### 13.3 兜底（App 不改也能看到）
+
+同一条回复里的 `<send-file>` 总会把图 / 动画作为普通附件发进聊天（`ccf-` 行 ＋ `cc.line.atts` ＋ 图片缩略图），点开就是原图 / 视频。
+所以 App 没接 `cc-file` 之前，Chris 看到的是：一张带标题、图注的卡（图那块是占位图标）＋ 下面一个图片附件气泡。表格卡不依赖附件，现在就能完整显示。
+
+### 13.4 验收
+
+- 讲课时说「我给你弹了张图」：卡上直接看到 2× 清晰的图、标题「图 N · 节名」、图注一句；点「放大看」弹出大图；服务端日志没有 `cc.ui.action`。
+- 动画卡能在卡里播放（循环、无声），放大看里也能播。
+- 表格卡：表头加粗、最多 12 行 × 6 列，超了有一行截断说明。
+- 断网重连 / 新装后 `cc.history` 补回的 show 卡仍能显示图（重新 `cc.file.get`）。
+

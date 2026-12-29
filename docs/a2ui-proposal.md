@@ -493,6 +493,17 @@ v1.0 允许一张卡混用多个清单（组件上写 `@catalogId`）。默认�
 - **风险**：讲义格式不统一，模板取「本节主线」可能取错 —— 要求讲义每节开头有固定的「主线」一行，取不到就不显示这一栏。
   语音和卡片节号不同步 —— 卡片只在模型确认开讲某一节时由模型调 `ui-card.py update lesson` 更新，不自己猜。
 
+**已落地的形态（12-29，讲课投屏）**：没有做自定义 `CCImage`（「只用官方 Basic 组件」已定），也没有改 `lesson`，
+另开了一个模板 **`show`**：一张卡只放一个可视元素（`Image` / `Video` / 表格网格）＋ 标题（图号 · 节名）＋ 图注第一句 ＋「放大看」（`Modal` 里再画一份大的）。
+- 产出靠工具不靠模型：`scripts/lecture-show.py <书.html> <元素 id>`（`--list` 列出可投的图 / 表 / 动画）。
+  图用本机无头 Chromium 截 2× 白底 PNG（不出网），表解析成 columns ＋ rows（≤ 12 × 6，截断注明），动画解出内联 mp4。
+  输出 `<send-file id="ls…">路径</send-file>` ＋ `<ui-card>{"template":"show",…,"src":"cc-file://ls…"}</ui-card>`，jarvis 原样贴进回复，口头带一句「我给你弹了张××图」。
+- 媒体**只**走私有通道：`<send-file>` 新加 `id` 属性，服务端用它登记附件，卡片 `src` 只收 `cc-file://<att id>`（任何 https 都当不可用）——
+  书是机密内容，不生成任何公开地址。
+- App 侧：官方 `sanitizeMediaURL` 不放行 `cc-file://`，要在 App 里把它解析到 `CCFileStore` 本地文件（`a2ui-app-handoff.md` §13）。
+  在这之前卡上那块是占位，但同一条回复的 `<send-file>` 照样把图作为普通附件发进聊天 —— 兜底不依赖 App 改动。
+- 跨端接口：`livekit-cross-end-contract.md` §5g-3。
+
 ### 5.5 ⑤ 报告和对比表
 
 > **12-29 第三轮落地（先走模板，不接 Express）**：`<ui-card>` 模板 `table`，只用官方组件拼网格

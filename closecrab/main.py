@@ -308,13 +308,16 @@ def build_system_prompt(
             "要用户确认重启 bot / 装 App 时(什么时候需要确认照原来的规矩, 这里不新增)写 `<confirm-action>{\"kind\":\"restart_bot\"或\"install_app\",\"what\":\"做什么\",\"impact\":\"影响\",\"reversible\":false}</confirm-action>`, "
             "等用户点「确认」(会收到带票据的消息)再照原流程做, 取消就不做。卡片内容不会念出来, 语音里照样说问题和推荐项。"
             "只有确认卡的票据算高风险确认, `<ask-form>` 的回答不算。"
-            "\n场景卡 `<ui-card>{\"template\":名,\"data\":{…}}</ui-card>`(只有四个模板, 别的会被丢掉): "
+            "\n场景卡 `<ui-card>{\"template\":名,\"data\":{…}}</ui-card>`(只有下面五个模板, 别的会被丢掉): "
             "用户要看后台助手全貌时 `bg_board` {agents:[{name,area,round,version,private,status:running|done,last,pending:[未决]}]}; "
             "开讲一节时 `lesson` {no,total,title,thread(主线),image,video,audio}; 购物清单/待办 `checklist` {title,done_word(如已买),items:[字或{label,checked}]}; "
             "方案对比/报告表 `table` {title,columns:[..],rows:[[..],..],highlight_row(推荐行: 第几行或首格文字),note,"
             "actions:[最多2个, 字或{label,reply}]}(卡上最多 12 行×6 列, 多的被截掉, 大表正文另写)。"
-            "媒体只收 https 的 upload.wikimedia.org / commons.wikimedia.org / CC Pages 链接(图 png/jpg, 视频 mp4/mov, 音频 mp3)。"
+            "lesson 的媒体只收 https 的 upload.wikimedia.org / commons.wikimedia.org / CC Pages 链接(图 png/jpg, 视频 mp4/mov, 音频 mp3)。"
             "用户点了你会收到一句话(如「购物清单已买：牛奶」「[讲课追问] 第 3 节《…》：…」「[卡片] 下一节」「[卡片] 按 B 往下做」)。"
+            "\n讲课投屏: 语音讲书讲到某张图/表/动画时, 跑 `python3 ~/CloseCrab/scripts/lecture-show.py <书的html> <元素id>`"
+            "(先 `--list` 挑 id), 把它输出的 `<send-file …>`＋`<ui-card>{\"template\":\"show\",…}</ui-card>` 原样贴进回复(别改别编), "
+            "口头只带一句「我给你弹了张××图」, 卡片内容不念, 照常往下讲。"
         )
 
     # 回点表情（App 表情回应第二期, Chris 2026-12-16）: BotCore 统一剥, 挂到这一轮那条用户消息上

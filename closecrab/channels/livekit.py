@@ -1964,12 +1964,15 @@ class LiveKitChannel(Channel):
 
     async def send_files(self, user_key: str, files: list) -> list:
         """【BotCore 的 loop】BotCore 剥出来的 `<send-file>`（已过黑名单）：拷进附件仓库、记一行 `ccf-`、推给在线 App。
-        `files` 是 `[(绝对路径, 说明), …]`。返回登记成功的 atts（测试用）。"""
+        `files` 是 `[(绝对路径, 说明[, 指定的 att id]), …]`（指定 id 的是讲课投屏，`<ui-card>` 用 `cc-file://<id>` 引用它）。
+        返回登记成功的 atts（测试用）。"""
         loop = asyncio.get_running_loop()
         atts = []
-        for path, cap in files:
+        for item in files:
+            path, cap = item[0], item[1]
+            aid = item[2] if len(item) > 2 and app_files.valid_id(item[2]) else ""
             meta = await loop.run_in_executor(
-                None, lambda p=path, c=cap: app_files.import_file(p, src="bot", cap=c or ""))
+                None, lambda p=path, c=cap, a=aid: app_files.import_file(p, src="bot", cap=c or "", att_id=a))
             if meta is None:
                 log.warning("<send-file> 登记失败: %s", os.path.basename(path))
                 continue

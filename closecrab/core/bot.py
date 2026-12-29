@@ -1573,7 +1573,7 @@ class BotCore:
             if ok and target is None:
                 parsed = mark_undeliverable(parsed, "这个 bot 没接 App")
             elif ok:
-                files = [(f.path, f.caption) for f in ok]
+                files = [(f.path, f.caption, f.att_id) for f in ok]
                 fut = asyncio.ensure_future(target.send_files(user_key, files))
                 fut.add_done_callback(lambda f: f.cancelled() or (f.exception() and log.warning(
                     "<send-file> 推给 App 失败: %s", f.exception())))

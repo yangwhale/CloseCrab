@@ -22,6 +22,7 @@
 | `lesson` | §5.4 讲课卡 | `Image`（配图）、`Video`（动画）、`AudioPlayer`（这节录音）、`Modal` ＋ `TextField`（追问） |
 | `checklist` | §5.6 生活小卡（购物清单 / 待办） | `CheckBox`（每项一个）、`Button`（提交） |
 | `table` | §5.5 报告和对比表 | `Row` × `Text`（网格，列 `weight=1` 等宽）、`Divider`、`Button`（最多 2 个） |
+| `show` | §5.4 讲课投屏（讲到哪弹哪张图 / 表 / 动画，`scripts/lecture-show.py` 产出） | `Image` / `Video` / 表格网格、`Modal`（放大看） |
 
 **布局规矩**（12-29 第三轮，Chris 在 Mac 上看过之后）：
 - **不用会自带滚动的容器**：官方 Swift 渲染器的竖向 `List` 是 `ScrollView ＋ LazyVStack`，嵌在聊天行里会吞掉滚轮、可能塌高，
@@ -33,6 +34,7 @@
 **不信模型**：`data` 里只认每个模板列出的字段，类型不对的丢掉、超长的截断；结构（组件树、按钮、动作名）全由这里拼。
 媒体（`image` / `video` / `poster` / `audio`）只收 https ＋ 域名白名单 ＋ 对应扩展名（官方 Swift 渲染器 0.14.0 走 AVFoundation，
 只放得了 mp4 / mov 和 mp3），不合格的那一块显示「（媒体不可用）」。
+`show` 例外：它的 `src` **只**收 `cc-file://<att id>`（私有通道推过去的附件，书是机密内容），任何 https 都当不合格。
 
 **回传**：每个模板一份动作白名单（`ACTIONS`），名字 ＋ 按钮 id 都对得上才认。
 - checklist「提交」、lesson「追问…→ 发送」还原成一句完整的人话（同 `<ask-form>`）；
@@ -53,7 +55,7 @@ from . import a2ui
 
 log = logging.getLogger("closecrab.ui.cards")
 
-TEMPLATES = ("bg_board", "lesson", "checklist", "table")
+TEMPLATES = ("bg_board", "lesson", "checklist", "table", "show")
 
 #: 模板 → {action 名: 按钮 id（`rep_*` 表示 `rep_<行号>`）}
 ACTIONS: dict[str, dict[str, str]] = {
@@ -61,6 +63,7 @@ ACTIONS: dict[str, dict[str, str]] = {
     "lesson": {"lesson_next": "next", "lesson_replay": "replay", "lesson_ask": "ask_send"},
     "checklist": {"list_submit": "submit"},
     "table": {"table_pick": "act_*"},
+    "show": {},                 # 只有「放大看」（Modal，本地），没有回传
 }
 
 MEDIA_HOSTS_BASE = frozenset({"upload.wikimedia.org", "commons.wikimedia.org"})
@@ -86,6 +89,25 @@ TABLE_COLS_KEEP = 10
 TABLE_CELL_MAX = 24
 TABLE_ACTIONS_MAX = 2
 TABLE_CUT_HINT = "完整表见文字版"
+
+#: show：媒体**只**收私有通道推过去的附件 `cc-file://<att id>`（同一条回复里 `<send-file id="<att id>">` 推的那个），
+#: 不收任何 https —— 书是机密内容，不能有公开地址。
+CC_FILE_PREFIX = "cc-file://"
+SHOW_KINDS = ("image", "video", "table")
+SHOW_CELL_MAX = 60
+
+
+def cc_file_ref(v: Any) -> str:
+    """`cc-file://<att id>` 合格返回原样，否则空串。att id 规则同附件仓库（`[0-9a-zA-Z_-]{1,64}`）。"""
+    if not isinstance(v, str):
+        return ""
+    v = v.strip()
+    if not v.startswith(CC_FILE_PREFIX):
+        return ""
+    att = v[len(CC_FILE_PREFIX):]
+    if not att or len(att) > 64 or not all(c.isascii() and (c.isalnum() or c in "_-") for c in att):
+        return ""
+    return v
 
 
 class CardError(ValueError):
@@ -265,11 +287,11 @@ def _cell(v: Any, n: int = TABLE_CELL_MAX) -> str:
     return _clip(v, n).replace("*", "").replace("`", "").replace("|", "／")
 
 
-def _parse_table(d: dict) -> dict:
+def _parse_table(d: dict, cell_max: int = TABLE_CELL_MAX) -> dict:
     cols_raw, rows_raw = d.get("columns"), d.get("rows")
     if not isinstance(cols_raw, list) or not isinstance(rows_raw, list):
         raise CardError("table 要有 columns 数组和 rows 二维数组")
-    cols_all = [_cell(c, 16) for c in cols_raw]
+    cols_all = [_cell(c, max(16, cell_max // 2)) for c in cols_raw]
     while cols_all and not cols_all[-1]:
         cols_all.pop()
     if not cols_all:
@@ -279,7 +301,7 @@ def _parse_table(d: dict) -> dict:
     rows_ok = [r for r in rows_raw if isinstance(r, list) and any(_cell(x) for x in r)]
     if not rows_ok:
         raise CardError("table 至少要有一行")
-    rows = [[_cell(r[j]) if j < len(r) else "" for j in range(len(cols))] for r in rows_ok[:TABLE_ROWS_KEEP]]
+    rows = [[_cell(r[j], cell_max) if j < len(r) else "" for j in range(len(cols))] for r in rows_ok[:TABLE_ROWS_KEEP]]
     hl = d.get("highlight_row")
     hi: int | None = None
     if isinstance(hl, str) and not hl.strip().isdigit():
@@ -313,8 +335,30 @@ def _parse_table(d: dict) -> dict:
             "n_rows": len(rows_ok), "n_cols": ncols_total}
 
 
+def _parse_show(d: dict) -> dict:
+    """讲课投屏：一张卡一个可视元素。`kind` ＝ image / video（`src` 必须是 `cc-file://<att id>`）或 table（columns ＋ rows）。"""
+    kind = str(d.get("kind") or "").strip().lower()
+    if kind not in SHOW_KINDS:
+        raise CardError(f"show 的 kind 只支持 {'/'.join(SHOW_KINDS)}")
+    title = _clip(d.get("title"), 40)
+    if not title:
+        raise CardError("show 要有 title")
+    out: dict = {"kind": kind, "title": title, "caption": _clip(d.get("caption"), 160),
+                 "section": _clip(d.get("section"), 40)}
+    if kind == "table":
+        t = _parse_table({"columns": d.get("columns"), "rows": d.get("rows")}, cell_max=SHOW_CELL_MAX)
+        out.update(columns=t["columns"], rows=t["rows"], n_rows=t["n_rows"], n_cols=t["n_cols"],
+                   note=_clip(d.get("note"), 80))
+        return out
+    src = cc_file_ref(d.get("src"))
+    if not src:
+        log.info("<ui-card> show 的 src 不是 cc-file://<att id>，显示为不可用: %.120s", d.get("src"))
+    out["src"] = src
+    return out
+
+
 _PARSERS = {"bg_board": _parse_bg_board, "lesson": _parse_lesson, "checklist": _parse_checklist,
-            "table": _parse_table}
+            "table": _parse_table, "show": _parse_show}
 
 
 def parse(obj: Any) -> UICard:
@@ -542,7 +586,60 @@ def _table_build(d: dict, state: str, extra: dict):  # noqa: ANN202
     return N.Card(id="root", child=N.Column(id="col", children=kids)), {}
 
 
-_BUILDERS = {"bg_board": _bg_build, "lesson": _lesson_build, "checklist": _check_build, "table": _table_build}
+def _show_grid(N, p: str, d: dict):  # noqa: ANN001, ANN202
+    """show 的表格网格（同 `_table_build` 的拼法，id 带前缀好在 Modal 里再画一份）。"""
+    ncol = min(len(d["columns"]), TABLE_COLS_MAX)
+    grid: list = [N.Row(id=p + "hrow", align="start", children=[
+        N.Text(id=f"{p}h{j}", text=f"**{d['columns'][j]}**", weight=1) for j in range(ncol)])]
+    grid.append(N.Divider(id=p + "hdiv"))
+    for i, r in enumerate(d["rows"][:TABLE_ROWS_MAX]):
+        if i:
+            grid.append(N.Divider(id=f"{p}rdiv{i}"))
+        grid.append(N.Row(id=f"{p}row{i}", align="start", children=[
+            N.Text(id=f"{p}r{i}c{j}", text=r[j] or "—", weight=1) for j in range(ncol)]))
+    return N.Column(id=p + "grid", align="stretch", children=grid)
+
+
+def _show_visual(N, p: str, d: dict, big: bool):  # noqa: ANN001, ANN202
+    if d["kind"] == "table":
+        return _show_grid(N, p, d)
+    if not d.get("src"):
+        return N.Text(id=p + "na", variant="caption", text=MEDIA_UNAVAILABLE)
+    if d["kind"] == "video":
+        return N.Video(id=p + "vid", url=d["src"])
+    return N.Image(id=p + "img", url=d["src"], description=d.get("caption") or d["title"], fit="contain",
+                   variant="largeFeature" if big else "mediumFeature")
+
+
+_SHOW_ICON = {"image": "🖼", "video": "🎬", "table": "📊"}
+
+
+def _show_build(d: dict, state: str, extra: dict):  # noqa: ANN202, ARG001
+    """标题 → （节名）→ 可视元素 → 图注 →（表格截断提示）→「放大看」（Modal：同一个元素再画一份大的 ＋ 图注）。"""
+    N = a2ui.N
+    kids: list = [N.Text(id="head", text=f"{_SHOW_ICON[d['kind']]} **{d['title']}**")]
+    if d.get("section"):
+        kids.append(N.Text(id="sec", variant="caption", text=d["section"]))
+    kids.append(_show_visual(N, "v_", d, big=False))
+    if d.get("caption"):
+        kids.append(N.Text(id="cap", text=d["caption"]))
+    cut = _table_cut_text(d) if d["kind"] == "table" else ""
+    if d["kind"] == "table" and (cut or d.get("note")):
+        kids.append(N.Text(id="cut", variant="caption", text=d.get("note") or cut))
+    if d["kind"] != "table" and not d.get("src"):
+        return N.Card(id="root", child=N.Column(id="col", children=kids)), {}
+    zoom_kids = [N.Text(id="z_title", text=f"**{d['title']}**"), _show_visual(N, "z_", d, big=True)]
+    if d.get("caption"):
+        zoom_kids.append(N.Text(id="z_cap", text=d["caption"]))
+    kids.append(N.Row(id="btns", justify="end", children=[N.Modal(
+        id="zoom",
+        trigger=N.Button(id="zoom_btn", child=N.Text(id="zoom_t", text="放大看"), action=_noop_action()),
+        content=N.Column(id="z_col", children=zoom_kids))]))
+    return N.Card(id="root", child=N.Column(id="col", children=kids)), {}
+
+
+_BUILDERS = {"bg_board": _bg_build, "lesson": _lesson_build, "checklist": _check_build, "table": _table_build,
+             "show": _show_build}
 
 
 def build_messages(sid: str, card: UICard, state: str = "open", extra: dict | None = None) -> list[dict]:
@@ -590,6 +687,19 @@ def text_version(card: UICard, state: str = "open", extra: dict | None = None) -
             lines.append(f"✅ 已选：{extra.get('picked') or '—'}")
         elif d.get("actions"):
             lines.append("回复「" + "」或「".join(a["label"] for a in d["actions"]) + "」。")
+        return "\n".join(lines)
+    if card.template == "show":
+        # 文字版不带 src（cc-file 引用对飞书没意义）；图 / 动画本身由同一条回复的 <send-file> 作为附件发到 App
+        lines = [f"{_SHOW_ICON[d['kind']]} {d['title']}" + (f"（{d['section']}）" if d.get("section") else "")]
+        if d.get("caption"):
+            lines.append(d["caption"])
+        if d["kind"] == "table":
+            cols = d["columns"]
+            lines.append("| " + " | ".join(cols) + " |")
+            lines.append("|" + "---|" * len(cols))
+            lines += ["| " + " | ".join(c or "—" for c in r) + " |" for r in d["rows"]]
+            if d.get("note"):
+                lines.append(d["note"])
         return "\n".join(lines)
     if card.template == "lesson":
         lines = [f"📖 {_lesson_title(d)}"]

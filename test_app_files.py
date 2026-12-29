@@ -474,6 +474,29 @@ def test_botcore_dispatch_to_livekit_records_ccf_line(store, room, shadow, tmp_p
         env.close()
 
 
+def test_botcore_send_file_with_id_keeps_att_id(store, room, shadow, tmp_path):
+    """讲课投屏：`<send-file id=…>` 指定的 att id 一路进附件仓库（卡片里的 cc-file://<id> 对得上）；
+    同一个 id 再投一次不重拷、照样再发一行（兜底：App 不认 cc-file 时图照样作为普通附件进聊天）。"""
+    f = tmp_path / "fig.png"
+    f.write_bytes(_jpeg(400, 300))
+    env = Env(feishu=None)
+    try:
+        async def go(n):
+            env.core.dispatch_send_files(f'<send-file id="lsfixed01" caption="图 3">{f}</send-file>', "u")
+            for _ in range(200):
+                if sum(1 for x in shadow._lines if x["id"].startswith("ccf-")) >= n:
+                    break
+                await asyncio.sleep(0.01)
+        asyncio.run_coroutine_threadsafe(go(1), env.loop).result(5)
+        asyncio.run_coroutine_threadsafe(go(2), env.loop).result(5)
+        rows = [x for x in shadow._lines if x["id"].startswith("ccf-")]
+        assert len(rows) == 2 and all(r["atts"][0]["id"] == "lsfixed01" for r in rows)
+        assert AF.find_meta("lsfixed01")["cap"] == "图 3"
+        _no_path(rows[0], tmp_path)
+    finally:
+        env.close()
+
+
 def test_handle_message_strips_send_file_for_every_channel():
     """BotCore 统一出口（同 <ask-user/>）：飞书 / Discord 拿到的是剥干净的文字。"""
     src = open("closecrab/core/bot.py").read()
