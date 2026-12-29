@@ -22,7 +22,7 @@
 | `lesson` | §5.4 讲课卡 | `Image`（配图）、`Video`（动画）、`AudioPlayer`（这节录音）、`Modal` ＋ `TextField`（追问） |
 | `checklist` | §5.6 生活小卡（购物清单 / 待办） | `CheckBox`（每项一个）、`Button`（提交） |
 | `table` | §5.5 报告和对比表 | `Row` × `Text`（网格，列 `weight=1` 等宽）、`Divider`、`Button`（最多 2 个） |
-| `show` | §5.4 讲课投屏（讲到哪弹哪张图 / 表 / 动画，`scripts/lecture-show.py` 产出） | `Image` / `Video` / 表格网格、`Modal`（放大看） |
+| `show` | §5.4 讲课投屏（讲到哪弹哪张图 / 表 / 动画，`scripts/lecture-show.py` 产出） | `Image` / `Video` / 表格网格、`AudioPlayer`（这一节的讲解录音，可选、服务端补）、`Modal`（放大看） |
 
 **布局规矩**（12-29 第三轮，Chris 在 Mac 上看过之后）：
 - **不用会自带滚动的容器**：官方 Swift 渲染器的竖向 `List` 是 `ScrollView ＋ LazyVStack`，嵌在聊天行里会吞掉滚轮、可能塌高，
@@ -35,6 +35,7 @@
 媒体（`image` / `video` / `poster` / `audio`）只收 https ＋ 域名白名单 ＋ 对应扩展名（官方 Swift 渲染器 0.14.0 走 AVFoundation，
 只放得了 mp4 / mov 和 mp3），不合格的那一块显示「（媒体不可用）」。
 `show` 例外：它的 `src` **只**收 `cc-file://<att id>`（私有通道推过去的附件，书是机密内容），任何 https 都当不合格。
+可选的 `audio`（这一节的讲解录音）同样只收 `cc-file://`，由服务端在这一节 TTS 合成完后补进卡里、原地更新（`card_timing`）。
 
 **回传**：每个模板一份动作白名单（`ACTIONS`），名字 ＋ 按钮 id 都对得上才认。
 - checklist「提交」、lesson「追问…→ 发送」还原成一句完整的人话（同 `<ask-form>`）；
@@ -349,11 +350,21 @@ def _parse_show(d: dict) -> dict:
         t = _parse_table({"columns": d.get("columns"), "rows": d.get("rows")}, cell_max=SHOW_CELL_MAX)
         out.update(columns=t["columns"], rows=t["rows"], n_rows=t["n_rows"], n_cols=t["n_cols"],
                    note=_clip(d.get("note"), 80))
-        return out
+        return _show_audio(d, out)
     src = cc_file_ref(d.get("src"))
     if not src:
         log.info("<ui-card> show 的 src 不是 cc-file://<att id>，显示为不可用: %.120s", d.get("src"))
     out["src"] = src
+    return _show_audio(d, out)
+
+
+def _show_audio(d: dict, out: dict) -> dict:
+    """可选的「这一节的讲解录音」（`audio` ＝ `cc-file://<att id>`，`audio_desc` ＝ 播放器上的说明）。
+    正常是服务端在这一节 TTS 合成完后补进来的（`closecrab/ui/card_timing.py`），不合格的直接不要。"""
+    audio = cc_file_ref(d.get("audio"))
+    if audio:
+        out["audio"] = audio
+        out["audio_desc"] = _clip(d.get("audio_desc"), 40) or out["title"]
     return out
 
 
@@ -615,7 +626,7 @@ _SHOW_ICON = {"image": "🖼", "video": "🎬", "table": "📊"}
 
 
 def _show_build(d: dict, state: str, extra: dict):  # noqa: ANN202, ARG001
-    """标题 → （节名）→ 可视元素 → 图注 →（表格截断提示）→「放大看」（Modal：同一个元素再画一份大的 ＋ 图注）。"""
+    """标题 → （节名）→ 可视元素 → 图注 →（表格截断提示）→（这一节的讲解录音 AudioPlayer）→「放大看」（Modal：同一个元素再画一份大的 ＋ 图注）。"""
     N = a2ui.N
     kids: list = [N.Text(id="head", text=f"{_SHOW_ICON[d['kind']]} **{d['title']}**")]
     if d.get("section"):
@@ -626,6 +637,9 @@ def _show_build(d: dict, state: str, extra: dict):  # noqa: ANN202, ARG001
     cut = _table_cut_text(d) if d["kind"] == "table" else ""
     if d["kind"] == "table" and (cut or d.get("note")):
         kids.append(N.Text(id="cut", variant="caption", text=d.get("note") or cut))
+    if d.get("audio"):
+        # 这一节的讲解录音（跟聊天里这一节气泡的重播是同一段音频）；先不带推出，合成完原地补上
+        kids.append(N.AudioPlayer(id="aud", url=d["audio"], description=d.get("audio_desc") or d["title"]))
     if d["kind"] != "table" and not d.get("src"):
         return N.Card(id="root", child=N.Column(id="col", children=kids)), {}
     zoom_kids = [N.Text(id="z_title", text=f"**{d['title']}**"), _show_visual(N, "z_", d, big=True)]

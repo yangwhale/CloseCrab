@@ -2342,6 +2342,7 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     # 编码成 m4a 推给 App 本地缓存，气泡上的重播 / ±10 秒改走本地文件。
     # 被打断的那段只写了半截，不发 —— App 会退回远程 RPC。旁路，失败不影响播放。
     if fid and wrote > 0 and not _tts_interrupted:
+        _card_audio(fid, lambda: _read_buf(fid))
         try:
             from . import livekit_out
             if livekit_out.is_connected():
@@ -2402,6 +2403,7 @@ async def _on_synth_done(job) -> None:  # noqa: ANN001
         log.info("回复音频先不推 App fid=%s：合成缺了后半截（从第 %d 字起），等轮到它播时补完再推",
                  job.fid, job.missing_from)
         return
+    _card_audio(job.fid, job.pcm)
     what = "直播段整段推" if (job.readers > 0 or _current_reply_fid == job.fid) else "提前推"
     try:
         from . import livekit_out
@@ -2633,6 +2635,33 @@ def _finish_cards(fid: str, why: str, stop: bool = False) -> None:
         if f in queued:          # 只标还在队列里的：标了不在队列里的 fid 会挡住以后重播它
             _skip_fids[f] = f"同一条回复的前一段{why}"
     log.info("讲课分段：%s（%s），后面 %d 段不再出声", fid, why, len([f for f in rest if f in queued]))
+
+
+def _card_audio(fid: str, get_pcm) -> None:  # noqa: ANN001
+    """这一段的完整音频合成好了：讲课投屏里有 show 卡在等这一节的录音就交给它（`card_timing.audio_ready`）。
+    `get_pcm()` 只在真有卡在等时才调（取 PCM 可能要拼字节 / 读盘）。旁路，出错只记日志。"""
+    if not fid:
+        return
+    try:
+        from closecrab.ui import card_timing
+        if not card_timing.wants_audio(fid):
+            return
+        pcm = get_pcm()
+        if pcm:
+            card_timing.audio_ready(fid, pcm)
+    except Exception:  # noqa: BLE001
+        log.warning("讲课分段：段 %s 的录音交给卡片失败", fid, exc_info=True)
+
+
+def _read_buf(fid: str) -> bytes:
+    p = _buf_path(fid)
+    if not p:
+        return b""
+    try:
+        with open(p, "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
 
 
 async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
@@ -2883,6 +2912,7 @@ async def _finish_missing(job) -> tuple[int, bool]:  # noqa: ANN001
                     fid, job.seq, start, (text or "?")[:20].replace("\n", " "), rounds, why)
         return added, False
     full = job.pcm() + b"".join(extra)
+    _card_audio(fid, lambda: full)
     try:
         if livekit_out.is_connected():
             livekit_out.publish_reply_audio_pcm(fid, full, job.seq, what="补完后推")

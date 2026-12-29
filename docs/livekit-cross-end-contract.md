@@ -543,6 +543,21 @@ App 对接细节、怎么从历史行重建卡片、假数据见 [`a2ui-app-hand
   - **兜底，卡片不会丢**：播放器没收下第一段（没有语音出口在线）或这一轮不念 / 开关关 ⇒ 老行为（整段一个 `ccr-` 气泡，
     卡片排在它后面一次推完）；登记后 30 分钟还没放完 ⇒ 剩下的一次放完；60 秒没被念的路取走 ⇒ 卡片一次推完。
   - 飞书（文字通道）**不拆**：飞书卡片照旧是整条正文，卡片标签剥掉、不补文字版；飞书只挂一张语音播放控制卡（第一段的 fid）。
+  - **一张卡 ＝ 一节的开头，卡里挂这一节的录音**（2026-12-29 21:34 Chris 拍板：讲这张图的那段话在卡片后面；
+    回头翻聊天记录时看图和听讲解要在同一个地方）：
+    - **切法约定**：jarvis 把卡写在讲它的那段话**之前**（system prompt ＋ `lecture-show.py` 的 stderr 提示都这么要求）。
+      卡后面到下一张卡（或正文结尾）之间的文字 ＝ 这一节的讲解；第一张卡之前的文字 ＝ 前言段，不带卡。
+      服务端的切法和发送顺序没变（上面那条），只是语义变了：影子 / `cc.history` 里是「前言、附件1、卡1、第1节、附件2、卡2、第2节」。
+      前言为空（回复以卡开头）时，开头的卡在第一段交给播放器**之前**就推 —— 先出图，再开始讲。
+    - **录音**：第 k 节（紧跟卡 k 的那一段，fid ＝ `F`）的 TTS 完整合成后（跟 `cc.reply-audio` 同一份 PCM、同一种 ALAC m4a 编码），
+      服务端把它存进 App 附件仓库，att id ＝ **`au-<F>`**，名字 `<卡标题>-讲解.m4a`，走跟 `<send-file id=…>` 同一条私有通道
+      （**不发 `ccf-` 附件行**，只被卡片引用，App 用 `cc.file.get {id, variant:"full"}` 取）。然后**原地更新这张卡**：
+      同一个 `cc.sid`、同一行 `cck-`（`oseq` 不变，新 `seq` / `trev`），经 `cc.ui` 推一份新快照，多一个官方 **`AudioPlayer`**
+      组件（id `aud`，`url: "cc-file://au-<F>"`，`description` ＝ 卡标题），放在图注后面、「放大看」前面。
+      卡还没推（后面几节提前合成好了）⇒ 不额外推，卡推出来时就带着。快照照样过 STRICT 校验，不过就退回只有图。
+    - 这一节自己的 `ccr-<F>` 气泡和它的播放控制**照旧保留**：卡里的录音和气泡重播是同一段音频，两边都能播。
+    - **合成失败 / barge-in 取消了合成**：卡里只有图，不报错。被跳过、搁置、没播的节，只要音频合成完了照样挂进卡里。
+    - 开关关 / 不念 / 没进播放器（老行为）⇒ 不挂录音。
   - **开关**：Firestore `bots/{name}.ui_card_sync`（bool，**缺省 ＝ 开**；BotCore 每 60 秒现读一次，直接改 Firestore 也生效）。
     聊天命令 `/cardsync on|off|status`（飞书私聊、App 打字都认，在 BotCore `handle_message` 最前面拦，不进模型、不出声），
     切换后写回 Firestore、重启后保持，回一句当前状态。关掉 ＝ 回到「整段一个气泡、卡片一次推完」。
@@ -613,7 +628,7 @@ bot 写 `<ui-card>{"template": "<名字>", "data": {…}}</ui-card>`；**组件�
 | `lesson` | 讲课卡（§5.4） | `Image`（配图）、`Video`（动画）、`AudioPlayer`（录音）、`Modal` ＋ `TextField`（追问） | `no, total, title, thread（主线）, image, video, poster, audio, image_alt, audio_desc` | 「[卡片] 下一节」/「[卡片] 重听第 3 节《…》」/「[讲课追问] 第 3 节《…》：问题」 | 下一节 ⇒ `advanced`（没按钮、媒体还能放）；追问 ⇒ 仍 `open`、卡上显示「已追问 N 次」并清空输入框 |
 | `checklist` | 购物清单 / 待办（§5.6） | `CheckBox`（每项一个）、`Column`、`Button` | `title, done_word（如「已买」）, submit, items[≤20]: 字 或 {label, checked}` | 「购物清单已买：牛奶、鸡蛋」（附注里有没勾的） | 提交 ⇒ `submitted`（只读 ✅/⬜） |
 | `table` | 报告和对比表（§5.5） | `Column`（网格）＋ 每行一个 `Row`、每格一个 `Text`（`weight: 1` 等宽，表头加粗）、`Divider`、`Button`（≤2） | `title, columns[], rows[][], highlight_row（推荐行：1 起的行号，或首格文字）, note, actions[≤2]: 字 或 {label, reply, primary}`。卡上最多 **12 行 × 6 列**，超了截断并在表下注明「共 N 行 × M 列，卡上只显示前 12 行 × 6 列，完整表见文字版」；文字版（飞书 / 影子行 `text`）是 markdown 表格，最多 40 行 × 10 列 | 「[卡片] <reply，没写就是 label>」（如「[卡片] 按 B 往下做」） | 点按钮 ⇒ `picked`（按钮换成「已选：…」） |
-| `show` | 讲课投屏：讲到哪弹哪张图 / 表 / 动画（§5g-3） | `Image` 或 `Video` 或表格网格（同 `table`）、`Text`（标题 / 节名 / 图注）、`Modal`（「放大看」：同一个元素再画一份，图用 `largeFeature`） | `kind: image\|video\|table, title, caption, section`；image / video 另有 `src`（**只收 `cc-file://<att id>`**）；table 另有 `columns, rows, note`（单元格 ≤ 60 字） | 没有回传（「放大看」是本地 Modal） | 一直 `open` |
+| `show` | 讲课投屏：讲到哪弹哪张图 / 表 / 动画（§5g-3） | `Image` 或 `Video` 或表格网格（同 `table`）、`Text`（标题 / 节名 / 图注）、`Modal`（「放大看」：同一个元素再画一份，图用 `largeFeature`） | `kind: image\|video\|table, title, caption, section`；image / video 另有 `src`（**只收 `cc-file://<att id>`**）；table 另有 `columns, rows, note`（单元格 ≤ 60 字）；可缺 `audio`（**只收 `cc-file://`**，这一节的讲解录音，正常由服务端合成完补进来）＋ `audio_desc`（播放器说明，缺省用 title），有就多画一个 `AudioPlayer` | 没有回传（「放大看」是本地 Modal） | 一直 `open` |
 
 **布局与按钮约定**（12-29 第三轮）：
 - 模板**不用会自带滚动的容器**：官方 Swift 渲染器的竖向 `List` 是 `ScrollView ＋ LazyVStack`，嵌在聊天行里会吞掉滚轮、可能塌高，
@@ -647,13 +662,14 @@ jarvis 语音讲书时，讲到某张图 / 表 / 动画，跑 `scripts/lecture-s
 - 截图用 playwright 自带的无头 Chromium（不碰桌面 Chrome），页面里非 `file:` / `data:` 的请求一律拦掉；产物在 `~/.cache/closecrab/lecture-show/`（0700）。
 
 **App 侧（⏳ 待接，见 `a2ui-app-handoff.md` §13）**：官方渲染器 0.14.0 的 `BasicCatalog.sanitizeMediaURL` 只放行 `http(s)` / `data:` / 相对路径，
-`cc-file://` 会画成占位图标。App 要把 `Image` / `Video` 的 `cc-file://<id>` 解析到 `CCFileStore` 的本地文件（没有就 `cc.file.get {id, variant:"full"}` 取）。
+`cc-file://` 会画成占位图标。App 要把 `Image` / `Video` / `AudioPlayer` 的 `cc-file://<id>` 解析到 `CCFileStore` 的本地文件（没有就 `cc.file.get {id, variant:"full"}` 取）。
 
 **兜底**：同一条回复里的 `<send-file>` 无论如何都会把图 / 动画作为普通附件发进聊天（`ccf-` 行 ＋ `cc.line.atts` ＋ 缩略图），
 App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得到；没接 App 的通道（飞书）只收正文（12-29 18:31 起不补卡片文字版）。
 
-**分段发**（12-29 晚，§5g「讲课投屏分段」）：模型把这两段贴在**正文里讲到它的位置**（system prompt 已要求），
-每张 show 卡把讲稿切成一节；前一节播完时附件行 `ccf-` 和 `cc.ui` 前后脚到，接着是下一节的文字；附件文件早就在仓库里，卡片到了 `cc.file.get` 立刻取得到。
+**分段发**（12-29 晚，§5g「讲课投屏分段」）：模型把这两段贴在**讲这张图的那段话之前**（21:34 起；system prompt 已要求），
+一张卡 ＝ 一节的开头；前一节播完时附件行 `ccf-` 和 `cc.ui` 前后脚到，接着是这一节的文字；附件文件早就在仓库里，卡片到了 `cc.file.get` 立刻取得到。
+这一节合成完，卡片原地更新、多一个 `AudioPlayer`（`cc-file://au-<fid>`，这一节的讲解录音），见 §5g「一张卡 ＝ 一节的开头」。
 工具输出的图注（12-29 晚修）：表格图注只取一句（有 `<caption>` 用它的第一句，没有就取表格前紧挨着的那一句），≤ 60 字，去掉 `[I…]` / `[P…]` 引用编号；
 标题里的节名去掉 `h2` / `h3` 里的徽章 span（`badge` / `tag` / `num` …），不再出现「为什么为什么要投机解码」。
 

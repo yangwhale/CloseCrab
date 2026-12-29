@@ -182,6 +182,35 @@ class SurfaceStore:
             self._save_locked()
         return sid
 
+    def update_card_data(self, sid: str, fields: dict) -> dict | None:
+        """场景卡的 `data` 补几个字段（例：讲课投屏 show 卡补上这一节的录音 `audio` / `audio_desc`），重过一遍模板的
+        解析（不合格的字段照样被丢），`seq` ＋1。返回旧的 `data`（调用方校验不过时用 `restore_card_data` 退回）；
+        没这张卡 / 不是场景卡 / 解析后没变化返回 None。"""
+        with self._lock:
+            e = self._entries.get(sid)
+            if e is None or e.kind != KIND_CARD:
+                return None
+            old = dict(e.spec.get("data") or {})
+            try:
+                card = cards.parse({"template": e.spec.get("template"), "data": {**old, **(fields or {})}})
+            except cards.CardError as ex:
+                log.warning("卡片 %s 补字段失败: %s", sid, ex)
+                return None
+            if card.data == old:
+                return None
+            e.spec = {**e.spec, "data": card.data}
+            e.seq += 1
+            self._save_locked()
+            return old
+
+    def restore_card_data(self, sid: str, data: dict) -> None:
+        with self._lock:
+            e = self._entries.get(sid)
+            if e is not None and e.kind == KIND_CARD:
+                e.spec = {**e.spec, "data": dict(data)}
+                e.seq += 1
+                self._save_locked()
+
     # ── 快照 ──────────────────────────────────────────────────────────────
 
     def get(self, sid: str) -> Entry | None:

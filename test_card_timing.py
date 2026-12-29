@@ -5,6 +5,8 @@
 - 跳过 / 停止：后面还排着的段标成跳过；它们的文字、卡片、附件照样按顺序落影子、推 App
 - 开关关 / 不念 / 没进播放器：整段一个气泡，卡片一次推完（老行为）；文字通道（飞书）不拆
 - `/cardsync on|off|status`：切开关、写回 Firestore
+- 21:34 起：一张卡 ＝ 一节的**开头**（第一张卡之前是前言段）；前言为空时卡在第一段交给播放器之前就推；
+  这一节 TTS 合成完，录音存进 App 附件仓库、卡片原地更新加 AudioPlayer（`cc-file://au-<fid>`），cc.history 也带着
 """
 from __future__ import annotations
 
@@ -392,3 +394,224 @@ def test_shadow_order_seg_card_seg_card_seg(lk_env, room, shadow, af_store, tmp_
     texts = [r["text"] for r in rows if r["id"].startswith("ccr-")]
     assert "第一节" in texts[0] and "第二节" in texts[1] and "第三节" in texts[2]
     assert all("send-file" not in t for t in texts)
+
+
+
+# ── 一张卡 ＝ 一节的开头，卡里挂这一节的录音（2026-12-29 21:34）──────────────────────────
+
+PRE = "[warmly] 前言先说两句，今天讲两张图，咱们一张一张看，慢慢来。"
+PCM = b"\x00\x01" * 48000            # 0.25 秒 48k 立体声 s16
+
+
+def _wait(cond, t=10.0):
+    import time
+    end = time.monotonic() + t
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _aud(msgs):
+    """快照里的 AudioPlayer 组件（没有返回 None）。"""
+    for m in msgs:
+        body = m.get("createSurface") or m.get("updateComponents") or {}
+        for c in body.get("components") or []:
+            if c.get("component") == "AudioPlayer":
+                return c
+    return None
+
+
+def _lecture(env, vc, tmp_path, text):
+    from closecrab.voice import app_files as AF
+    msg = _msg("voice")
+
+    async def go():
+        out, _ = env.core.dispatch_ui(text, "u", timed=True)
+        env.core.dispatch_send_files(out, "u")
+        for _ in range(300):
+            if all(AF.find_meta(a) for a in ("ls0001aa", "ls0002aa") if a in text):
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        return await env.core.speak_reply(msg, out)
+    assert asyncio.run_coroutine_threadsafe(go(), env.loop).result(10) == "player"
+    return [c["fid"] for c in vc.calls]
+
+
+def _figs(tmp_path):
+    from test_app_files import _jpeg
+    out = []
+    for n in (1, 2):
+        f = tmp_path / f"fig{n}.png"
+        f.write_bytes(_jpeg(400, 300))
+        out.append(f)
+    return out
+
+
+def _sec_text(figs, pre=PRE):
+    return (pre + f'\n<send-file id="ls0001aa" caption="图 1">{figs[0]}</send-file>\n' + _show(1) + "\n" + S1
+            + f'\n<send-file id="ls0002aa" caption="图 2">{figs[1]}</send-file>\n' + _show(2) + "\n" + S2)
+
+
+def test_card_at_section_start_shadow_order(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
+    """前言、卡1、段1、卡2、段2：卡片在它那一节开讲之前推出；前言段在最前面、不带卡。"""
+    from test_a2ui_livekit import _ui_texts
+    env, _s = lk_env
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    fids = _lecture(env, vc, tmp_path, _sec_text(_figs(tmp_path)))
+    assert [c["text"] for c in vc.calls] == [PRE, S1, S2] and _ui_texts(room) == []
+    card_timing.finish(fids[0])                                                # 前言念完 → 卡 1 → 第 1 节的文字
+    rows = shadow.latest()["lines"]
+    assert [r["id"][:4] for r in rows] == ["ccr-", "ccf-", "cck-", "ccr-"] and rows[-1]["id"] == f"ccr-{fids[1]}"
+    card_timing.finish(fids[1])
+    card_timing.finish(fids[2])
+    rows = shadow.latest()["lines"]
+    kinds = ["seg" if r["id"].startswith("ccr-") else "card" if r["id"].startswith("cck-") else "file" for r in rows]
+    assert kinds == ["seg", "file", "card", "seg", "file", "card", "seg"]
+    assert [r["id"] for r in rows if r["id"].startswith("ccr-")] == [f"ccr-{f}" for f in fids]
+    assert "前言" in rows[0]["text"] and "第一节" in rows[3]["text"] and "第二节" in rows[6]["text"]
+
+
+def test_no_preface_card_goes_out_before_first_section(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
+    """没有前言（回复以卡开头）：卡 1 在第一段交给播放器之前就推了 —— 先出图，再开始讲。"""
+    from test_a2ui_livekit import _ui_texts
+    env, _s = lk_env
+    order = []
+    vc = _VC()
+    real = vc.say_route
+    vc.say_route = lambda text, fid="", **k: (order.append(("say", len(_ui_texts(room)))), real(text, fid, **k))[1]
+    _patch_vc(monkeypatch, vc)
+    fids = _lecture(env, vc, tmp_path, _sec_text(_figs(tmp_path), pre=""))
+    assert [c["text"] for c in vc.calls] == [S1, S2]
+    assert order[0] == ("say", 1)                                              # 交给播放器时卡 1 已经推了
+    rows = shadow.latest()["lines"]
+    assert [r["id"][:4] for r in rows] == ["ccf-", "cck-", "ccr-"] and rows[-1]["id"] == f"ccr-{fids[0]}"
+
+
+def test_section_audio_attaches_into_card(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
+    """这一节合成完：录音进 App 附件仓库（id 由 fid 派生）、卡片原地更新（同一个 surface、同一行、oseq 不变），
+    带 AudioPlayer ＋ cc-file，过 STRICT；还没推的卡（第 2 节提前合成好了）推的时候直接带着。cc.history 也带着。"""
+    from closecrab.core.bot import card_audio_id
+    from closecrab.ui import a2ui
+    from closecrab.voice import app_files as AF
+    from test_a2ui_livekit import _ui_texts
+    env, store_ = lk_env
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    fids = _lecture(env, vc, tmp_path, _sec_text(_figs(tmp_path)))
+    assert card_timing.wants_audio(fids[1]) and card_timing.wants_audio(fids[2])
+    assert not card_timing.wants_audio(fids[0])                               # 前言段不带卡、不挂录音
+    card_timing.finish(fids[0])                                                # 卡 1 推出（只有图）
+    ui = _ui_texts(room)
+    assert len(ui) == 1 and _aud(json.loads(ui[0][1])) is None
+    sid1, line1 = ui[0][3]["cc.sid"], ui[0][3]["lk.segment_id"]
+    before = shadow.get_line(line1)
+    # 第 1 节合成完 → 卡 1 原地更新
+    assert card_timing.audio_ready(fids[1], PCM) is True
+    assert _wait(lambda: len(_ui_texts(room)) == 2)
+    topic, body, _dest, attrs = _ui_texts(room)[1]
+    msgs = json.loads(body)
+    aid = card_audio_id(fids[1])
+    assert attrs["cc.sid"] == sid1 and attrs["lk.segment_id"] == line1
+    assert a2ui.validate(msgs) is None
+    ap = _aud(msgs)
+    assert ap and ap["url"] == f"cc-file://{aid}" and ap["description"] == "图 1"
+    meta = AF.find_meta(aid)
+    assert meta and meta["name"].endswith(".m4a") and meta["size"] > 0
+    after = shadow.get_line(line1)
+    assert after["oseq"] == before["oseq"] and after["trev"] > before["trev"] and _aud(after["ui"]["msgs"])
+    assert store_.get(sid1).spec["data"]["audio"] == f"cc-file://{aid}"
+    # 第 2 节提前合成好（卡 2 还没推）：不额外推，等卡 2 推的时候直接带着
+    assert card_timing.audio_ready(fids[2], PCM) is True
+    sid2 = [c for c in store_._entries if c != sid1][0]
+    assert _wait(lambda: "audio" in store_.get(sid2).spec["data"])
+    assert len(_ui_texts(room)) == 2
+    card_timing.finish(fids[1])
+    ui = _ui_texts(room)
+    assert len(ui) == 3 and ui[2][3]["cc.sid"] == sid2 and _aud(json.loads(ui[2][1]))["url"] == \
+        f"cc-file://{card_audio_id(fids[2])}"
+    # cc.history（since / latest）回放带着录音
+    hist = {r["id"]: r for r in shadow.since(0)["lines"]}
+    cards_ = [r for r in shadow.latest()["lines"] if r["id"].startswith("cck-")]
+    assert len(cards_) == 2 and all(_aud(hist[r["id"]]["ui"]["msgs"]) for r in cards_)
+    # 只认第一次
+    assert card_timing.audio_ready(fids[1], PCM) is False
+
+
+def test_synth_failure_card_keeps_only_image(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
+    """没合成出来（从来不调 audio_ready）/ 编码失败：卡里只有图，不报错；被跳过的节音频合成了照样挂进卡里。"""
+    from closecrab.voice import livekit_out
+    from test_a2ui_livekit import _ui_texts
+    env, store_ = lk_env
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    fids = _lecture(env, vc, tmp_path, _sec_text(_figs(tmp_path)))
+    card_timing.finish(fids[0])
+    assert card_timing.finish(fids[1], "跳过", stop=True) == [fids[2]]        # 跳过第 1 节 → 第 2 节也不出声
+    card_timing.finish(fids[2], "这段不播了", stop=True)
+    ui = _ui_texts(room)
+    assert len(ui) == 2 and all(_aud(json.loads(b)) is None for _, b, _, _ in ui)
+    # 第 1 节编码失败：卡还是只有图
+    real_enc = livekit_out._encode_reply_m4a_bytes
+    monkeypatch.setattr(livekit_out, "_encode_reply_m4a_bytes", lambda pcm: None)
+    assert card_timing.audio_ready(fids[1], PCM) is True
+    import time
+    time.sleep(0.3)
+    assert len(_ui_texts(room)) == 2
+    assert all("audio" not in e.spec["data"] for e in store_._entries.values())
+    # 第 2 节被跳过、没播，但合成好了：照样挂进卡里（原地更新）
+    monkeypatch.setattr(livekit_out, "_encode_reply_m4a_bytes", real_enc)
+    assert card_timing.audio_ready(fids[2], PCM) is True
+    assert _wait(lambda: len(_ui_texts(room)) == 3)
+    assert _aud(json.loads(_ui_texts(room)[2][1])) is not None and _ui_texts(room)[2][3]["cc.sid"] == ui[1][3]["cc.sid"]
+
+
+def test_switch_off_no_audio_slots(store, monkeypatch):  # noqa: F811
+    """开关关 / 不念：老行为，不登记任何录音；播放器没收下第一段：登记的也撤掉。"""
+    app = _App()
+    core = _core([app])
+    core._card_sync = False
+    core.dispatch_ui(PRE + _show(1) + S1, "u", timed=core.cards_timed(_msg("voice")))
+    assert len(app.pushed) == 1 and core._take_held_cards("u") is None and not card_timing._audio
+    core._card_sync = True
+    vc = _VC(route="")
+    _patch_vc(monkeypatch, vc)
+    core.dispatch_ui(PRE + _show(1) + S1, "u", timed=True)
+    assert _speak(core, _msg("voice"), "[warmly] 整条回复") == ""
+    assert not card_timing._audio and not card_timing._bound
+
+
+def test_show_template_optional_audio(store):  # noqa: F811
+    """show 模板：audio 可选、只收 cc-file://；补进去后快照带 AudioPlayer 且过 STRICT。"""
+    from closecrab.ui import a2ui, cards
+    c = cards.parse({"template": "show", "data": {"kind": "image", "title": "图 1", "src": "cc-file://ls0001aa"}})
+    assert "audio" not in c.data and _aud(cards.build_messages("ccui_x", c)) is None
+    bad = cards.parse({"template": "show", "data": {"kind": "image", "title": "图 1", "src": "cc-file://ls0001aa",
+                                                    "audio": "https://example.com/a.mp3"}})
+    assert "audio" not in bad.data
+    sid = store.create_ui_card(c)
+    seq = store.get(sid).seq
+    assert store.update_card_data(sid, {"audio": "cc-file://au-1", "audio_desc": "图 1"}) is not None
+    assert store.get(sid).seq == seq + 1
+    msgs, _meta = store.snapshot(sid)
+    assert a2ui.validate(msgs) is None and _aud(msgs)["url"] == "cc-file://au-1"
+    assert store.update_card_data(sid, {"audio": "cc-file://au-1", "audio_desc": "图 1"}) is None   # 没变化
+    t = cards.parse({"template": "show", "data": {"kind": "table", "title": "表", "columns": ["a"], "rows": [["1"]],
+                                                  "audio": "cc-file://au-2"}})
+    assert a2ui.validate(cards.build_messages("ccui_t", t)) is None and _aud(cards.build_messages("ccui_t", t))
+
+
+def test_sidecar_hands_section_audio_to_card(monkeypatch):
+    """播放器侧：合成完整（流水线 / 补完 / 老路）都交给 card_timing；没卡在等就不取 PCM。"""
+    import inspect
+    from closecrab.voice import discord_voice_sidecar as dvs
+    assert "_card_audio(job.fid, job.pcm)" in inspect.getsource(dvs._on_synth_done)
+    got, pulled = [], []
+    card_timing.want_audio("f1", lambda pcm: got.append(pcm))
+    dvs._card_audio("f2", lambda: pulled.append(1) or b"x")
+    assert pulled == []
+    dvs._card_audio("f1", lambda: b"pcm")
+    assert _wait(lambda: got == [b"pcm"]) and not card_timing.wants_audio("f1")

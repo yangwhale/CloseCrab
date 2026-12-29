@@ -22,6 +22,7 @@ import asyncio
 import logging
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
@@ -48,14 +49,18 @@ log = logging.getLogger("closecrab.core.bot")
 
 
 class _HeldCard:
-    """讲课分段里的一张 show 卡（`dispatch_ui` 建好、校验过、还没推）。`att`：配套 `<send-file id=…>` 的 att id。"""
+    """讲课分段里的一张 show 卡（`dispatch_ui` 建好、校验过、还没推）。`att`：配套 `<send-file id=…>` 的 att id。
 
-    def __init__(self, sid: str, att: str, target) -> None:  # noqa: ANN001
-        self.sid, self.att, self.target = sid, att, target
+    一张卡 ＝ 一节的开头；这一节的 TTS 合成完以后 `attach_audio` 把录音挂进卡里（原地更新同一个 surface）。"""
+
+    def __init__(self, sid: str, att: str, target, store=None) -> None:  # noqa: ANN001
+        self.sid, self.att, self.target, self.store = sid, att, target, store
         self.done = False
+        self.pushed = False          # 已经分段推出去了（之后补录音要重推一份快照）
+        self._lock = threading.Lock()
 
     def push(self, now: bool) -> None:
-        """先发配套附件那一行，再推卡。`now=True`（前一段刚播完）：卡片现在就记影子并推；
+        """先发配套附件那一行，再推卡。`now=True`（这一节要开始了）：卡片现在就记影子并推；
         `False`（退回老路）：卡片等这一轮回复进了影子再排在它后面（`push_ui`）。"""
         t = self.target
         if self.att and callable(getattr(t, "release_files", None)):
@@ -63,10 +68,66 @@ class _HeldCard:
                 t.release_files([self.att])
             except Exception:  # noqa: BLE001
                 log.warning("发卡片配套附件 %s 失败", self.att, exc_info=True)
-        if now:
-            t.push_ui_now(self.sid)
-        else:
-            t.push_ui(self.sid)
+        with self._lock:
+            if now:
+                t.push_ui_now(self.sid)
+                self.pushed = True
+            else:
+                t.push_ui(self.sid)
+
+    def attach_audio(self, fid: str, pcm: bytes) -> bool:
+        """【阻塞，后台线程】这一节（段 `fid`）的 TTS 合成完了：编成 m4a（跟气泡重播同一份编码）→ 存进 App 附件仓库
+        （att id 由 fid 派生，私有通道 `cc.file.get` 取）→ 卡片 `data` 补上 `audio` / `audio_desc` → 过 STRICT 校验 →
+        已经推出去的卡原地重推一份快照（还没推的等推的时候自然带上）。哪一步不成就算了，卡里只有图。"""
+        from closecrab.ui import a2ui
+        from closecrab.ui.store import get_store
+        from ..voice import app_files, livekit_out
+        aid = card_audio_id(fid)
+        if not aid or app_files.room_name() is None:
+            return False
+        store = self.store or get_store()
+        e = store.get(self.sid)
+        if e is None:
+            return False
+        title = str((e.spec.get("data") or {}).get("title") or "讲解")
+        data = livekit_out._encode_reply_m4a_bytes(pcm)  # noqa: SLF001
+        if not data:
+            log.info("卡片 %s 的录音没编出来（段 %s），卡里只有图", self.sid, fid)
+            return False
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="cc-card-audio-")
+        try:
+            path = os.path.join(tmp, f"{title}-讲解.m4a")
+            with open(path, "wb") as f:
+                f.write(data)
+            meta = app_files.import_file(path, src="bot", cap=title, att_id=aid)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if meta is None:
+            log.info("卡片 %s 的录音没存进附件仓库（段 %s），卡里只有图", self.sid, fid)
+            return False
+        with self._lock:
+            old = store.update_card_data(self.sid, {"audio": f"cc-file://{aid}", "audio_desc": title})
+            if old is None:
+                return False
+            snap = store.snapshot(self.sid)
+            err = a2ui.validate(snap[0]) if snap is not None else "没有快照"
+            if err:
+                log.error("卡片 %s 加录音后没通过 A2UI 校验，退回只有图: %s", self.sid, err)
+                store.restore_card_data(self.sid, old)
+                return False
+            log.info("卡片 %s 挂上这一节的录音 %s（段 %s，%d KB）%s", self.sid, aid, fid, len(data) // 1024,
+                     "，原地更新" if self.pushed else "，还没推，推的时候带上")
+            if self.pushed:
+                self.target.push_ui_now(self.sid)
+        return True
+
+
+def card_audio_id(fid: str) -> str:
+    """段 fid → 卡里那份录音在 App 附件仓库里的 att id（`app_files.valid_id`）。"""
+    aid = f"au-{fid}"[:64]
+    from ..voice import app_files
+    return aid if app_files.valid_id(aid) else ""
 
 
 class _SegPlan:
@@ -536,7 +597,8 @@ class BotCore:
 
     async def _speak_segments(self, msg: UnifiedMessage, plan: "_SegPlan", mode: str) -> Optional[str]:
         """讲课投屏分段（`closecrab/ui/card_timing.py`）：每段一个 fid，各自交给播放器（马上开始合成，后面的段在前面播的
-        时候就合成好），文字先不推；登记一条 `Chain`，播放器每段结束时按顺序放出「卡 k ＋ 段 k+1 的文字」。
+        时候就合成好），文字先不推；登记一条 `Chain`，播放器每段结束时按顺序放出「下一节的卡 ＋ 这一节的文字」。
+        一张卡 ＝ 一节的开头（第一张卡之前是前言段，不带卡）；每节的 TTS 合成完，录音挂进这一节的卡（`_HeldCard.attach_audio`）。
 
         返回 ``"player"``；播放器没收下第一段（没有语音出口）返回 None —— 调用方退回整段念、卡片走老路。"""
         from .speech import keep_tagged_paragraphs_for_tts, pick_reply_display, pick_reply_speech
@@ -583,6 +645,16 @@ class BotCore:
             else card_timing.Step(emit=(lambda c=x[1]: (setattr(c, "done", True), c.push(now=True))),
                                   label=f"卡 {x[1].sid}")
             for x in steps])
+        # 卡 ＝ 这一节的开头：紧跟在卡后面的那一段就是这一节的讲解，它合成完把录音挂进这张卡（卡后面紧跟着又是卡 /
+        # 这一节没字可念的，这张卡就没有录音）。交给播放器之前登记，合成再快也接得住。
+        audio_fids = []
+        for i, x in enumerate(steps):
+            if x[0] == "card" and i + 1 < len(steps) and steps[i + 1][0] == "seg":
+                fid_k = steps[i + 1][3]
+                card_timing.want_audio(fid_k, lambda pcm, c=x[1], f=fid_k: c.attach_audio(f, pcm))
+                audio_fids.append(fid_k)
+        # 前言段是空的（第一节就是卡）：卡先推出去，再开始讲
+        card_timing.lead(chain)
         # 2) 交给播放器：第一段不进播放器 ⇒ 整个退回老路
         for n, (_k, sp, dp, fid) in enumerate(segs):
             try:
@@ -594,6 +666,7 @@ class BotCore:
             if route != "player":
                 if n == 0:
                     card_timing.cancel(chain)
+                    card_timing.drop_audio(audio_fids)
                     return None
                 card_timing.finish(fid, "没进播放器")      # 文字照样按顺序出，只是没声音
         log.info("讲课分段：%d 段、%d 张卡，fid=%s", len(segs), len(plan.cards), [x[3] for x in segs])
@@ -1765,8 +1838,8 @@ class BotCore:
         - 接了 App 但官方 SDK 没装 / 卡片校验不过 ⇒ 文字版接在正文后面（降级，App 上不丢问题）。
         - `timed=True`（这一轮整段念、开关 `ui_card_sync` 开着）：讲课投屏分段 —— `template: show` 的 `<ui-card>`
           先建卡不推，正文在这些卡的位置切开，连同卡片按顺序挂到 `_held_cards`（`_SegPlan`）；`speak_reply` 把每段
-          各自交给播放器（各自一个 fid、一行、一段音频），卡片在前一段播完时推（`closecrab/ui/card_timing.py`）。
-          别的 `<ui-card>` 和 `<ask-form>` / `<confirm-action>` 照旧立刻推，不参与切段。
+          各自交给播放器（各自一个 fid、一行、一段音频），卡片是它后面那一节的开头：前一段播完、这一节开讲之前推，
+          这一节合成完录音挂进卡里（`closecrab/ui/card_timing.py`）。别的 `<ui-card>` 和 `<ask-form>` / `<confirm-action>` 照旧立刻推，不参与切段。
         一条回复里每个 `<ask-form>` / `<confirm-action>` / `<ui-card>` 各出一张卡（每种最多 MAX_CARDS_PER_REPLY 张；
         `<ui-card>` 模板不在白名单的整张丢掉、写日志，不举手）；
         能降级成 `<ask-user>` 的只有第一个简单单选，其余一律出卡片。
@@ -1846,7 +1919,7 @@ class BotCore:
                     if hold:
                         src = str((card.data or {}).get("src") or "")
                         att = src[len("cc-file://"):] if src.startswith("cc-file://") else ""
-                        held.append((tags.card_spans[i], _HeldCard(sid=sid, att=att, target=target)))
+                        held.append((tags.card_spans[i], _HeldCard(sid=sid, att=att, target=target, store=store)))
                     log.info("<ui-card> → 场景卡 %s（%s）%s", sid, card.template, "，讲课分段：等前一段播完再推" if hold else "")
                 elif target is not None:
                     out = (out + "\n\n" + ui_cards.text_version(card)).strip()
@@ -1965,7 +2038,7 @@ class BotCore:
             return "用法：/cardsync on | off | status"
         else:
             await self.refresh_card_sync(force=True)
-        state = ("开：语音回复按 show 卡分段，一段话一段音频一张卡依次发" if self.card_sync_enabled()
+        state = ("开：语音回复按 show 卡分段，每张卡是一节的开头，先出卡再念这一节，卡里挂这一节的录音" if self.card_sync_enabled()
                  else "关：卡片在回复一出来时一次推完")
         tail = "" if saved else "（没写进 Firestore，重启后会回到 Firestore 里的值）"
         return f"卡片同步 {state}{tail}"

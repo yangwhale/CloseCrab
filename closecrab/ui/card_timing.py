@@ -18,11 +18,17 @@ Chris 20:24：一段讲稿里插了两张卡，其实就是两节；虽然是一
 一段独立音频（能单独重听）、一张卡，依次发。所以不再估「念到第几个字」推卡（12-29 下午那一版），
 而是**每段各是一个 fid**（各自一行影子、一段 TTS、一份重播缓存），卡片挂在两段之间：
 
-    段 1 的文字（开头就发）→ 段 1 播完 → 卡 1（及配套附件行）→ 段 2 的文字 → 段 2 播完 → 卡 2 → 段 3 的文字 …
+    前言段的文字（开头就发）→ 前言播完 → 卡 1（及配套附件行）→ 第 1 节的文字 → 第 1 节播完 → 卡 2 → 第 2 节的文字 …
+
+**卡片在它那一节的开头**（Chris 21:34 拍板）：jarvis 写讲稿时把卡写在要讲它的那段话**前面**，一张卡 ＝ 一节的开头，
+卡后面到下一张卡（或正文结尾）之间的文字就是这一节的讲解；第一张卡之前的文字是前言段，不带卡。前言为空时开头的卡
+在第一段交给播放器之前就推（`lead`）：先出图，再开始讲。这一节的 TTS 合成完以后，音频存进 App 附件仓库
+（跟 `<send-file id=…>` 同一条私有通道），卡片原地更新、加一个 AudioPlayer（`cc-file://<音频 id>`）——
+回头翻聊天记录时，看图和听讲解在同一张卡里（`want_audio` / `audio_ready`）。
 
 `Chain` 就是这串步骤。BotCore（`_speak_segments`）把每段交给播放器（合成马上开始，后面几段在前面播的时候
 提前合成好），文字先不推，登记一条 `Chain`；播放器每段结束时调 `finish(fid)`，这里按顺序把能放的步骤放出去。
-影子里每行的 `oseq` 是第一次记的时候定的，步骤按顺序记，所以「段1、卡1、段2、卡2、段3」天然排好。
+影子里每行的 `oseq` 是第一次记的时候定的，步骤按顺序记，所以「前言、卡1、第1节、卡2、第2节」天然排好。
 
 **打断 / 跳过 / 停止**（`finish(..., stop=True)`）：返回这条回复后面还没播的段的 fid，播放器把它们标成跳过
 （`discord_voice_sidecar._finish_cards`）——它们不再出声，但轮到时照样 `finish`，文字、卡片、附件按顺序
@@ -168,6 +174,70 @@ def cancel(ch: Chain) -> None:
     _unbind(ch)
 
 
+def lead(ch: Chain) -> None:
+    """交给播放器**之前**调：开头那几张卡（前言段为空、第一节就是卡）先放出去 —— 先出图，再开始讲。
+    只放到第一段为止，第一段的文字等 `start`（播放器收下之后）。"""
+    with ch.lock:
+        while ch.cursor < len(ch.steps) and not ch.steps[ch.cursor].fid:
+            st = ch.steps[ch.cursor]
+            if not st.emitted:
+                _emit(st, "开头的卡")
+            ch.cursor += 1
+
+
+# ── 卡里挂这一节的录音（2026-12-29 21:34）──────────────────────────────────────
+#
+# 一张 show 卡 ＝ 一节的开头，卡后面那一段（它的 fid）就是这一节的讲解。这一段 TTS 合成完（播放器 / 合成流水线
+# 调 `audio_ready(fid, pcm)`）⇒ 调登记的回调：存进 App 附件仓库、原地更新卡片（加 AudioPlayer）。
+# 跟 `Chain` 分开存：被跳过的段 `finish` 早就到了、Chain 早注销了，合成却可能还没完 —— 合成完照样挂进卡里。
+# 没合成出来（失败 / barge-in 取消）就永远不调，卡里只有图。
+
+#: 登记后最多等这么久（秒）；过了就不要了
+AUDIO_KEEP_S = 60 * 60.0
+_audio: dict[str, tuple] = {}       # fid → (回调(pcm), 截止时刻 monotonic)
+
+
+def want_audio(fid: str, cb: Callable[[bytes], None]) -> None:
+    """这一段合成完把完整 PCM（48k / 立体声 / s16）交给 `cb`（在后台线程里调，阻塞没关系）。"""
+    import time
+    now = time.monotonic()
+    with _lock:
+        for f in [f for f, (_c, dl) in _audio.items() if dl < now]:
+            _audio.pop(f, None)
+        _audio[fid] = (cb, now + AUDIO_KEEP_S)
+
+
+def drop_audio(fids: list) -> None:
+    with _lock:
+        for f in fids or []:
+            _audio.pop(f, None)
+
+
+def wants_audio(fid: str) -> bool:
+    with _lock:
+        return bool(fid) and fid in _audio
+
+
+def audio_ready(fid: str, pcm: bytes) -> bool:
+    """【任意线程】这一段的完整音频合成好了。有卡在等就交给它（后台线程），返回 True；没有返回 False。只认第一次。"""
+    import time
+    if not fid or not pcm:
+        return False
+    with _lock:
+        got = _audio.pop(fid, None)
+    if got is None or got[1] < time.monotonic():
+        return False
+    cb = got[0]
+
+    def run() -> None:
+        try:
+            cb(pcm)
+        except Exception:  # noqa: BLE001
+            log.warning("讲课分段：段 %s 的录音挂进卡片失败", fid, exc_info=True)
+    threading.Thread(target=run, daemon=True, name=f"card-audio-{fid[:12]}").start()
+    return True
+
+
 def pending(fid: str) -> bool:
     with _lock:
         return fid in _bound
@@ -177,6 +247,7 @@ def reset_for_tests() -> None:
     with _lock:
         chs = list({id(c): c for c in _bound.values()}.values())
         _bound.clear()
+        _audio.clear()
     for c in chs:
         if c.timer is not None:
             c.timer.cancel()

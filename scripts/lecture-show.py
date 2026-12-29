@@ -34,7 +34,7 @@
   卡片用 `cc-file://<att id>` 引用同一份附件。**不生成任何 URL**。
 - App 还不认 `cc-file://` 时：卡上那块是占位，但 `<send-file>` 照样把图 / 动画作为普通附件发进聊天，照样看得到。
 
-stderr 打一行提示：口头带一句「我给你弹了张……」。
+stderr 打一行提示：卡片放在讲它的那段话之前（一张卡＝一节的开头），这一节开头口头带一句「我给你弹了张……」。
 """
 
 from __future__ import annotations
@@ -337,7 +337,8 @@ def show(html: str, eid: str) -> tuple[str, str]:
     card = card.replace("</", "<\\/")
     lines.append(f"<ui-card>{card}</ui-card>")
     say = {"image": "图", "video": "动画", "table": "表"}[hit["kind"]]
-    hint = f"口头带一句：我给你弹了张{say}（{title}）。卡片内容不用念。"
+    hint = (f"卡片放在讲这张{say}的那段话之前（一张卡＝一节的开头，卡后面到下一张卡的文字就是讲它的这一节）。"
+            f"这一节开头口头带一句：我给你弹了张{say}（{title}）。卡片内容不用念。")
     return "\n".join(lines), hint
 
 
