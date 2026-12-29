@@ -40,6 +40,9 @@ class UITags:
     confirms: list = field(default_factory=list)
     #: 每个 `<ui-card>` 的 JSON（同上，失败是 `str`）
     cards: list = field(default_factory=list)
+    #: 每个 `<ui-card>` **前面**的正文（剥掉卡片标签后的原文前缀，跟 `cards` 一一对应）——
+    #: 语音按位置推卡用（`closecrab/ui/card_timing.py`：卡片挂到念到它的那一批 TTS 上）
+    card_prefixes: list = field(default_factory=list)
 
     @property
     def found(self) -> bool:
@@ -71,6 +74,10 @@ def extract_ui_tags(text: str) -> UITags:
         nonlocal hit
         hit = True
         kind = m.group(1).lower()
+        if kind == "ui-card":
+            pre = text[:m.start()]
+            pre = _SINGLE.sub("", _PAIRED.sub("", pre))
+            out.card_prefixes.append(pre)
         {"ask-form": out.forms, "confirm-action": out.confirms, "ui-card": out.cards}[kind].append(_load(m.group(2)))
         return ""
 

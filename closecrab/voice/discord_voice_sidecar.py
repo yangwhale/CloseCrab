@@ -2482,6 +2482,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
         _note_unsynthesized(fid, job.text, f"合成失败：{job.reason}")
         livekit_out.publish_reply_turn(fid, job.seq, "none")
         _forget_job(job)
+        _finish_cards(fid, "合成失败")
         return
     # 缺字的段（被截断）不本地播：App 手上就算有文件也只是半截，要走直播流从断点接着合成（12-15）。
     local = bool(job.finished and job.complete and livekit_out.local_ready(fid))
@@ -2504,6 +2505,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
 
     _get_persistent_source()          # 先把 py-cord 那边唤醒，出口判在线要用
     playback.suppress_livekit(local)
+    card_task = _start_card_watch(job)
     try:
         outs = playback.outlets()
         wrote = 0
@@ -2599,6 +2601,57 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
             _current_reply_fid = ""
         playstate.STATE.end(fid)
         _forget_job(job)
+        _stop_card_watch(card_task, fid, "打断" if _tts_interrupted else "这段结束")
+
+
+# ── 卡片跟着播放进度弹出（`closecrab/ui/card_timing.py`，2026-12-29）────────────────────────
+#
+# 这段回复带了按播放时机推的 `<ui-card>`（BotCore 交给播放器前按 fid 登记）：播着的时候每 0.25 秒看一眼位置，
+# 到了卡片所在那一批的开头就推；这段不管怎么结束（播完 / 跳过 / 打断 / 搁置 / 合成失败），没推的一次推完。
+
+_CARD_TICK_S = 0.25
+
+
+async def _card_watch(job) -> None:  # noqa: ANN001
+    from closecrab.ui import card_timing
+    from . import playback
+    fid = job.fid
+    while card_timing.pending(fid):
+        try:
+            pr = playback.progress()
+            if pr and pr[3] == fid:
+                card_timing.tick(fid, float(pr[0] or 0.0), job)
+        except Exception:  # noqa: BLE001
+            log.debug("卡片按进度推失败 fid=%s", fid, exc_info=True)
+        await asyncio.sleep(_CARD_TICK_S)
+
+
+def _start_card_watch(job):  # noqa: ANN001, ANN202
+    try:
+        from closecrab.ui import card_timing
+        if not card_timing.pending(job.fid):
+            return None
+        return asyncio.get_running_loop().create_task(_card_watch(job))
+    except Exception:  # noqa: BLE001
+        log.debug("起卡片进度任务失败", exc_info=True)
+        return None
+
+
+def _stop_card_watch(task, fid: str, why: str) -> None:  # noqa: ANN001
+    if task is not None and not task.done():
+        task.cancel()
+    _finish_cards(fid, why)
+
+
+def _finish_cards(fid: str, why: str) -> None:
+    """这段不会再往下播了：挂着的卡一次推完（不丢）。"""
+    if not fid:
+        return
+    try:
+        from closecrab.ui import card_timing
+        card_timing.finish(fid, why)
+    except Exception:  # noqa: BLE001
+        log.debug("补推卡片失败 fid=%s", fid, exc_info=True)
 
 
 async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
@@ -3085,6 +3138,7 @@ def _drop_item(item) -> bool:  # noqa: ANN001
         return False
     _skip_fids.pop(item.fid, None)
     log.info("TTS 不播 fid=%s：%s（整段音频照样在 App 上，可重播）", item.fid, why)
+    _finish_cards(item.fid, "这段不播了")
     job = item.job
     try:
         from . import livekit_out
@@ -3533,8 +3587,10 @@ def _drain_speak_queue(reason: str = "") -> None:
     if _speak_queue is not None:
         while not _speak_queue.empty():
             try:
-                _speak_queue.get_nowait()
+                _it = _speak_queue.get_nowait()
                 dropped += 1
+                if getattr(_it, "fid", "") and getattr(_it, "is_reply", False):
+                    _finish_cards(_it.fid, "打断，队列清空")
             except asyncio.QueueEmpty:
                 break
     cancelled = _cancel_reply_jobs(reason or "barge-in")

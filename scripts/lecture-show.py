@@ -82,9 +82,55 @@ def _first_sentence(s: str) -> str:
     return (m.group(1) if m else s).strip()
 
 
+#: 标题里的装饰角标（「为什么」「主线」这类徽章、节号小标签）：不是标题正文，拼进来就成了「为什么为什么要投机解码」
+_HEAD_DECOR = "span.badge, span.tag, span.num, span.no, span.secno, span.kicker"
+
+
 def _section(el) -> str:  # noqa: ANN001
     h = el.find_previous(["h2", "h3"])
-    return _clip(_txt(h), 40) if h is not None else ""
+    if h is None:
+        return ""
+    h = h.__copy__()
+    for bad in h.select(_HEAD_DECOR):
+        bad.decompose()
+    return _clip(_txt(h), 40)
+
+
+#: 引用编号：`[I462]` / `[P12]` / `[I462, I467]`（角标 `sup.ref` 在 `_txt` 之前就删；这条兜住写成正文的）
+_REF_RE = re.compile(r"\[\s*[IP]\d+(?:\s*[,，、]\s*[IP]?\d+)*\s*\]")
+TABLE_CAP_MAX = 60
+
+
+def _last_sentence(s: str) -> str:
+    """一段话里最后一句（表格前紧挨着的那句，常是「下表按一张算：」）；去掉句末冒号。"""
+    s = " ".join((s or "").split())
+    parts = [x.strip() for x in re.split(r"(?<=[。！？!?；;])", s) if x.strip()]
+    last = parts[-1] if parts else ""
+    return re.sub(r"[：:，,\s]+$", "", last)
+
+
+def _drop_refs(s: str) -> str:
+    s = _REF_RE.sub("", s or "")
+    return re.sub(r"\s+([。！？!?；;，,：:])", r"\1", s)
+
+
+def _table_caption(tbl) -> str:  # noqa: ANN001
+    """表格的图注：有 `<caption>` 用它；没有就取表格前紧挨着的那一句短句。只要一句、≤ 60 字、不带引用编号。"""
+    cap_el = tbl.find("caption")
+    if cap_el is not None:
+        cap_el = cap_el.__copy__()
+        for bad in cap_el.select("sup.ref"):
+            bad.decompose()
+        cap = _first_sentence(_drop_refs(_txt(cap_el)))
+    else:
+        p = tbl.find_previous("p")
+        if p is None:
+            return ""
+        p = p.__copy__()
+        for bad in p.select("sup.ref, span.tag"):
+            bad.decompose()
+        cap = _last_sentence(_drop_refs(_txt(p)))
+    return _clip(cap, TABLE_CAP_MAX)
 
 
 def _short_section(sec: str) -> str:
@@ -133,11 +179,7 @@ def _elements(soup) -> list[dict]:  # noqa: ANN001
             if el.find_parent("figure") is not None:
                 continue
             tid = el.get("id") or f"tbl-{n_tbl}"
-            cap_el = el.find("caption")
-            cap = _txt(cap_el)
-            if not cap:
-                p = el.find_previous("p")
-                cap = _first_sentence(_txt(p)) if p is not None else ""
+            cap = _table_caption(el)
             out.append({"id": tid, "kind": "table", "el": el, "no": f"表 {n_tbl}", "caption": cap,
                         "section": _section(el)})
     return out

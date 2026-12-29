@@ -117,9 +117,12 @@ class BotCore:
         #: 它们结束时把这份按钮恢复回去；只有 Chris 自己的下一条消息才清（2026-12-19 22:22：
         #: tommy 的 inbox 回执一来，Chris 那边的选择按钮就被新一轮的空状态冲掉了）。
         self._open_ask: dict[str, tuple[str, list[str], list[str]]] = {}
-        #: user_key -> 这一轮 `<ask-form>` / `<confirm-action>` 的文字版（问题 ＋ 编号选项）。
-        #: 没有卡片的端（飞书）发完正文后取走补一条（`pop_pending_forms`）；App 看卡片，不看这个。
-        self._pending_forms: dict[str, list[str]] = {}
+        #: user_key -> 这一轮按播放时机推、还没交给播放器的 `<ui-card>`（`card_timing.HeldCard`）。
+        #: `speak_reply` 取走按 fid 登记；没人取（这一轮没念）就在 `_CARD_CLAIM_S` 秒后一次推完。
+        self._held_cards: dict[str, list] = {}
+        #: `bots/{name}.ui_card_sync`（卡片按播放时机推，默认开）的缓存和上次读的时刻（monotonic）
+        self._card_sync: bool = True
+        self._card_sync_at: float = 0.0
         # user_key -> asyncio.Lock (防并发 get_or_create)
         self._locks: dict[str, asyncio.Lock] = {}
         # user_key -> asyncio.Lock (整个 handle_message turn 串行化)
@@ -463,18 +466,21 @@ class BotCore:
         通道显示完回复再调它（飞书：回复卡片 patch 完之后），声音和画面的先后照旧。
         """
         from .speech import pick_reply_display, pick_reply_speech
+        # 这一轮按播放时机推的 `<ui-card>`（`dispatch_ui` 挂的）：跟着这段回复交给播放器；不念就一次推完。
+        cards = self._take_held_cards(msg.user_id)
         mode = speech if speech is not None else msg.metadata.get("speech")
         text = pick_reply_speech(result or "", mode)
         if not text:
+            self._release_cards(cards, "这一轮不念")
             return ""
         # 显示和念分两份（Chris 12-21 22:34：语音模式回复里的代码块 App 里一行都没有）：
         # 念的照旧过滤，推 App 的是跟飞书卡片同一份的完整回复，见 `pick_reply_display`。
         display = pick_reply_display(result or "", mode) or None
-        return await self.speak_text(text, user_key=msg.user_id, msg=msg, display=display)
+        return await self.speak_text(text, user_key=msg.user_id, msg=msg, display=display, cards=cards)
 
     async def speak_text(self, text: str, *, user_key: str = "",
                          msg: Optional[UnifiedMessage] = None,
-                         display: Optional[str] = None) -> str:
+                         display: Optional[str] = None, cards: Optional[list] = None) -> str:
         """念一段（正式回复那一档：带 fid，落盘可重播、上进度条、推 App）。
 
         原来是飞书的 `_send_voice_summary` 前半段，一个字没改：先滤（只念带情绪标签的段落，
@@ -489,9 +495,19 @@ class BotCore:
         from .speech import heard_live, keep_tagged_paragraphs_for_tts
         text = keep_tagged_paragraphs_for_tts(text)
         if not text or not text.strip():
+            self._release_cards(cards or [], "没有要念的字")
             return ""
         from ..voice.app_chat_shadow import new_line_body
         fid = new_line_body()  # 这次播报的 buffer 标识 (落盘 + 重播)；毫秒 ＋ 随机，同一毫秒两段不撞（S1）
+        # 带着按播放时机推的卡：交给播放器**之前**按 fid 登记（播放器收下后可能立刻开播）。
+        if cards:
+            try:
+                from closecrab.ui import card_timing
+                card_timing.bind(fid, cards)
+            except Exception:  # noqa: BLE001
+                log.warning("卡片按 fid 登记失败，一次推完", exc_info=True)
+                self._release_cards(cards, "登记失败")
+                cards = None
         # 这段回复属于哪一轮（`_handle_message_locked` 记在消息上）。不是某一轮的回复
         # （后台子 agent 跑完的回报、提示）就是空串 —— App 认作「不属于任何一轮」，不拿它去猜。
         turn_log = str((msg.metadata.get("turn_log") if msg is not None else "") or "")
@@ -505,6 +521,13 @@ class BotCore:
             log.debug("say_route 失败", exc_info=True)
         streaming = route == "player"
         zello_took = route == "zello"
+        if cards and not streaming:
+            # 没进统一播放器（没有语音出口在线 / 走了 Zello 独立路径）：没有播放进度可跟，一次推完
+            try:
+                from closecrab.ui import card_timing
+                card_timing.finish(fid, "没进播放器")
+            except Exception:  # noqa: BLE001
+                log.debug("补推卡片失败", exc_info=True)
         if zello_took:
             log.info("Voice summary via Zello (Discord offline, fid=%s)", fid)
         # 「播放器收下了」≠「有人听见了」—— 判据在 `speech.heard_live()` 里。
@@ -650,6 +673,21 @@ class BotCore:
                 log.info("[handle_message] 播放口令直通: %s (%.0fms)",
                          _pb_reply.action, (_t.monotonic() - _hm_t0) * 1000)
                 return _pb_reply
+
+        # `/cardsync on|off|status`：卡片按播放时机推的开关（飞书 / App 都从这里进来），不进模型、不出声。
+        if msg.channel_type != "web" and not msg.metadata.get("is_team_task"):
+            try:
+                _cs = await self._try_card_sync_command(msg.content)
+            except Exception:  # noqa: BLE001
+                log.warning("/cardsync 处理失败", exc_info=True)
+                _cs = None
+            if _cs is not None:
+                from closecrab.core.playback_commands import ControlReply
+                return ControlReply(_cs, action="cardsync", ok=True)
+        try:
+            await self.refresh_card_sync()
+        except Exception:  # noqa: BLE001
+            log.debug("刷新 ui_card_sync 失败", exc_info=True)
 
         log.info("[handle_message] 等 lock: user=%s channel=%s", user_key[:12], msg.channel_type)
         lock = await self._acquire_user_task_lock(user_key)
@@ -1095,7 +1133,8 @@ class BotCore:
                 _parsed.text, _parsed.summary, _parsed.options, _parsed.labels)
             # A2UI 卡片标签（`<ask-form>` / `<confirm-action>`）同一个出口剥：App 上推卡片，飞书拿文字版。
             # 写了 `<ask-form>` ⇒ 以它为准（`<ask-user>` 只留摘要不留按钮）；能降级的单选直接当 `<ask-user>`。
-            result, _ui_ask = self.dispatch_ui(result, user_key)
+            # 语音模式（整段念）下 `<ui-card>` 跟着念到的位置弹出（开关 `ui_card_sync`，见 `closecrab/ui/card_timing.py`）。
+            result, _ui_ask = self.dispatch_ui(result, user_key, timed=self.cards_timed(msg))
             if _ui_ask is not None:
                 _ask, _ask_opts, _ask_labels = _ui_ask
             if _ask:
@@ -1573,10 +1612,19 @@ class BotCore:
             if ok and target is None:
                 parsed = mark_undeliverable(parsed, "这个 bot 没接 App")
             elif ok:
-                files = [(f.path, f.caption, f.att_id) for f in ok]
-                fut = asyncio.ensure_future(target.send_files(user_key, files))
-                fut.add_done_callback(lambda f: f.cancelled() or (f.exception() and log.warning(
-                    "<send-file> 推给 App 失败: %s", f.exception())))
+                # 配套按播放时机推的卡片（`dispatch_ui` 挂着的 `cc-file://<id>`）：附件先拷进仓库，附件行等卡片到点再发
+                later = {c.att for c in self.__dict__.get("_held_cards", {}).get(user_key, []) if c.att}
+                files = [(f.path, f.caption, f.att_id) for f in ok if not (f.att_id and f.att_id in later)]
+                deferred = [(f.path, f.caption, f.att_id) for f in ok if f.att_id and f.att_id in later]
+                calls = []
+                if files:
+                    calls.append(target.send_files(user_key, files))
+                if deferred:
+                    calls.append(target.send_files(user_key, deferred, defer_line=True))
+                for coro in calls:
+                    fut = asyncio.ensure_future(coro)
+                    fut.add_done_callback(lambda f: f.cancelled() or (f.exception() and log.warning(
+                        "<send-file> 推给 App 失败: %s", f.exception())))
             log.info("<send-file>: %d 个，发 %d 个，拒 %s", len(parsed.files), len(parsed.ok_files),
                      [(f.name, f.reason) for f in parsed.files if not f.ok])
             return parsed.text
@@ -1585,15 +1633,19 @@ class BotCore:
             from .send_file import strip
             return strip(text or "")
 
-    def dispatch_ui(self, text: str, user_key: str = "") -> tuple[str, Optional[tuple[str, list[str], list[str]]]]:
+    def dispatch_ui(self, text: str, user_key: str = "", *,
+                    timed: bool = False) -> tuple[str, Optional[tuple[str, list[str], list[str]]]]:
         """剥 `<ask-form>` / `<confirm-action>` / `<ui-card>`（`closecrab/ui/`），返回 `(剥干净的文字, 举手覆盖)`。永远不抛。
 
         - App（有 `push_ui` 的通道，现在只有 LiveKit）：建卡、推 `cc.ui`。卡片内容**不进**正文，所以 TTS 不念。
-        - 飞书等：文字版（问题 ＋ 编号选项）记进 `_pending_forms`，通道发完正文后取走补一条。
+        - 飞书等没有卡片的端：**只收正文**，卡片标签照旧剥掉，不再补发文字版（Chris 12-29 18:31：飞书渲染不了这些卡）。
+          `<ask-user>` 的飞书原生按钮卡不受影响（能降级的单选照旧走它）。
         - 举手覆盖 `(摘要, 完整答案, 按钮字)`：有 `<ask-form>` 就是它的问题（锁屏 / 通知照常提醒「等你回话」）；
           能降级成 `<ask-user>` 的单选带上按钮，不能降级的不带按钮（选项在卡上）。没有表单 ⇒ None。
-        - 接了 App 但官方 SDK 没装 / 卡片校验不过 ⇒ 文字版接在正文后面（降级，不丢问题）。
-          没接 App ⇒ 只给飞书补文字版（不进正文，飞书语音模式也不会念它）。
+        - 接了 App 但官方 SDK 没装 / 卡片校验不过 ⇒ 文字版接在正文后面（降级，App 上不丢问题）。
+        - `timed=True`（这一轮要念、开关 `ui_card_sync` 开着）：`<ui-card>` 记进影子但先不推，算好它在正文里的位置
+          （`card_timing.anchor_chars`）挂到 `_held_cards`，`speak_reply` 交给播放器时按 fid 登记，语音念到它那一批才推。
+          `<ask-form>` / `<confirm-action>` 照旧立刻推（问题要马上能答）。
         一条回复里每个 `<ask-form>` / `<confirm-action>` / `<ui-card>` 各出一张卡（每种最多 MAX_CARDS_PER_REPLY 张；
         `<ui-card>` 模板不在白名单的整张丢掉、写日志，不举手）；
         能降级成 `<ask-user>` 的只有第一个简单单选，其余一律出卡片。
@@ -1605,11 +1657,10 @@ class BotCore:
             log.warning("卡片标签解析失败，原文照发", exc_info=True)
             return text, None
         if not tags.found:
-            self.__dict__.setdefault("_pending_forms", {}).pop(user_key, None)   # 每轮结尾覆盖（同 `_pending_ask`）
             return tags.text, None
         out = tags.text
         ask: Optional[tuple[str, list[str], list[str]]] = None
-        texts: list[str] = []
+        held: list = []
         try:
             from closecrab.ui import a2ui, ask_form, confirm
             from closecrab.ui.store import get_store
@@ -1634,57 +1685,177 @@ class BotCore:
                     continue
                 if ask is None:
                     ask = (form.q[:40], [], [])
-                texts.append(ask_form.text_version(form))
                 if can_card:
                     store = get_store(self.bot_name)
                     sid = store.create_ask_form(form)
                     if not self._push_ui_checked(target, sid, store):
-                        out = (out + "\n\n" + texts.pop()).strip()
+                        out = (out + "\n\n" + ask_form.text_version(form)).strip()
                     log.info("<ask-form> → 卡片 %s（%s）: %s", sid, form.type, form.q)
                 elif target is not None:      # 接了 App 但 SDK 不可用：文字版进正文，App 上也看得到
-                    out = (out + "\n\n" + texts.pop()).strip()
+                    out = (out + "\n\n" + ask_form.text_version(form)).strip()
             for raw in tags.confirms[:MAX_CARDS_PER_REPLY]:
                 try:
                     spec = confirm.parse(raw, self.bot_name)
                 except confirm.ConfirmError as e:
                     log.warning("<confirm-action> 写得不对，丢弃: %s", e)
                     continue
-                texts.append(confirm.text_version(spec))
                 if can_card:
                     store = get_store(self.bot_name)
                     sid = store.create_confirm(spec)
                     if not self._push_ui_checked(target, sid, store):
-                        out = (out + "\n\n" + texts.pop()).strip()
+                        out = (out + "\n\n" + confirm.text_version(spec)).strip()
                     log.info("<confirm-action> → 确认卡 %s（%s）", sid, spec.kind)
                 elif target is not None:
-                    out = (out + "\n\n" + texts.pop()).strip()
+                    out = (out + "\n\n" + confirm.text_version(spec)).strip()
             from closecrab.ui import cards as ui_cards
-            for raw in tags.cards[:MAX_CARDS_PER_REPLY]:
+            hold_ok = timed and callable(getattr(target, "release_ui", None))
+            for i, raw in enumerate(tags.cards[:MAX_CARDS_PER_REPLY]):
                 try:
                     card = ui_cards.parse(raw)
                 except ui_cards.CardError as e:
                     log.warning("<ui-card> 不认识或写得不对，整张丢弃: %s", e)
                     continue
-                texts.append(ui_cards.text_version(card))
                 if can_card:
                     store = get_store(self.bot_name)
                     sid = store.create_ui_card(card)
-                    if not self._push_ui_checked(target, sid, store):
-                        out = (out + "\n\n" + texts.pop()).strip()
-                    log.info("<ui-card> → 场景卡 %s（%s）", sid, card.template)
+                    hold = hold_ok
+                    if not self._push_ui_checked(target, sid, store, hold=hold):
+                        out = (out + "\n\n" + ui_cards.text_version(card)).strip()
+                        hold = False
+                    if hold:
+                        from closecrab.ui import card_timing
+                        pre = tags.card_prefixes[i] if i < len(tags.card_prefixes) else ""
+                        src = str((card.data or {}).get("src") or "")
+                        att = src[len("cc-file://"):] if src.startswith("cc-file://") else ""
+                        held.append(card_timing.HeldCard(
+                            sid=sid, anchor=card_timing.anchor_chars(pre), att=att,
+                            release=(lambda t=target, x=sid, a=att: self._release_card_on(t, x, a))))
+                    log.info("<ui-card> → 场景卡 %s（%s）%s", sid, card.template, "，等语音念到再推" if hold else "")
                 elif target is not None:
-                    out = (out + "\n\n" + texts.pop()).strip()
+                    out = (out + "\n\n" + ui_cards.text_version(card)).strip()
         except Exception:  # noqa: BLE001
             log.warning("卡片处理失败，只剥标签", exc_info=True)
-        pending = self.__dict__.setdefault("_pending_forms", {})
-        if texts:
-            pending[user_key] = texts
-        else:
-            pending.pop(user_key, None)
+        if held:
+            self._hold_cards(user_key, held)
         return out, ask
 
-    def _push_ui_checked(self, target, sid: str, store) -> bool:  # noqa: ANN001
-        """校验快照（官方 a2ui-core，STRICT）后交给通道推。校验不过返回 False（调用方退回文字版）。"""
+    #: 按播放时机推的卡最多等多久被 `speak_reply` 取走（秒）；这一轮没念（没进语音那条路）就到点一次推完
+    _CARD_CLAIM_S = 60.0
+
+    def _hold_cards(self, user_key: str, cards: list) -> None:
+        """这一轮的卡先挂着，等 `speak_reply` 取。上一轮没被取走的先一次推完（不丢）。"""
+        held = self.__dict__.setdefault("_held_cards", {})
+        old = held.pop(user_key, None)
+        if old:
+            self._release_cards(old, "下一轮的卡来了")
+        held[user_key] = cards
+
+        def _expire(uk=user_key, mine=cards) -> None:
+            if held.get(uk) is mine:
+                held.pop(uk, None)
+                self._release_cards(mine, "这一轮没念")
+        try:
+            asyncio.get_running_loop().call_later(self._CARD_CLAIM_S, _expire)
+        except RuntimeError:
+            pass
+
+    @staticmethod
+    def _release_card_on(target, sid: str, att: str) -> None:  # noqa: ANN001
+        """到点：先发配套附件那一行（`<send-file id=att>`），再推卡片。"""
+        if att and callable(getattr(target, "release_files", None)):
+            try:
+                target.release_files([att])
+            except Exception:  # noqa: BLE001
+                log.warning("发卡片配套附件 %s 失败", att, exc_info=True)
+        target.release_ui(sid)
+
+    def _take_held_cards(self, user_key: str) -> list:
+        return self.__dict__.setdefault("_held_cards", {}).pop(user_key, None) or []
+
+    @staticmethod
+    def _release_cards(cards: list, why: str) -> None:
+        for c in cards or []:
+            if getattr(c, "done", False):
+                continue
+            c.done = True
+            try:
+                c.release()
+                log.info("卡片 %s 一次推出（%s）", c.sid, why)
+            except Exception:  # noqa: BLE001
+                log.warning("推卡片 %s 失败", getattr(c, "sid", "?"), exc_info=True)
+
+    # ── 卡片按播放时机推的开关（`bots/{name}.ui_card_sync`，默认开；`/cardsync on|off|status`）──────
+
+    _CARD_SYNC_TTL = 60.0
+
+    def card_sync_enabled(self) -> bool:
+        return bool(self.__dict__.get("_card_sync", True))
+
+    def cards_timed(self, msg: UnifiedMessage) -> bool:
+        """这一轮的 `<ui-card>` 要不要跟着语音进度推：整段念的语音模式（`speech == voice`）且开关开着。
+        关着 / 不念 / 只念摘要 ⇒ 回复一出来一次推完（原来的行为）。"""
+        from .speech import SPEECH_VOICE
+        return bool(msg is not None and msg.metadata.get("speech") == SPEECH_VOICE and self.card_sync_enabled())
+
+    async def refresh_card_sync(self, force: bool = False) -> bool:
+        """隔 `_CARD_SYNC_TTL` 秒从 Firestore 读一次 `ui_card_sync`（运行时直接改 Firestore 也生效）。读不到保持原值。"""
+        now = time.monotonic()
+        if not force and now - float(self.__dict__.get("_card_sync_at", 0.0)) < self._CARD_SYNC_TTL \
+                and self.__dict__.get("_card_sync_at"):
+            return self.card_sync_enabled()
+        self._card_sync_at = now
+        db = getattr(self, "_db", None)
+        if db is None:
+            return self.card_sync_enabled()
+        try:
+            doc = await asyncio.to_thread(lambda: db.collection("bots").document(self.bot_name).get())
+            v = (doc.to_dict() or {}).get("ui_card_sync") if doc is not None and doc.exists else None
+            if isinstance(v, bool):
+                self._card_sync = v
+        except Exception as e:  # noqa: BLE001
+            log.debug("读 ui_card_sync 失败，保持 %s: %s", self.card_sync_enabled(), e)
+        return self.card_sync_enabled()
+
+    async def set_card_sync(self, on: bool) -> bool:
+        """切开关并写回 Firestore（重启后保持）。返回写没写成功（内存里的值总是先改）。"""
+        self._card_sync = bool(on)
+        self._card_sync_at = time.monotonic()
+        db = getattr(self, "_db", None)
+        if db is None:
+            return False
+        try:
+            await asyncio.to_thread(lambda: db.collection("bots").document(self.bot_name)
+                                    .set({"ui_card_sync": bool(on)}, merge=True))
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("写 ui_card_sync 失败: %s", e)
+            return False
+
+    async def _try_card_sync_command(self, content: str) -> Optional[str]:
+        """`/cardsync on|off|status`（飞书 / App 都从 `handle_message` 进来）。不是这条命令返回 None。"""
+        from .step_format import split_channel_header
+        _, body = split_channel_header(content or "")
+        parts = body.strip().split()
+        if not parts or parts[0].lower() != "/cardsync":
+            return None
+        arg = parts[1].lower() if len(parts) > 1 else "status"
+        saved = True
+        if arg in ("on", "开", "1", "true"):
+            saved = await self.set_card_sync(True)
+        elif arg in ("off", "关", "0", "false"):
+            saved = await self.set_card_sync(False)
+        elif arg != "status":
+            return "用法：/cardsync on | off | status"
+        else:
+            await self.refresh_card_sync(force=True)
+        state = ("开：语音回复里的卡片跟着念到的位置弹出" if self.card_sync_enabled()
+                 else "关：卡片在回复一出来时一次推完")
+        tail = "" if saved else "（没写进 Firestore，重启后会回到 Firestore 里的值）"
+        return f"卡片同步 {state}{tail}"
+
+    def _push_ui_checked(self, target, sid: str, store, *, hold: bool = False) -> bool:  # noqa: ANN001
+        """校验快照（官方 a2ui-core，STRICT）后交给通道推。校验不过返回 False（调用方退回文字版）。
+        `hold=True`：通道先记影子不推，等 `release_ui`。"""
         from closecrab.ui import a2ui
         snap = store.snapshot(sid)
         if snap is None:
@@ -1694,15 +1865,14 @@ class BotCore:
             log.error("卡片 %s 没通过 A2UI 校验，不推: %s", sid, err)
             return False
         try:
-            target.push_ui(sid)
+            if hold:
+                target.push_ui(sid, hold=True)
+            else:
+                target.push_ui(sid)
         except Exception:  # noqa: BLE001
             log.warning("推卡片 %s 失败", sid, exc_info=True)
             return False
         return True
-
-    def pop_pending_forms(self, user_key: str) -> list[str]:
-        """取走这一轮卡片的文字版（飞书发完正文后补发），取一次就没了。"""
-        return self.__dict__.setdefault("_pending_forms", {}).pop(user_key, None) or []
 
     def dispatch_react(self, text: str, msg: UnifiedMessage) -> str:
         """剥 `<react emoji="…"/>`，第一个白名单里的表情交给每个通道的 `react_to_user`（各自认这条用户消息：

@@ -78,6 +78,7 @@ App 进来的消息是**主人的身份**，等于替他给 bot 下指令。房�
 from __future__ import annotations
 
 import asyncio
+import threading
 import collections
 import json as _json
 import logging
@@ -1019,12 +1020,16 @@ class LiveKitChannel(Channel):
 
     # ── A2UI 卡片（`<ask-form>` / `<confirm-action>`，closecrab/ui/） ─────────────
 
-    def push_ui(self, sid: str) -> bool:
+    def push_ui(self, sid: str, hold: bool = False) -> bool:
         """【任意线程】BotCore 建好一张卡后调：等这一轮回复进了影子，再把卡片记成影子里的一行、经 `cc.ui` 推给所有 App
-        （`app_ui.enqueue_new_card`）。"""
+        （`app_ui.enqueue_new_card`）。`hold=True`：记影子但先不推，等 `release_ui`（语音念到它）。"""
         from ..ui.store import get_store
-        app_ui.enqueue_new_card(get_store(getattr(self._core, "bot_name", None)), sid)
+        app_ui.enqueue_new_card(get_store(getattr(self._core, "bot_name", None)), sid, held=hold)
         return True
+
+    def release_ui(self, sid: str) -> None:
+        """【任意线程】`push_ui(hold=True)` 的那张卡到点了（`closecrab/ui/card_timing.py`）。"""
+        app_ui.release(sid)
 
     async def _rpc_ui_action(self, data) -> str:  # noqa: ANN001
         """RPC `cc.ui.action`：App 在卡片上点了按钮。入参 `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?}`。
@@ -1962,9 +1967,11 @@ class LiveKitChannel(Channel):
         """这个 bot 接了 App（LiveKit 开着、附件仓库有房间）才发得出去。没连上也算：存进仓库和影子，App 回来补拉。"""
         return app_files.room_name() is not None
 
-    async def send_files(self, user_key: str, files: list) -> list:
+    async def send_files(self, user_key: str, files: list, defer_line: bool = False) -> list:
         """【BotCore 的 loop】BotCore 剥出来的 `<send-file>`（已过黑名单）：拷进附件仓库、记一行 `ccf-`、推给在线 App。
         `files` 是 `[(绝对路径, 说明[, 指定的 att id]), …]`（指定 id 的是讲课投屏，`<ui-card>` 用 `cc-file://<id>` 引用它）。
+        `defer_line=True`（配套的卡片要等语音念到才推，`closecrab/ui/card_timing.py`）：照样先拷进仓库（卡片到了
+        `cc.file.get` 立刻取得到），但 `ccf-` 那一行先不发，等 `release_files` —— 免得图比讲到它早出现在聊天里。
         返回登记成功的 atts（测试用）。"""
         loop = asyncio.get_running_loop()
         atts = []
@@ -1979,10 +1986,52 @@ class LiveKitChannel(Channel):
             atts.append(app_files.public_att(meta))
         if not atts:
             return []
+        if defer_line:
+            self._defer_att_lines(atts)
+            return atts
         seg = _seg_id("ccf")
         _publish_line(app_files.bot_line_text(atts), seg, source="app", atts=atts)
         log.info("<send-file> → App: %s", [a["name"] for a in atts])
         return atts
+
+    def _deferred(self) -> tuple:
+        d = self.__dict__.get("_att_defer")
+        if d is None:
+            d = self.__dict__.setdefault("_att_defer", (threading.Lock(), {}, set()))
+        return d          # (锁, att id → 已登记的 att, 已到点但还没登记完的 att id)
+
+    def _defer_att_lines(self, atts: list) -> None:
+        lock, parked, early = self._deferred()
+        now = []
+        with lock:
+            for a in atts:
+                aid = str(a.get("id") or "")
+                if aid in early:
+                    early.discard(aid)
+                    now.append(a)
+                else:
+                    parked[aid] = a
+        if now:
+            self._publish_att_line(now)
+
+    def release_files(self, att_ids: list) -> None:
+        """【任意线程】配套的卡片到点了：先发它的附件行（`ccf-`）。还没拷完的，拷完立刻发。"""
+        lock, parked, early = self._deferred()
+        now = []
+        with lock:
+            for aid in att_ids or []:
+                a = parked.pop(aid, None)
+                if a is not None:
+                    now.append(a)
+                elif aid:
+                    early.add(aid)
+        if now:
+            self._publish_att_line(now)
+
+    @staticmethod
+    def _publish_att_line(atts: list) -> None:
+        _publish_line(app_files.bot_line_text(atts), _seg_id("ccf"), source="app", atts=atts)
+        log.info("<send-file> → App（跟着卡片）: %s", [a["name"] for a in atts])
 
 
 def _post_content(text: str, attached_lines: list, suffix: str, now_hkt: str, quote_block: str = "") -> str:

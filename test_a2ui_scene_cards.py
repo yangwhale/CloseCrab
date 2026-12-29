@@ -272,9 +272,7 @@ def test_dispatch_three_cards_and_drop_unknown(store, caplog):  # noqa: F811
     assert out == "三张卡。" and ask is None                            # 卡片内容不进正文（TTS 不念）
     assert [store.get(s).spec["template"] for s in app.pushed] == ["bg_board", "lesson", "checklist"]
     assert any("gallery" in r.getMessage() for r in caplog.records)
-    texts = core.pop_pending_forms("u")                                 # 飞书拿文字版
-    assert len(texts) == 3 and texts[0].startswith("🤖 后台助手") and texts[1].startswith("📖 第 3 节")
-    assert texts[2].startswith("📝 购物清单")
+    assert not hasattr(core, "pop_pending_forms")                       # 飞书只收正文（12-29 18:31）
 
 
 def test_dispatch_without_sdk_falls_back_to_text(store, monkeypatch):  # noqa: F811

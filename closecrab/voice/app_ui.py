@@ -27,6 +27,10 @@
 直接记会让卡片排在问题上面。所以建卡后先挂着：下一行 bot 的话记进影子、安静 `QUIET_S` 秒后再记卡片行并推送；
 `MAX_WAIT_S` 秒还没等到（这一轮只有卡片没有字）就直接记。用户答完 / 确认 / 过期这类状态变化立刻改那一行。
 
+**按播放时机推**（2026-12-29，语音模式下的 `<ui-card>`，开关 `bots/{name}.ui_card_sync`）：建卡时 `held=True`，
+照上面的时机记进影子（`oseq` 跟着正文顺序），但先不推；语音念到它所在的那一批时 `release(sid)` —— 换个新 `seq`
+（`oseq` / `trev` 不变，App 按 `oseq` 仍排在原处）再经 `cc.ui` 推。到点在记影子之前（卡在第一批）就记的时候直接推。
+
 完整约定见 `docs/livekit-cross-end-contract.md` §5g，App 对接见 `docs/a2ui-app-handoff.md`。
 """
 
@@ -60,16 +64,22 @@ def row_ui(msgs: list, meta: dict) -> dict:
     return out
 
 
-def publish_card(store, sid: str) -> dict | None:  # noqa: ANN001
+def publish_card(store, sid: str, *, send: bool = True, bump: bool = False) -> dict | None:  # noqa: ANN001
     """【任意线程】按这张卡的当前状态改（或新记）它在影子里那一行，再经 `cc.ui` 推给房间里所有 App。返回影子行（没开影子时 None）。
 
     确认卡还没处理时顺手排一次「到期再推」：到点没人点，App 上的卡自己变成「已过期」。
+    `send=False`：只记影子不推（按播放时机推的卡先占好位置）；`bump=True`：内容没变也换个新 seq 再推（那张卡到点了）。
     """
     snap = store.snapshot(sid)
     if snap is None:
         return None
     msgs, meta = snap
     row = app_chat_shadow.record(meta["line"], "bot", "app", meta["text"], ui=row_ui(msgs, meta))
+    if bump:
+        row = app_chat_shadow.touch(meta["line"]) or row
+    if not send:
+        log.info("cc.ui %s %s 先记影子，等语音念到它再推", sid, meta["line"])
+        return row
     attrs = {"lk.segment_id": meta["line"], "cc.sid": sid, "cc.kind": meta["kind"], "cc.state": meta["state"],
              "cc.place": meta["place"], **({"cc.template": meta["template"]} if meta.get("template") else {}),
              **app_chat_shadow.line_attrs(row)}
@@ -109,18 +119,24 @@ def _schedule_expiry_push(store, sid: str, expires: float) -> None:  # noqa: ANN
 # ── 新卡排在这一轮回复之后 ─────────────────────────────────────────────────
 
 class _Sequencer:
+    """新卡等这一轮回复进了影子再记。按播放时机推的卡（`held`）记进影子但先不推，等 `release`。"""
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._pending: dict[str, Any] = {}          # sid → store
+        self._held: set[str] = set()                # 还没到点的卡（在 _pending 里 ＝ 还没记影子）
+        self._parked: dict[str, Any] = {}           # 已记影子、等到点再推：sid → store
         self._quiet: threading.Timer | None = None
         self._hooked = False
 
-    def enqueue(self, store, sid: str) -> None:  # noqa: ANN001
+    def enqueue(self, store, sid: str, held: bool = False) -> None:  # noqa: ANN001
         with self._lock:
             if not self._hooked:
                 app_chat_shadow.add_bot_line_listener(self._on_bot_line)
                 self._hooked = True
             self._pending[sid] = store
+            if held:
+                self._held.add(sid)
         t = threading.Timer(MAX_WAIT_S, self._flush, args=([sid],))
         t.daemon = True
         t.start()
@@ -138,12 +154,31 @@ class _Sequencer:
     def _flush(self, only: list | None = None) -> None:
         with self._lock:
             sids = [s for s in self._pending if only is None or s in only]
-            todo = [(s, self._pending.pop(s)) for s in sids]
-        for sid, store in todo:
+            todo = []
+            for s in sids:
+                held = s in self._held
+                self._held.discard(s)
+                st = self._pending.pop(s)
+                if held:
+                    self._parked[s] = st
+                todo.append((s, st, held))
+        for sid, store, held in todo:
             try:
-                publish_card(store, sid)
+                publish_card(store, sid, send=not held)
             except Exception:  # noqa: BLE001
                 log.warning("推卡片 %s 失败", sid, exc_info=True)
+
+    def release(self, sid: str) -> None:
+        """到点了：已记影子的换新 seq 再推；还没记影子的去掉「先不推」，记的时候直接推。"""
+        with self._lock:
+            store = self._parked.pop(sid, None)
+            if store is None:
+                self._held.discard(sid)
+                return
+        try:
+            publish_card(store, sid, bump=True)
+        except Exception:  # noqa: BLE001
+            log.warning("推卡片 %s 失败", sid, exc_info=True)
 
     def flush_all(self) -> None:
         self._flush()
@@ -152,9 +187,15 @@ class _Sequencer:
 _SEQ = _Sequencer()
 
 
-def enqueue_new_card(store, sid: str) -> None:  # noqa: ANN001
-    """【任意线程】新建的卡：等这一轮回复进了影子再记、再推（见模块文档）。"""
-    _SEQ.enqueue(store, sid)
+def enqueue_new_card(store, sid: str, held: bool = False) -> None:  # noqa: ANN001
+    """【任意线程】新建的卡：等这一轮回复进了影子再记、再推（见模块文档）。
+    `held=True`：记进影子（位置跟着正文）但先不推，等 `release(sid)`（语音念到它，`closecrab/ui/card_timing.py`）。"""
+    _SEQ.enqueue(store, sid, held)
+
+
+def release(sid: str) -> None:
+    """【任意线程】按播放时机推的卡到点了。"""
+    _SEQ.release(sid)
 
 
 def flush_pending_for_tests() -> None:

@@ -404,7 +404,7 @@ def _core(channels):
     return c
 
 
-def test_dispatch_ui_pushes_card_and_keeps_text_for_feishu(store):
+def test_dispatch_ui_pushes_card_no_text_for_feishu(store):
     app = _FakeApp()
     core = _core([object(), app])
     text = "两个都行，我推荐先做选项卡。\n<ask-form>" + json.dumps(MULTI, ensure_ascii=False) + "</ask-form>"
@@ -412,21 +412,18 @@ def test_dispatch_ui_pushes_card_and_keeps_text_for_feishu(store):
     assert out == "两个都行，我推荐先做选项卡。"                 # 正文（也是 TTS 念的）不带卡片
     assert ask == ("这周先做哪几个？", [], [])                   # 等你回话，但不出快捷按钮
     assert len(app.pushed) == 1 and store.get(app.pushed[0]).kind == "ask_form"
-    forms = core.pop_pending_forms("u1")
-    assert len(forms) == 1 and forms[0].startswith("❓ 这周先做哪几个？") and "1. 选项卡 — 先做升级版选项卡（推荐）" in forms[0]
-    assert core.pop_pending_forms("u1") == []
+    # 12-29 18:31 起飞书不补卡片文字版（渲染不了），只收正文
+    assert not hasattr(core, "pop_pending_forms")
 
 
 def test_dispatch_ui_degrade_confirm_and_no_app(store):
     core = _core([object()])                                     # 没有 App 通道（纯飞书）
     simple = {"q": "要不要压？", "type": "single", "options": ["压", "不压"]}
     out, ask = core.dispatch_ui("嗯 <ask-form>" + json.dumps(simple, ensure_ascii=False) + "</ask-form>", "u")
-    assert out == "嗯" and ask == ("要不要压？", ["压", "不压"], ["压", "不压"])
-    assert core.pop_pending_forms("u") == []                    # 降级的走 <ask-user> 按钮卡，不发文字版
+    assert out == "嗯" and ask == ("要不要压？", ["压", "不压"], ["压", "不压"])   # 降级的走飞书原生 <ask-user> 按钮卡
 
     out, ask = core.dispatch_ui('好 <confirm-action>{"kind":"restart_bot","what":"加载新代码"}</confirm-action>', "u")
-    assert out == "好" and ask is None
-    assert core.pop_pending_forms("u")[0].startswith("🔒 需要你确认：重启 bot（testbot）")
+    assert out == "好" and ask is None                           # 飞书只收正文，不补「🔒 需要你确认」文字版
     assert store._entries == {}                                  # 没有 App 就不建卡
 
     app = _FakeApp()
@@ -445,7 +442,6 @@ def test_dispatch_ui_falls_back_to_text_without_sdk(store, monkeypatch):
     monkeypatch.setattr(a2ui, "available", lambda: False)
     out, ask = core.dispatch_ui("问你 <ask-form>" + json.dumps(SLIDER, ensure_ascii=False) + "</ask-form>", "u")
     assert app.pushed == [] and out.startswith("问你\n\n❓ 压到多高？") and "范围 0–100%" in out
-    assert core.pop_pending_forms("u") == []                    # 已经在正文里了，不再补一遍
     assert ask == ("压到多高？", [], [])
 
 

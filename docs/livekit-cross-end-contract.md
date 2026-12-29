@@ -174,7 +174,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
 | `lk.chat` attributes `cc.gesture` / `cc.optl` | 客户端（AirPods 头部手势回答，2026-12-22 22:47） | `<房间名>-speaker` | 可缺。bot 在等回话（`cc.bot.state` 有 `wait` 和 ≥2 个 `opts`）时 App 武装 10 秒：点头发 `opts[0]`、摇头发 `opts[1]`，`cc.gesture`=`nod`/`shake`/`wobble`（12-23 加摆头：三选项时点头＝左、摆头＝中、摇头＝右；两选项时摇头＝右），`cc.optl`=对应按钮短标签；服务端照常交给 bot，并按中间提示那一档念「好，<短标签>」（`livekit._say_gesture_confirm`）。不带 ⇒ 跟原来一样 |
-| `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了）/`picked`（table 点了按钮））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`/`table`/`show`，12-29 第二、三批及讲课投屏，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
+| `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；**语音模式下的 `<ui-card>` 记影子后等语音念到它那一批才推**（§5g，开关 `ui_card_sync`）；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了）/`picked`（table 点了按钮））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`/`table`/`show`，12-29 第二、三批及讲课投屏，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
 | `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「📎 已发到 App」提示行都在；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 `lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
@@ -512,13 +512,31 @@ App 对接细节、怎么从历史行重建卡片、假数据见 [`a2ui-app-hand
 - **来源**：bot 在回复里写 `<ask-form>{JSON}</ask-form>`（② 选项卡：single / multi / slider / datetime）或
   `<confirm-action>{JSON}</confirm-action>`（③ 确认卡：`restart_bot` / `install_app`）。BotCore 统一出口剥掉标签
   （TTS 不念），建卡；同时 `cc.bot.state.wait` 置成问题（锁屏 / 通知照常提醒）。
-  简单单选（≤4 个、无补充、无跳过）直接降级成 `<ask-user>` 按钮，不出卡片。飞书等收到文字版（问题 ＋ 编号选项），打字回答。
+  简单单选（≤4 个、无补充、无跳过）直接降级成 `<ask-user>` 按钮，不出卡片。
+  **飞书等没有卡片的端只收正文**（2026-12-29 18:31 起不再补发卡片文字版，飞书渲染不了；`<ask-user>` 的飞书原生按钮卡照旧，`<send-file>` 附件照旧）。
 - **一张卡 ＝ 聊天影子里的一行**（Chris 12-29 11:36：卡片重启就没、在列表里沉底 —— 因为没进影子）：
   段 id `cck-<id 主体>`，side `bot`，source `app`，`text` 是文字版，字段 `ui` ＝ `{v:1, sid, kind, state, place, msgs}`。
   跟普通消息**同一套** `seq` / `oseq` / `trev` / `ts`：App 按 `oseq` 排序，卡片跟着别的消息一起往上走；
   `cc.history`（`since_seq` 增量 / `mode:"latest"` 翻页）原样带回，写进 Firestore、重启后照样在。**没有单独的补拉接口。**
 - **排在这一轮回复后面**：建卡时这一轮的回复往往还没进影子（语音回复等播放器收下才记），所以服务端先挂着，
   等下一行 bot 的话进了影子、安静 0.8 秒再记卡片行并推 `cc.ui`；20 秒没等到（这一轮只有卡片）就直接记。
+- **语音模式下 `<ui-card>` 跟着播放进度到达**（2026-12-29，Chris 18:28「一边讲一边把图发出来」；实验功能，开关见下）：
+  这一轮整段念（`speech = voice`）时，回复正文里每张 `<ui-card>` 照上一条的时机**记进影子**（`oseq` 按它在正文里的顺序，
+  排在这一轮回复 `ccr-` 后面），但 **`cc.ui` 先不推**；语音念到它所在的那一批 TTS（一批 ≤ 300 字，按批对齐、不精确到字）
+  开头时才推 —— 推的那一刻这一行换一个新 `seq`（`oseq` / `trev` / 内容不变），所以 App 增量补拉拿得到、位置仍在原处。
+  配套的 `<send-file id=X>`（卡片 `src` 是 `cc-file://X`）：文件**立刻**拷进附件仓库（`cc.file.get` 随时取得到），
+  但聊天里那一行 `ccf-` 等卡片到点时才发、紧挨在 `cc.ui` 前面。`<ask-form>` / `<confirm-action>` 不受影响，照旧立刻推。
+  - 怎么挂到批上：卡片前面的原文过一遍跟 TTS 同样的过滤（剥标签、丢代码块表格、去 markdown），数「能念出来的字」
+    （去掉情绪标签、标点、空白）；TTS 切批后每批也这么数，卡片挂到累计字数第一次超过它的那一批（正好在两批之间就挂后一批，
+    在全部文字之后就等这段播完）。合成流水线记着每批从第几秒开始（`SynthJob.piece_start_s`），播放位置（`playback.progress()`，
+    App 本地播时按服务端状态的钟）到了那一批开头前 0.3 秒就推，每 0.25 秒看一次。暂停时位置不动，卡片也不动。
+  - **兜底，卡片不会丢**：这段被打断 / 跳过 / 搁置 / 播完 / 合成失败 / 被清出队列时，没推的一次推完；没进播放器
+    （没有语音出口在线、走了 Zello）或这一轮不念（文字模式、只念摘要、关了开关）⇒ 回复一出来一次推完（原来的行为）；
+    挂了 60 秒还没交给播放器、或登记后 30 分钟还没推完 ⇒ 一次推完。App 不在线时卡片照样记进影子，`cc.history` 补得回来。
+  - 已知边界：App 在这段念到一半时**重连**，`cc.history` 会把还没到点的卡片行一起补回来（影子里早就有那一行）。
+  - **开关**：Firestore `bots/{name}.ui_card_sync`（bool，**缺省 ＝ 开**；BotCore 每 60 秒现读一次，直接改 Firestore 也生效）。
+    聊天命令 `/cardsync on|off|status`（飞书私聊、App 打字都认，在 BotCore `handle_message` 最前面拦，不进模型、不出声），
+    切换后写回 Firestore、重启后保持，回一句当前状态。关掉 ＝ 回到「回复一出来一次推完」。
 - **一张卡的生命周期**：记行、推 `cc.ui`（`open` / `pending`）→ 用户在任一台设备提交 → `cc.ui.action` → 服务端校验 →
   **改同一行**（`ui.state` / `ui.msgs` 换成只读一行结论，新 `seq` ＋ `trev`，`oseq` 不变）、推 `cc.ui` 给所有 App
   （另一台设备同步变只读）→ 那句人话作为用户的一行（`cca-` 前缀，影子 side=user）用 `lk.transcription` 发给所有 App →
@@ -597,7 +615,7 @@ bot 写 `<ui-card>{"template": "<名字>", "data": {…}}</ui-card>`；**组件�
 **媒体 URL**（`image` / `video` / `poster` / `audio`）：只收 `https`、默认端口、无账号，域名在白名单里
 （`upload.wikimedia.org`、`commons.wikimedia.org`、`config/global.cc_pages_url` 的域名），扩展名对得上
 （图 png/jpg/jpeg/gif/webp；视频 mp4/mov/m4v；音频 mp3 —— 官方 Swift 渲染器走 AVFoundation，webm / ogg 放不了）。
-不合格的那一块画成文字「（媒体不可用）」，URL 不下发。飞书收到文字版（各模板自己的 `text_version`），TTS 不念卡片。
+不合格的那一块画成文字「（媒体不可用）」，URL 不下发。飞书只收正文（12-29 18:31 起不再补文字版；`text_version` 只用于影子行 `text` 和 App 降级），TTS 不念卡片。
 （`show` 不走这条：它的媒体**只**收 `cc-file://`，任何 https 都当不合格，见 §5g-3。）
 
 ### 5g-3. 讲课投屏 `show` ＋ `cc-file://`（12-29）
@@ -621,7 +639,12 @@ jarvis 语音讲书时，讲到某张图 / 表 / 动画，跑 `scripts/lecture-s
 `cc-file://` 会画成占位图标。App 要把 `Image` / `Video` 的 `cc-file://<id>` 解析到 `CCFileStore` 的本地文件（没有就 `cc.file.get {id, variant:"full"}` 取）。
 
 **兜底**：同一条回复里的 `<send-file>` 无论如何都会把图 / 动画作为普通附件发进聊天（`ccf-` 行 ＋ `cc.line.atts` ＋ 缩略图），
-App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得到；没接 App 的通道（飞书）收到卡片文字版（标题 ＋ 图注 / markdown 表，不带 `cc-file`）。
+App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得到；没接 App 的通道（飞书）只收正文（12-29 18:31 起不补卡片文字版）。
+
+**按播放时机到达**（12-29 晚，§5g「语音模式下 `<ui-card>` 跟着播放进度到达」）：模型把这两段贴在**正文里讲到它的位置**
+（system prompt 已要求），语音念到那一批时附件行 `ccf-` 和 `cc.ui` 前后脚到；附件文件早就在仓库里，卡片到了 `cc.file.get` 立刻取得到。
+工具输出的图注（12-29 晚修）：表格图注只取一句（有 `<caption>` 用它的第一句，没有就取表格前紧挨着的那一句），≤ 60 字，去掉 `[I…]` / `[P…]` 引用编号；
+标题里的节名去掉 `h2` / `h3` 里的徽章 span（`badge` / `tag` / `num` …），不再出现「为什么为什么要投机解码」。
 
 ## 怎么选：RPC / 属性 / 数据消息
 

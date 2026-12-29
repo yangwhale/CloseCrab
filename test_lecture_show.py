@@ -84,7 +84,7 @@ def test_table(tool, tmp_path):
     assert "<send-file" not in out and "表" in hint
     d = _card(out)["data"]
     assert d["kind"] == "table" and len(d["columns"]) == 6 and len(d["rows"]) == 12
-    assert "15 行 × 8 列" in d["note"] and d["caption"] == "这张表是拿来对照的。"
+    assert "15 行 × 8 列" in d["note"] and d["caption"] == "第二句。"   # 表格前紧挨着的那一句
     c = cards.parse(_card(out))
     assert a2ui.validate(cards.build_messages("s", c)) is None
     assert _urls(out) == []
@@ -117,6 +117,38 @@ def test_figure_screenshot_offline(tool, tmp_path):
     d = _card(out)["data"]
     assert d["title"] == "图 1 · 一、先算账" and d["caption"] == "先看蓝块。"
     assert _urls(out) == [d["src"]]
+
+
+def _book2(tmp_path) -> str:
+    """表格前一大段带引用角标的正文（分词器 tbl-1 那种）、带 caption 的表、h2 里有徽章 span（投机解码那种）。"""
+    long_p = ("<p><b>为什么敢用大词表：一笔嵌入账</b> <span class=\"tag d\">推导</span> 训练时输入嵌入和输出层是同一张矩阵"
+              "<sup class=\"ref\">[<a class=\"ri\" href=\"http://x\" title=\"I462\">I462</a>]</sup>；"
+              "服务时才拆成两份 [P12]。下表按一张算：</p>")
+    html = f"""<!doctype html><html><head><meta charset="utf-8"></head><body>
+<h2><span class="badge">为什么</span>为什么要投机解码</h2>
+{long_p}
+<table><tr><th>a</th></tr><tr><td>1</td></tr></table>
+<p>{"很长" * 50}的一句话没有句号</p>
+<table><tr><th>b</th></tr><tr><td>2</td></tr></table>
+<table><caption>表 9　上下文对比 [I7]。第二句不要</caption><tr><th>c</th></tr><tr><td>3</td></tr></table>
+</body></html>"""
+    p = tmp_path / "book2.html"
+    p.write_text(html, encoding="utf-8")
+    return str(p)
+
+
+def test_table_caption_one_short_sentence_no_refs(tool, tmp_path):
+    els = {e["id"]: e for e in tool._elements(tool._soup(_book2(tmp_path)))}
+    assert els["tbl-1"]["caption"] == "下表按一张算"             # 只取紧挨表格的那一句，不抓整段、不带 [I462]
+    assert len(els["tbl-2"]["caption"]) <= tool.TABLE_CAP_MAX     # 没有短句也压到 60 字以内
+    assert els["tbl-3"]["caption"] == "表 9 上下文对比。"           # 有 caption 用 caption 的第一句，去掉 [I7]
+    assert all(not re.search(r"\[[IP]\d+", e["caption"]) for e in els.values())
+
+
+def test_section_title_skips_badge_span(tool, tmp_path):
+    els = tool._elements(tool._soup(_book2(tmp_path)))
+    assert els[0]["section"] == "为什么要投机解码"                # 不再是「为什么为什么要投机解码」
+    assert tool._title(els[0]) == "表 1 · 为什么要投机解码"
 
 
 def test_unknown_id(tool, tmp_path):

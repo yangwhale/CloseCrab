@@ -478,7 +478,7 @@ Card root
 [{"version": "1.0", "deleteSurface": {"surfaceId": "ccui_demo_table"}}, {"version": "1.0", "createSurface": {"surfaceId": "ccui_demo_table", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json", "components": [{"component": "Text", "id": "head", "text": "**三个方案对比**"}, {"component": "Text", "id": "h0", "text": "**方案**", "weight": 1.0}, {"component": "Text", "id": "h1", "text": "**延迟**", "weight": 1.0}, {"component": "Text", "id": "h2", "text": "**成本**", "weight": 1.0}, {"component": "Text", "id": "h3", "text": "**风险**", "weight": 1.0}, {"component": "Text", "id": "h4", "text": "**推荐**", "weight": 1.0}, {"component": "Row", "id": "hrow", "children": ["h0", "h1", "h2", "h3", "h4"], "align": "start"}, {"component": "Divider", "id": "hdiv"}, {"component": "Text", "id": "r0c0", "text": "A 全量重写", "weight": 1.0}, {"component": "Text", "id": "r0c1", "text": "120 ms", "weight": 1.0}, {"component": "Text", "id": "r0c2", "text": "高", "weight": 1.0}, {"component": "Text", "id": "r0c3", "text": "中", "weight": 1.0}, {"component": "Text", "id": "r0c4", "text": "—", "weight": 1.0}, {"component": "Row", "id": "row0", "children": ["r0c0", "r0c1", "r0c2", "r0c3", "r0c4"], "align": "start"}, {"component": "Divider", "id": "rdiv1"}, {"component": "Text", "id": "r1c0", "text": "⭐ **B 增量改造**", "weight": 1.0}, {"component": "Text", "id": "r1c1", "text": "**80 ms**", "weight": 1.0}, {"component": "Text", "id": "r1c2", "text": "**中**", "weight": 1.0}, {"component": "Text", "id": "r1c3", "text": "**低**", "weight": 1.0}, {"component": "Text", "id": "r1c4", "text": "**推荐**", "weight": 1.0}, {"component": "Row", "id": "row1", "children": ["r1c0", "r1c1", "r1c2", "r1c3", "r1c4"], "align": "start"}, {"component": "Divider", "id": "rdiv2"}, {"component": "Text", "id": "r2c0", "text": "C 外包", "weight": 1.0}, {"component": "Text", "id": "r2c1", "text": "200", "weight": 1.0}, {"component": "Text", "id": "r2c2", "text": "低", "weight": 1.0}, {"component": "Text", "id": "r2c3", "text": "高", "weight": 1.0}, {"component": "Text", "id": "r2c4", "text": "—", "weight": 1.0}, {"component": "Row", "id": "row2", "children": ["r2c0", "r2c1", "r2c2", "r2c3", "r2c4"], "align": "start"}, {"component": "Column", "id": "grid", "children": ["hrow", "hdiv", "row0", "rdiv1", "row1", "rdiv2", "row2"], "align": "stretch"}, {"component": "Text", "id": "note", "text": "B 改动最小、延迟最低。"}, {"component": "Text", "id": "done", "text": "已选：按 B 往下做", "variant": "caption"}, {"component": "Column", "id": "col", "children": ["head", "grid", "note", "done"]}, {"component": "Card", "id": "root", "child": "col"}], "dataModel": {}}}]
 ```
 
-文字版（飞书 / 影子行 `text`）：
+文字版（影子行 `text`；12-29 18:31 起飞书不再收文字版，只收正文）：
 
 ```
 📊 三个方案对比
@@ -577,4 +577,23 @@ App 当成功处理即可（别弹「没成功」）。讲课追问每次问题�
 - 动画卡能在卡里播放（循环、无声），放大看里也能播。
 - 表格卡：表头加粗、最多 12 行 × 6 列，超了有一行截断说明。
 - 断网重连 / 新装后 `cc.history` 补回的 show 卡仍能显示图（重新 `cc.file.get`）。
+
+### 13.5 卡片按语音播放时机到达（12-29 晚，契约 §5g；实验功能，`/cardsync on|off`，默认开）
+
+服务端已就绪（等 bot 统一重启后生效）。语音讲课时，一条回复里有好几张 `show` 卡，原来回复一出来就全推，现在**语音念到哪张推哪张**：
+
+- **`cc.ui` 的到达时机变了，格式一个字没变。** 一张卡的 `cc.oseq` 在回复刚出来时就定了（排在这段讲稿 `ccr-` 气泡后面、按正文顺序），
+  但 `cc.ui` 要等念到它才到 —— 所以**到达时它的 `cc.oseq` 往往比聊天里最新的几行还小**（这期间可能来了别的行）。
+  App 按 `cc.oseq` 插到对应位置即可（现在就是这么排的），**别按到达顺序追加到底部**。
+- 到点推时这一行换了新 `seq`（`trev` 不变）：App 如果已经有这一行（念到一半重连，`cc.history` 提前补回来了），同 `trev` 当成没变化即可。
+- 配套的图片附件行（`ccf-`）也是到点才发，紧挨在 `cc.ui` 前面；它是新行，`oseq` 在最底下。要折叠重复的附件气泡见 §13.2 第 4 条。
+- 不念的轮（文字模式）、开关关掉、没有语音出口：照旧回复一出来全推。打断 / 跳过 / 停止：剩下的卡一次推完。
+
+**需要 App 配合的（建议，tommy 定）**：
+
+1. **新卡到达时自动滚过去**：用户正跟着看（列表停在底部附近、最近几秒没手动往上翻）时，把新到的卡滚进可见区；
+   用户手动翻上去看历史时别抢滚动，可以在底部出一个「新图 ↓」的小提示。因为卡插在讲稿气泡后面而不是最底下，不滚的话很容易看不到。
+2. **到达时短暂高亮**（比如边框闪一下 / 淡入 1 秒），提示「讲到这张了」。
+3. 可选：讲稿气泡很长时，卡片插在气泡**后面**而不是正文中间（服务端目前一条回复只有一个 `ccr-` 行，没法把卡夹进文字中间）；
+   以后要做「卡片嵌在讲稿对应段落里」需要服务端给卡带上正文偏移，再定。
 
