@@ -8,9 +8,18 @@ Wants=network-online.target
 Type=simple
 User=ccnative
 Group=ccnative
-# root:root 0600 —— systemd 以 root 读完再降权，服务用户本身读不到这个文件
+# 不敏感项（信令地址、兜底房间名单、监听地址），install.sh 写，不含密钥
 EnvironmentFile=/etc/cc-native-token/token.env
+# 密钥：启动前以 root 用本机服务账号从 Secret Manager 现拉，渲染到 tmpfs（root 0600），
+# systemd 以 root 读完再降权，服务用户本身读不到这个文件。读不到就起不来，不回退旧文件。
+# 前面的 "-"：ExecStartPre 跑的时候文件还不存在，systemd 也会给它加载环境；
+# 真正的「缺了就不起」由渲染脚本的退出码保证（它失败 ExecStart 根本不会跑）。
+ExecStartPre=+/usr/local/sbin/lk-render-secrets native /run/cc-native-token/secrets.env
+EnvironmentFile=-/run/cc-native-token/secrets.env
 ExecStart=/usr/bin/python3 /opt/cc-native-token/token_server.py
+# 停止后 /run/cc-native-token 整个删掉
+RuntimeDirectory=cc-native-token
+RuntimeDirectoryMode=0700
 Restart=always
 RestartSec=3
 MemoryMax=128M

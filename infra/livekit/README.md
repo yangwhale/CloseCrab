@@ -17,6 +17,13 @@
 > 接电话的都是同一个默认助手，而三边日志全是绿的。
 > ⇒ **URL 只能有一个拼装者。** 现在归 `livekit_io.make_join_url()` 独家所有。
 
+> **生产上的 SFU 和 App 签票服务不走这里**（2026-12-30 起）：它们在 LiveKit 专机上，由
+> [`infra/lk-hk/install.sh`](../lk-hk/install.sh) 在**那台机器本机**装。密钥启动时由本机服务账号从
+> Secret Manager 现拉、渲染到 `/run`（tmpfs），`/etc` 下没有明文密钥，也不再需要别的机器读密钥再推过去。
+> 新机器复用只需两步：给它的服务账号开 `livekit-api-secret` / `livekit-native-secret` 的
+> `roles/secretmanager.secretAccessor`，再在本机跑安装脚本。详见 [`infra/lk-hk/README.md`](../lk-hk/README.md)
+> 「自给自足」一节。下面的 `install-livekit.sh` 流程（`config.yaml` 里写明文 `keys:`）只适用于自建的单机实验环境。
+
 四个组件（`sfu` / `frontend` / `agent` / `caddy`）**可以分散在不同机器上**，
 `scripts/install-livekit.sh --component <list>` 按组件装。
 

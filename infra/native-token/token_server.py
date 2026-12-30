@@ -28,7 +28,9 @@ Next.js 看到没有 ``X-CC-Entry: native`` 就当成 IAP 那条路、直接放�
 只用标准库（lk-hk 是 Debian 系统 Python，不往里 pip 装东西）。
 JWT 是 HS256 自己签，claims 的形状逐字段对齐 livekit-server-sdk（Node）
 签出来的那份：header 只有 ``alg``、``nbf`` 为 0、带一份全缺省值的 ``roomConfig``。
-配置全部来自环境变量（systemd EnvironmentFile，root 0600，不进 git）。
+配置全部来自环境变量（systemd EnvironmentFile）：不敏感项在 /etc/cc-native-token/token.env，
+密钥和 API key 由 ExecStartPre 的 lk-render-secrets 启动时从 Secret Manager 现拉、渲染到
+/run/cc-native-token/secrets.env（tmpfs，root 0600），见 infra/lk-hk/install.sh。
 """
 
 import base64
@@ -90,7 +92,7 @@ _ROOM_CONFIG_ALIASES = {
 # ── 房间名单：从 Firestore 里「打开了 LiveKit 的 bot」自动推出来，每分钟刷新 ──────
 #
 # Chris 12-09 16:5x：房间名 = bot 名。名单不再单独维护（原来的 config/livekit.allowed_rooms
-# 要手改、还要重跑 install.sh 才生效），改成按「哪些 bot 打开了 LiveKit」自动推。
+# 要手改、还要重跑安装脚本才生效），改成按「哪些 bot 打开了 LiveKit」自动推。
 # 新 bot 打开 LiveKit，最多一分钟后 App 里就出现；关掉就消失。
 #
 # 2026-12-12 起读的是 **LiveKit 自己的库 `livekit`** 的 `rooms/<房间名>`（各 bot 的语音客户端

@@ -1,0 +1,25 @@
+# LiveKit SFU 配置 —— LiveKit 专机。由 infra/lk-hk/install.sh 在本机没有
+# /etc/livekit/config.yaml 时渲染（__NODE_IP__ 来自 --node-ip）；已有就只做迁移、不覆盖。
+# 不含任何密钥：API key/secret 在启动时渲染到 /run/livekit/keys.yaml（见 key_file）。
+port: 7880
+bind_addresses: ["0.0.0.0"]
+log_level: info
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  use_external_ip: false
+  # 本机没有公网地址：UDP 媒体经区域直通 NLB 进来，候选地址报 NLB 的 IP；
+  # 回包源地址靠 iptables SNAT/DNAT 改成同一个 IP（见 infra/lk-hk/README.md）
+  node_ip: __NODE_IP__
+  # ICE lite：服务端只应答不主动发连通性检查，省保活包
+  use_ice_lite: true
+# 密钥由 lk-render-secrets 在 ExecStartPre 渲染（tmpfs，root 0600）。
+# livekit-server 要求这个文件 others 位为 0。
+key_file: /run/livekit/keys.yaml
+
+# 常驻房间：每个 bot 一个房间，永不销毁。
+# 10 年 = 315360000 秒；写 0 会被当成"用默认值"(300/20)，不是"不超时"。
+room:
+  empty_timeout: 315360000
+  departure_timeout: 315360000

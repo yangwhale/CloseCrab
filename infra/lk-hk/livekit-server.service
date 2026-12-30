@@ -1,10 +1,18 @@
 [Unit]
 Description=LiveKit SFU
+Documentation=https://github.com/yangwhale/CloseCrab/tree/main/infra/lk-hk
 After=network-online.target
 Wants=network-online.target
 
 [Service]
+# 启动前用本机服务账号从 Secret Manager 现拉 API secret，渲染到 /run/livekit/keys.yaml
+# （tmpfs，root 0600）；config.yaml 里只写 key_file 指向它，/etc 下没有明文密钥。
+# 读不到就起不来，不回退旧文件。见 infra/lk-hk/lk-render-secrets。
+ExecStartPre=+/usr/local/sbin/lk-render-secrets sfu /run/livekit/keys.yaml
 ExecStart=/usr/local/bin/livekit-server --config /etc/livekit/config.yaml
+# 停止后 /run/livekit 整个删掉，密钥不留
+RuntimeDirectory=livekit
+RuntimeDirectoryMode=0700
 Restart=always
 RestartSec=3
 LimitNOFILE=1048576

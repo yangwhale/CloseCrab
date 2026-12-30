@@ -25,8 +25,25 @@ GPU 机器**不用开任何入向端口**，可以待在 NAT / 别的 VPC 后面
 ## 二、装：按依赖顺序
 
 ### 1. LiveKit SFU
-已有。凭据放配置中心（url / api_key 在 Firestore `config/livekit`，api_secret 在 Secret Manager `livekit-api-secret`），**三处都要读到**：
+已有，跑在 LiveKit 专机上（SFU ＋ App 签票服务）。凭据放配置中心（url / api_key 在 Firestore `config/livekit`，
+api_secret 在 Secret Manager `livekit-api-secret`），**三处都要读到**：
 CloseCrab 的 livekit 通道、livekit-gemini-agent、数字人控制面。
+
+专机本身**自给自足**（2026-12-30 起）：启动时用本机服务账号从 Secret Manager 拉
+`livekit-api-secret` / `livekit-native-secret`，渲染到 `/run`（tmpfs），`/etc` 下没有明文密钥；
+不敏感项（API key、secret 名、信令地址）是本机静态文件。换机器/重建只需：
+
+```bash
+# 1. 给新机器的服务账号开两个 secret 的读权限
+for s in livekit-api-secret livekit-native-secret; do
+  gcloud secrets add-iam-policy-binding $s --project <项目> \
+    --member serviceAccount:<服务账号> --role roles/secretmanager.secretAccessor
+done
+# 2. 在新机器本机跑安装脚本（幂等）
+sudo CloseCrab/infra/lk-hk/install.sh --api-key <LiveKit API key> --node-ip <NLB IP>
+```
+
+网络层（负载均衡、NLB、iptables SNAT/DNAT、Caddy）另配，见 [`infra/lk-hk/README.md`](../infra/lk-hk/README.md)。
 
 ### 2. CloseCrab bot
 
