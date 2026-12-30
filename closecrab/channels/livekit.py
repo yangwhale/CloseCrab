@@ -102,6 +102,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("closecrab.channels.livekit")
 
+#: 启动批次号（参与者属性 `cc.boot`）：进程启动时的毫秒时刻，进程活着就不变。
+#: App 看到它变了 ＝ 服务端重启过，自己做一次「重连会做的事」（补拉 + 重挂接收），不用等用户挂断重连。
+BOOT_ATTR = "cc.boot"
+_BOOT_ID = str(int(time.time() * 1000))
+
 
 # ── 文字（`lk.chat`） ─────────────────────────────────────────────────────
 #
@@ -1077,8 +1082,9 @@ class LiveKitChannel(Channel):
 
     async def _publish_caps(self, room) -> None:  # noqa: ANN001
         try:
-            await room.local_participant.set_attributes({app_quote.CAPS_ATTR: app_quote.caps_value()})
-            log.info("能力属性已写: %s=%s", app_quote.CAPS_ATTR, app_quote.caps_value())
+            await room.local_participant.set_attributes({app_quote.CAPS_ATTR: app_quote.caps_value(),
+                                                         BOOT_ATTR: _BOOT_ID})
+            log.info("能力属性已写: %s=%s %s=%s", app_quote.CAPS_ATTR, app_quote.caps_value(), BOOT_ATTR, _BOOT_ID)
         except Exception as e:  # noqa: BLE001
             log.warning("写能力属性 %s 失败（新 App 会把引用折进正文，不丢）: %s", app_quote.CAPS_ATTR, e)
 

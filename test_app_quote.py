@@ -360,6 +360,7 @@ def test_caps_attribute_written_on_connect():
                 got.update(d)
         room = types.SimpleNamespace(local_participant=LP())
         _run(env.lk._publish_caps(room))
+        assert got.pop("cc.boot").isdigit()   # 启动批次号（2026-12-30），跟 cc.caps 同一次写
         assert got == {"cc.caps": '["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui"]'}   # a2ui：A2UI 卡片（2026-12-29，test_a2ui_livekit.py）；react：表情回应（2026-12-16，test_app_react.py）
         assert "quote" in json.loads(got[Q.CAPS_ATTR])
     finally:
