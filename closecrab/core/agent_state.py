@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .step_format import format_step, short_tu
 
@@ -456,9 +456,22 @@ class AgentState:
 
     # ── 出口 ──────────────────────────────────────────────────
 
-    def snapshot(self, now: Optional[float] = None) -> dict:
-        """给客户端看的一份。**字段短，因为要塞进参与者属性。**"""
+    def snapshot(self, now: Optional[float] = None,
+                 owner_of: Optional[Callable[[str], Optional[str]]] = None) -> dict:
+        """给客户端看的一份。**字段短，因为要塞进参与者属性。**
+
+        `owner_of`：子 agent 短钥匙 → 它的步骤记在哪一轮（`TurnStepStore.owner_of`），填 `tasks[].log`。
+        这里不碰 IO，由 BotCore 传进来；不传就是空串。
+        """
         now = time.time() if now is None else now
+
+        def _log(t: TaskView) -> str:
+            if owner_of is None or not t.is_subagent or not t.tool_use_id:
+                return ""
+            try:
+                return owner_of(short_tu(t.tool_use_id)) or ""
+            except Exception:  # noqa: BLE001 —— 查不到就当不知道，快照照发
+                return ""
         subs = [t for t in self.tasks.values() if t.is_subagent]
         bgs = [t for t in self.tasks.values() if not t.is_subagent]
         return {
@@ -501,6 +514,9 @@ class AgentState:
                     "n": t.tool_uses,
                     "last": t.last_step,
                     "par": short_tu(t.parent_tu),
+                    # 它的步骤记在哪一轮（2026-12-30）。App 本机没见过那一轮（重装 / 重开过）时
+                    # 拿它调 `cc.turn.steps`；空串＝不知道（后台命令、服务端内存里没有那一轮）。
+                    "log": _log(t),
                 }
                 for t in self.tasks.values()
             ],

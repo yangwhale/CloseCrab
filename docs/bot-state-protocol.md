@@ -92,6 +92,7 @@ turn 结束那一下必须立刻出去。被限掉的话屏幕会停在「还在
 | `n` | int | 已调几次工具（自己数 ＋ `task_progress.usage.tool_uses` 校准，取大的） |
 | `last` | string | 最新一步，原样那行（`🔍 Grep: /Nav…/`），截 80 |
 | `par` | string | 父 agent 的 `tu`（孙 agent 才有，主 agent 派的为空） |
+| `log` | string | 这个子 agent 的步骤记在哪一轮（日志 id，`TurnStepStore.owner_of`）。App 本机没见过那一轮（重装 / 重开过）时拿它调 `cc.turn.steps {log}`，再选 `tu` 那个 tab；空串＝不知道（后台命令，或服务端内存里没有那一轮，比如 bot 重启过）。Jetski 被重新点名的子 agent / swarm 成员会改挂到点名它的那一轮，`log` 跟着变。2026-12-30 加 |
 
 `tu` / `bg` / `n` / `last` / `par` 2026-12-14 加（步骤详情页分层导航，设计稿 ⑧）。
 

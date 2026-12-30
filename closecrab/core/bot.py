@@ -1091,7 +1091,7 @@ class BotCore:
         def _publish_bot_state() -> None:
             try:
                 from closecrab.voice.bot_voice_client import get_client
-                get_client().publish_state(agent_state.snapshot())
+                get_client().publish_state(self._state_snapshot(agent_state))
             except Exception:
                 # ⚠️ 状态显示坏了**绝不能**影响回答。这里吞掉是故意的，
                 #    但要留一行 debug —— 悄悄不发和「发了没人收」得分得开。
@@ -1126,6 +1126,14 @@ class BotCore:
                             _publish_bot_state()
                 except Exception:
                     log.debug("记子 agent 归属失败", exc_info=True)
+                # Jetski 重新点名的子 agent / swarm 成员挂到点名它的这一轮，跟新派的一样记一行派活（见 `_claim_resumed_sub`）
+                if d.get("_resumed"):
+                    try:
+                        _claim = self._claim_resumed_sub(d, turn_log_id)
+                        if _claim:
+                            await _emit_steps(*_claim)
+                    except Exception:
+                        log.debug("重新点名的子 agent 改挂这一轮失败", exc_info=True)
             _now = _time.monotonic()
             if _now - _status_last[0] >= 1.0:
                 _status_last[0] = _now
@@ -1778,7 +1786,7 @@ class BotCore:
             st.waiting_for = ask
             st.wait_options = list(_parsed.options)
             st.wait_labels = list(_parsed.labels)
-            get_client().publish_state(st.snapshot())
+            get_client().publish_state(self._state_snapshot(st))
             log.info("后台回复举手等用户: %s", ask)
         except Exception:
             log.debug("后台回复发「等你」状态失败", exc_info=True)
@@ -2262,6 +2270,47 @@ class BotCore:
         return target
 
     @staticmethod
+    def _state_snapshot(st) -> dict:  # noqa: ANN001
+        """`cc.bot.state` 那一份，`tasks[].log` 填每个子 agent 的步骤记在哪一轮（`TurnStepStore.owner_of`）。"""
+        from closecrab.core.turn_steps import get_store as _get_turn_store
+        return st.snapshot(owner_of=_get_turn_store().owner_of)
+
+    @staticmethod
+    def _claim_resumed_sub(d: dict, log_id: Optional[str]) -> Optional[tuple[dict, list[str]]]:
+        """Jetski 重新点名的子 agent / swarm 成员（`task_started` 带 `_resumed`，见 `jetski_subagents._reopen`）
+        改挂到点名它的那一轮 `log_id`。要改挂就返回一条合成的派活事件和它那一行，调用方照新派的子 agent 记
+        （`_record_sub_step` 把它记成这一轮的 spawn、发 `cc.bot.step.spawn`）；不用改挂返回 None。
+
+        原来它的步骤一直记回最早派它的那一轮：swarm 成员一晚上被点名几十次，每次干的活都堆在第一次那一轮里，
+        App 只有本机见过那一轮才点得开（`CCSidebarTasks.spawnLog`）。2026-12-30 17:58 hulk 重启前建的
+        gpu / infer / train / checker 在 17:33 被点名、记在 17:32 那一轮；App 17:54 重装后没见过那一轮，
+        四个都点不开，17:56 新加的 reader 正常。改挂以后 `owner_of` 新的轮次优先，它之后的步骤也记到这一轮。
+        同一轮里反复点名（成员停下又被叫醒）不再记 —— 已经挂在这一轮了。
+        """
+        from closecrab.core import step_format as _sf
+        from closecrab.core.turn_steps import get_store as _get_turn_store
+        if not log_id or d.get("type") != "system" or d.get("subtype") != "task_started":
+            return None
+        tu = str(d.get("tool_use_id") or d.get("task_id") or "")
+        kind = str(d.get("subagent_type") or "")
+        if not tu or not kind:
+            return None
+        store = _get_turn_store()
+        par = str(d.get("_parent_tu") or "")
+        # 孙 agent 跟着父亲走（`_record_sub_step` 也是按父亲认领的那一轮记）
+        target = store.owner_of(_sf.short_tu(par)) if par else log_id
+        if not target or store.owner_of(_sf.short_tu(tu)) == target:
+            return None
+        ev = {"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": tu, "name": "Agent",
+            "input": {"description": str(d.get("description") or "")[:80], "subagent_type": kind,
+                      "run_in_background": bool(d.get("is_backgrounded"))}}]}}
+        if par:
+            ev["parent_tool_use_id"] = par
+        lines = _sf.format_step(ev)
+        return (ev, lines) if lines else None
+
+    @staticmethod
     def _sub_step_owned(d: dict) -> bool:
         """主 agent 的事件，或者有一轮认领了它的子 agent 的事件。"""
         parent = d.get("parent_tool_use_id") or ""
@@ -2294,6 +2343,16 @@ class BotCore:
         （2026-12-14 晚 Chris 截图）。
         """
         self._feed_idle_state(d)
+        if d.get("_resumed"):
+            # 两轮之间被点名的（主 agent 收工后在公告板上点了它的名）：挂到上一轮，也就是点名它的那一轮。
+            try:
+                last = getattr(getattr(self, "_last_agent_state", None), "log", None)
+                claim = self._claim_resumed_sub(d, last)
+                if claim:
+                    self._record_sub_step(claim[0], claim[1], last)
+            except Exception:
+                log.debug("重新点名的子 agent 改挂上一轮失败", exc_info=True)
+            return
         if d.get("type") not in ("assistant", "user"):
             return
         try:
@@ -2343,7 +2402,7 @@ class BotCore:
                 return
             try:
                 from closecrab.voice.bot_voice_client import get_client
-                get_client().publish_state(st.snapshot())
+                get_client().publish_state(self._state_snapshot(st))
             except Exception:
                 log.debug("补发 bot 状态失败", exc_info=True)
         try:
@@ -2386,7 +2445,7 @@ class BotCore:
         self._idle_state_at = now
         try:
             from closecrab.voice.bot_voice_client import get_client
-            get_client().publish_state(st.snapshot())
+            get_client().publish_state(self._state_snapshot(st))
         except Exception:
             log.debug("两轮之间发 bot 状态失败", exc_info=True)
 
@@ -2418,7 +2477,7 @@ class BotCore:
                     state.title = title
                     if getattr(self, "_last_agent_state", None) is state:
                         from closecrab.voice.bot_voice_client import get_client
-                        get_client().publish_state(state.snapshot())
+                        get_client().publish_state(self._state_snapshot(state))
             except Exception:  # noqa: BLE001
                 log.debug("标题推状态失败", exc_info=True)
             if log_ref is not None:

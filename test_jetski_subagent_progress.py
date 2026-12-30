@@ -588,3 +588,134 @@ def test_broken_roster_is_ignored(rig):
     for bad in ('{"members": [1]}', "[]", '{"members": {"x": 1, "y": {"conversation_id": "../../etc"}}}', '{"mem'):
         p.write_text(bad)
         assert _poll_swarm(rig) == {}
+
+
+# ── 重启前建的 swarm 成员，重启后被点名：挂到点名它的那一轮（2026-12-30）──────────
+#
+# hulk 17:27 重启前建了 gpu / infer / train / checker。17:33 被点名，派活那一行记在 17:32 那一轮
+# （Firestore logs/c9jY2zFAMiCyxT3anMMw 的 steps 里有「🤖 Agent: checker / gpu / infer / train」），
+# 之后每次再被点名步骤都记回那一轮。App 17:54 重装后本机没有那一轮，四个箭头全灰
+# （「这一轮的步骤不在本机」）；17:56 新加的 reader 派在 17:55 那一轮，App 见过，正常。
+
+def _swarm_events(rig):
+    """读一次记录和名单，返回这次冒出来的事件（不喂状态机，交给 BotCore）。"""
+    rig.t += 1.0
+    out = []
+    for _ in range(2):
+        out += rig.watch.feed(JS.read_new(rig.watch.sources()), rig.t, JS.read_roster(*rig.watch.roster()))
+    return [dict(e, _polled=True) for e in out]
+
+
+@pytest.fixture
+def restarted(rig, monkeypatch):
+    """重启前建的成员 red：上个进程留下的步骤，新进程起来时只登记、不显示。"""
+    monkeypatch.setattr(TS, "_store", TS.TurnStepStore())
+    _roster(rig, red=A)
+    red = Log(rig.brain, A)
+    red.message(MAIN, "你是 swarm 的成员")
+    red.plan("上个进程里的活", ("run_command", {"CommandLine": "ls /old"}))
+    rig.watch = JS.SubagentWatch(rig.brain)
+    rig.watch.begin(MAIN)
+    assert _swarm_events(rig) == []
+    return rig, red
+
+
+def _park(rig, red):
+    """red 调 swarm_wait 停下，安静够久 ⇒ 在等。返回这期间冒出来的事件。"""
+    red.plan("", ("swarm_wait", {"since": 3}))
+    red.result("Waiting for a message that calls on you by name posted after #3.")
+    out = _swarm_events(rig)
+    rig.t += JS.QUIET_S + 1
+    return out + _swarm_events(rig)
+
+
+def test_left_over_member_resumed_in_a_later_turn_moves_to_that_turn(restarted):
+    from test_turn_steps import _turn
+    rig, red = restarted
+    sub = short_tu(JS._hash(A))
+
+    # 第 1 次点名（17:33）：上个进程留下的，当新成员立卡片，挂在这一轮
+    red.message(MAIN, "@red 写样章")
+    red.plan("", ("run_command", {"CommandLine": "pwd"}))
+    ev1 = _swarm_events(rig)
+    ev1 += _park(rig, red)
+    assert any(e.get("subtype") == "task_notification" and e.get("status") == "waiting" for e in ev1)
+    vc1, _, _ = _turn(ev1)
+    log1 = vc1.steps[0]["log"]
+    assert TS.get_store().owner_of(sub) == log1
+
+    # 第 2 次点名（17:56，另一轮）：走 `_reopen` 的 `_resumed`，要改挂到这一轮
+    rig.watch.begin(MAIN)
+    red.message(MAIN, "@red 写整本")
+    red.plan("", ("run_command", {"CommandLine": "make book"}))
+    ev2 = _swarm_events(rig)
+    assert any(e.get("_resumed") for e in ev2)
+    # 同一轮里停下又被叫醒：不再立第二张卡片
+    ev2 += _park(rig, red)
+    red.message(MAIN, "@red 再改一处")
+    red.plan("", ("run_command", {"CommandLine": "make fix"}))
+    ev2 += _swarm_events(rig)
+    assert sum(bool(e.get("_resumed")) for e in ev2) == 2
+    main = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "m1", "name": "swarm", "input": {"action": "post"}}]}}
+    vc2, _, _ = _turn([main] + ev2)
+    log2 = vc2.steps[0]["log"]
+    assert log2 != log1
+
+    store = TS.get_store()
+    assert store.owner_of(sub) == log2
+    p2 = store.page(log2)
+    assert [s["sub"] for s in p2["spawns"]] == [sub] and p2["spawns"][0]["desc"] == "red"
+    assert p2["steps"].count("🤖 Agent: red") == 1
+    rows2 = [ln for ln, s in zip(p2["steps"], p2["subs"]) if s == sub]
+    assert any("make book" in x for x in rows2) and any("make fix" in x for x in rows2)
+    # 第 1 次点名那一轮只留第 1 次的活
+    p1 = store.page(log1)
+    rows1 = [ln for ln, s in zip(p1["steps"], p1["subs"]) if s == sub]
+    assert any("pwd" in x for x in rows1) and not any("make" in x for x in rows1)
+    # App 实时收到这一轮的派活包，本机就有这一轮可点
+    assert [sp["sub"] for p in vc2.steps if p["log"] == log2 for sp in p.get("spawn", [])] == [sub]
+    # 快照里每个子 agent 带它的步骤记在哪一轮
+    last = [s for s in vc2.states if s.get("tasks")][-1]
+    (t,) = [t for t in last["tasks"] if t["tu"] == sub]
+    assert t["log"] == log2
+
+
+def test_left_over_member_resumed_between_turns_joins_the_last_turn(restarted):
+    """两轮之间被点名（主 agent 收工后在公告板上点名）：挂到上一轮。"""
+    rig, red = restarted
+    sub = short_tu(JS._hash(A))
+    store = TS.get_store()
+    core = BotCore.__new__(BotCore)
+    core._user_task_locks = {}
+
+    def turn(log_id):
+        st = core._last_agent_state = AgentState()
+        st.begin_turn(task="x")
+        st.log = log_id
+        store.begin(log_id)
+        st.end_turn()
+        return st
+
+    turn("log1")
+    red.message(MAIN, "@red 醒醒")                     # 第 1 次点名：当新成员立卡片
+    red.plan("", ("run_command", {"CommandLine": "pwd"}))
+    for ev in _swarm_events(rig) + _park(rig, red):
+        core._on_idle_sub_event(ev)
+    assert store.owner_of(sub) == "log1" and rig.watch._nodes[JS._hash(A)].waiting
+
+    st = turn("log2")
+    red.message(MAIN, "@red 再来")                     # 第 2 次点名：`_resumed`
+    red.plan("", ("run_command", {"CommandLine": "make again"}))
+    evs = _swarm_events(rig)
+    assert any(e.get("_resumed") for e in evs)
+    for ev in evs:
+        core._on_idle_sub_event(ev)
+    assert store.owner_of(sub) == "log2"
+    p2 = store.page("log2")
+    assert [s["sub"] for s in p2["spawns"]] == [sub]
+    rows = [ln for ln, s in zip(p2["steps"], p2["subs"]) if s == sub]
+    assert any("make again" in x for x in rows)
+    assert not any("make again" in x for x in store.page("log1")["steps"])
+    assert st.snapshot(owner_of=store.owner_of)["tasks"][0]["log"] == "log2"
+    assert st.snapshot()["tasks"][0]["log"] == ""       # 不传查法就是不知道
