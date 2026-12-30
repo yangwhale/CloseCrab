@@ -163,7 +163,7 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
   一句话理由：它装的是 MEMORY.md 的副本（同步脚本全量灌 memory 目录），
   而那批内容的索引本来就自动注入，要哪条直接 Read 更快 —— 近 7 天 query 0 次。
   省 8.5K cold start。架构文档仍在 docs/gbrain-integration.md
-- **Secrets**: 绝不硬编码 / 不进 git — Firestore 存 tokens，GKE 用 K8s Secret 挂载
+- **Secrets**: 绝不硬编码 / 不进 git — Firestore 存 tokens，GKE 用 K8s Secret 挂载；LiveKit 两把密钥在 Secret Manager（见下方 `config/livekit` 行），bot 身份要有这两个 secret 上的 `roles/secretmanager.secretAccessor`
 
 ## Firestore 数据结构
 | Collection | 用途 |
@@ -177,7 +177,7 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
 | `config/secrets` | deploy.sh 拉取的部署期 secrets |
 | `config/zello` | Zello 账号与频道配置（`zello_voice_sidecar.py`） |
 | **库 `livekit`** → `rooms/{room}` | **独立 database**，不在主库里。LiveKit 房间名单（bot、room、enabled、connected、host、last_seen），各 bot 的 `livekit_out` 启动时登记、每分钟心跳（`voice/livekit_registry.py`）；签发服务只读这个库。LiveKit 专机 lk-hk 的服务账号 `sa-livekit` 被 IAM 条件锁死只能读它，**主库对它 403** —— 别把主库的东西挪进来，也别给那台机器加回主库权限 |
-| `config/livekit` | LiveKit SFU 凭据（url / api_key / api_secret），全 bot 共享；`livekit_out.py` 读 |
+| `config/livekit` | LiveKit 不敏感配置（url / api_key / allowed_rooms），全 bot 共享；`livekit_out.py` 读。**两把密钥不在这里**：`api_secret` / `native_secret` 在 Secret Manager（`livekit-api-secret` / `livekit-native-secret`，2026-12-30 起），统一经 `closecrab/utils/secrets.py` 读，读不到不回退 Firestore |
 | `config/watch_sweep` / `config/inbox_sweep` | 两个清扫器的游标 |
 | `scheduled_jobs` | cron-tool 任务（job_id、target、fire_at、cron、message、status） |
 | `watch_tasks` | watch-task.py 长跑盯梢任务（name、interval、prompt、model、host） |

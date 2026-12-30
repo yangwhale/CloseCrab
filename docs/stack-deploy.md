@@ -25,7 +25,7 @@ GPU 机器**不用开任何入向端口**，可以待在 NAT / 别的 VPC 后面
 ## 二、装：按依赖顺序
 
 ### 1. LiveKit SFU
-已有。凭据（url / api_key / api_secret）放配置中心，**三处都要读到**：
+已有。凭据放配置中心（url / api_key 在 Firestore `config/livekit`，api_secret 在 Secret Manager `livekit-api-secret`），**三处都要读到**：
 CloseCrab 的 livekit 通道、livekit-gemini-agent、数字人控制面。
 
 ### 2. CloseCrab bot

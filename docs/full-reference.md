@@ -492,7 +492,7 @@ FIRESTORE_DATABASE=closecrab
 | `channels.feishu.log_chat_id` | — | 专门转发日志的群 |
 | `channels.feishu.voice_mode_users` | — | 这些 open_id 发来的消息按 voice 模式处理 |
 | `channels.zello.enabled` | — | Zello PTT 开关，`/zelloon` `/zellooff` 会改写它。账号在 `config/zello`（全 bot 共享） |
-| `channels.livekit.enabled` | — | LiveKit 房间输出开关，`/lkon` `/lkoff` 会改写它。凭据在 `config/livekit`（全 bot 共享，同一台 SFU 一对 key）；房间名默认 == bot 名 |
+| `channels.livekit.enabled` | — | LiveKit 房间输出开关，`/lkon` `/lkoff` 会改写它。url / api_key 在 `config/livekit`、api_secret 在 Secret Manager `livekit-api-secret`（全 bot 共享，同一台 SFU 一对 key）；房间名默认 == bot 名 |
 | `email` | — | 飞书企业邮件 |
 | `team` | — | 团队配置 |
 | `inbox` | — | Inbox 通信 |

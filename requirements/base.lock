@@ -35,9 +35,11 @@ google-api-core==2.30.3
 google-auth==2.58.0
 google-cloud-core==2.5.1
 google-cloud-firestore==2.27.0
+google-cloud-secret-manager==2.34.0
 google-cloud-speech==2.38.0
 google-genai==2.22.0
 googleapis-common-protos==1.74.0
+grpc-google-iam-v1==0.14.5
 grpcio==1.80.0
 h11==0.16.0
 httpcore==1.0.9

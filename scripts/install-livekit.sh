@@ -14,9 +14,11 @@
 #    这俩天然分居。老版本在非 SFU 机器上直接跑不起来 —— 它读本机
 #    ~/livekit-server/.api_key，那台机器上根本没有这个文件。
 #
-# 2. **key/secret 的唯一真相是 Firestore `config/livekit`**，不是某台机器上
-#    的文件。sfu 组件生成后发布上去，frontend / agent 从那里拉。bot 侧
-#    (closecrab/voice/livekit_out.py) 本来就读这里，现在部署侧跟它对齐了。
+# 2. **key/secret 的唯一真相在云端**，不是某台机器上的文件：url / api_key 在
+#    Firestore `config/livekit`，api_secret / native_secret 在 Secret Manager
+#    （livekit-api-secret / livekit-native-secret，2026-12-30 从 Firestore 挪过去）。
+#    sfu 组件生成后发布上去，frontend / agent 从那里拉。bot 侧
+#    (closecrab/voice/livekit_out.py) 读的是同一份。
 #
 # ── 四个组件 ────────────────────────────────────────────────────────
 #   sfu       livekit-server 二进制 + /etc/livekit/config.yaml + systemd unit
@@ -98,7 +100,7 @@ usage() {
 
 操作 (互斥, 默认 install):
   --refresh-templates  只重渲染配置/unit, 不重装二进制、不动 key
-  --rotate-keys        生成新 API key/secret 并发布到 Firestore (要重启所有 voice bot)
+  --rotate-keys        生成新 API key/secret 并发布 (key→Firestore, secret→Secret Manager; 要重启所有 voice bot)
   --check              只体检, 不改任何东西 (退出码 0=全绿, 1=有问题)
   --uninstall          停服务 + 删 unit + 删本组件装的二进制
 
@@ -240,14 +242,18 @@ dns_check() {
 
 unit_state() { systemctl is-active "$1" 2>/dev/null || echo "absent"; }
 
-# ── Firestore config/livekit 是 key/secret 的唯一真相 ─────────────────
+# ── Firestore config/livekit + Secret Manager 是 key/secret 的唯一真相 ──
 #
 # 为什么不放本机文件: frontend 和 agent 常常跟 SFU 不在一台机器上, 它们需要
 # 同一对 key 才能签 JWT / 注册 worker. 靠人肉 scp 那对值, 迟早出现「某台机器
 # 上还是旧 key」—— 表现是那一路静默连不上, 两边日志全绿.
 #
-# 三个字段: url (SFU 内网 ws 地址) / api_key / api_secret.
-# closecrab/voice/livekit_out.py 读的就是这个文档, 部署侧现在跟它同源.
+# Firestore config/livekit: url (SFU ws 地址) / api_key / allowed_rooms —— 不敏感.
+# Secret Manager: livekit-api-secret / livekit-native-secret —— 两把密钥.
+# 主库的读者远比需要密钥的人多, Secret Manager 可以按 secret 单独授权.
+# closecrab/voice/livekit_out.py 读的是同一份, 部署侧跟它同源.
+# 项目 / secret 名可用 CLOSECRAB_SECRETS_PROJECT / CLOSECRAB_LIVEKIT_API_SECRET_NAME /
+# CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME 覆盖 (跟 closecrab/utils/secrets.py 同一套).
 
 LK_API_KEY=""; LK_API_SECRET=""; LK_URL=""; LK_NATIVE_SECRET=""; FS_ALLOWED_ROOMS=""
 
@@ -284,11 +290,54 @@ _fs_doc_url() {
     echo "https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT}/databases/${FIRESTORE_DATABASE}/documents/config/livekit"
 }
 
+_sm_project() { echo "${CLOSECRAB_SECRETS_PROJECT:-$FIRESTORE_PROJECT}"; }
+_sm_api_name() { echo "${CLOSECRAB_LIVEKIT_API_SECRET_NAME:-livekit-api-secret}"; }
+_sm_native_name() { echo "${CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME:-livekit-native-secret}"; }
+
+# 读 Secret Manager latest 版本, 值打到 stdout (调用方用 $(...) 接, 不回显).
+# 不存在 (404) 输出空串 —— 首次安装的正常路径; 其他错误 (403 等) 直接停,
+# **不回退 Firestore**: 回退会把「权限没配好」藏成一条照常能用的连接.
+sm_access() {
+    local name="$1" body code
+    body="$(curl -s -m 20 -w '\n%{http_code}' -H "Authorization: Bearer $FS_TOKEN" \
+        "https://secretmanager.googleapis.com/v1/projects/$(_sm_project)/secrets/${name}/versions/latest:access" || true)"
+    code="${body##*$'\n'}"
+    case "$code" in
+        200) SM_BODY="${body%$'\n'*}" python3 -c '
+import base64, json, os
+print(base64.b64decode(json.loads(os.environ["SM_BODY"])["payload"]["data"]).decode().strip())' ;;
+        404) echo "" ;;
+        *)   echo "读 Secret Manager ${name} 失败 (HTTP $code)" >&2; return 1 ;;
+    esac
+}
+
+# 往 Secret Manager 加一个新版本 (secret 不存在先建). 值从环境变量 SM_VALUE 进,
+# 经 stdin 交给 curl —— 不上命令行参数.
+sm_put() {
+    local name="$1" base code
+    base="https://secretmanager.googleapis.com/v1/projects/$(_sm_project)/secrets"
+    code="$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $FS_TOKEN" "$base/$name" || true)"
+    if [[ "$code" == 404 ]]; then
+        code="$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST "$base?secretId=$name" \
+            -H "Authorization: Bearer $FS_TOKEN" -H "Content-Type: application/json" \
+            -d '{"replication":{"automatic":{}}}' || true)"
+        [[ "$code" == 200 ]] || die "建 Secret Manager ${name} 失败 (HTTP $code)"
+    elif [[ "$code" != 200 ]]; then
+        die "查 Secret Manager ${name} 失败 (HTTP $code)"
+    fi
+    code="$(python3 -c '
+import base64, json, os
+print(json.dumps({"payload": {"data": base64.b64encode(os.environ["SM_VALUE"].encode()).decode()}}))' \
+        | curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST "$base/$name:addVersion" \
+            -H "Authorization: Bearer $FS_TOKEN" -H "Content-Type: application/json" -d @- || true)"
+    [[ "$code" == 200 ]] || die "写 Secret Manager ${name} 失败 (HTTP $code)"
+}
+
 fs_get_keys() {
     fs_bootstrap
     local body
     body="$(curl -s -m 20 -H "Authorization: Bearer $FS_TOKEN" "$(_fs_doc_url)" || true)"
-    # 文档不存在时 Firestore 回 404 JSON, 下面解析成三个空串 —— 那是 sfu 首次
+    # 文档不存在时 Firestore 回 404 JSON, 下面解析成空串 —— 那是 sfu 首次
     # 安装的正常路径 (随后会生成并 fs_put_keys). 拿不到 key 该不该停由调用方
     # 决定: need_keys 停, sfu 不停.
     local out
@@ -298,43 +347,42 @@ try:
     f = (json.loads(os.environ["FS_BODY"]) or {}).get("fields", {})
 except Exception:
     f = {}
-for k in ("api_key", "api_secret", "url", "native_secret", "allowed_rooms"):
+for k in ("api_key", "url", "allowed_rooms"):
     print(f.get(k, {}).get("stringValue", ""))
 ' 2>/dev/null || true)"
     LK_API_KEY="$(echo "$out"       | sed -n 1p)"
-    LK_API_SECRET="$(echo "$out"    | sed -n 2p)"
-    LK_URL="$(echo "$out"           | sed -n 3p)"
-    LK_NATIVE_SECRET="$(echo "$out" | sed -n 4p)"
-    FS_ALLOWED_ROOMS="$(echo "$out" | sed -n 5p)"
+    LK_URL="$(echo "$out"           | sed -n 2p)"
+    FS_ALLOWED_ROOMS="$(echo "$out" | sed -n 3p)"
+    LK_API_SECRET="$(sm_access "$(_sm_api_name)")" || die "api_secret 读不到 (见上一行), 不回退 Firestore"
+    LK_NATIVE_SECRET="$(sm_access "$(_sm_native_name)")" || die "native_secret 读不到 (见上一行), 不回退 Firestore"
 }
 
 fs_put_keys() {
     fs_bootstrap
-    # updateMask 列出这三个字段 == SDK 的 merge=True: 只动这三个,
-    # 同一个文档里别人加的字段原样留着.
+    # updateMask 列出这两个字段 == SDK 的 merge=True: 只动这两个,
+    # 同一个文档里别人加的字段原样留着. 两把密钥另写 Secret Manager.
     local url; url="$(_fs_doc_url)"
-    url+="?updateMask.fieldPaths=api_key&updateMask.fieldPaths=api_secret&updateMask.fieldPaths=url"
-    url+="&updateMask.fieldPaths=native_secret"
+    url+="?updateMask.fieldPaths=api_key&updateMask.fieldPaths=url"
     local payload
-    payload="$(LK_K="$LK_API_KEY" LK_S="$LK_API_SECRET" LK_U="$LK_URL" LK_N="$LK_NATIVE_SECRET" python3 -c '
+    payload="$(LK_K="$LK_API_KEY" LK_U="$LK_URL" python3 -c '
 import json, os
 print(json.dumps({"fields": {
     "api_key":    {"stringValue": os.environ["LK_K"]},
-    "api_secret": {"stringValue": os.environ["LK_S"]},
     "url":        {"stringValue": os.environ["LK_U"]},
-    "native_secret": {"stringValue": os.environ["LK_N"]},
 }}))')"
     local code
     code="$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X PATCH "$url" \
         -H "Authorization: Bearer $FS_TOKEN" -H "Content-Type: application/json" \
         -d "$payload" || true)"
     [[ "$code" == 200 ]] || die "写 Firestore config/livekit 失败 (HTTP $code)"
-    log "  已发布到 Firestore config/livekit (key 前缀 ${LK_API_KEY:0:8}…)"
+    SM_VALUE="$LK_API_SECRET" sm_put "$(_sm_api_name)"
+    SM_VALUE="$LK_NATIVE_SECRET" sm_put "$(_sm_native_name)"
+    log "  已发布: api_key/url → Firestore config/livekit, 两把密钥 → Secret Manager (key 前缀 ${LK_API_KEY:0:8}…)"
 }
 
 native_ensure_secret() {
     # 原生 app（iOS）走 /native/* 那条不过 IAP 的路, 鉴权换成 HMAC 验签,
-    # 这把密钥就是验签用的. 跟 api_secret 放同一个 Firestore 文档 ——
+    # 这把密钥就是验签用的. 跟 api_secret 一样放 Secret Manager ——
     # 换机器重装时能原样取回, 不然每装一次手机上就得重填一次.
     #
     # **不随 --rotate-keys 轮换**: api_key/secret 换了只影响服务端自己,
@@ -345,7 +393,7 @@ native_ensure_secret() {
         log "  ⚠️  每台装了 iOS app 的设备都要重填一次「共享密钥」, 否则一律 401"
         fs_put_keys
     else
-        log "  复用 Firestore 里已有的 native 共享密钥"
+        log "  复用 Secret Manager 里已有的 native 共享密钥"
     fi
 }
 
@@ -399,7 +447,7 @@ need_keys() {
     # 自己生成一对等于跟 SFU 那边对不上, 而且两边都不会报错, 只是谁也连不上谁.
     fs_get_keys
     if [[ -z "$LK_API_KEY" || -z "$LK_API_SECRET" ]]; then
-        die "Firestore config/livekit 里没有 api_key/api_secret。
+        die "Firestore config/livekit 里没有 api_key, 或 Secret Manager 里没有 api_secret。
        先在 SFU 那台机器上跑: ./scripts/install-livekit.sh --component sfu
        它会生成并发布这对值。"
     fi
@@ -451,7 +499,7 @@ sfu_ensure_keys() {
         LK_API_SECRET="$(openssl rand -base64 32 | tr -d '=' | tr '/+' '_-')"
         log "  生成新 API key/secret (rotate=$([[ $ACTION == rotate ]] && echo yes || echo no))"
     else
-        log "  复用 Firestore 里已有的 API key/secret"
+        log "  复用已有的 API key (Firestore) / secret (Secret Manager)"
     fi
     # url 优先用显式给的; 否则保留已有; 再否则拿本机内网 IP 拼一个.
     if [[ -n "$SFU_URL" ]]; then
@@ -536,7 +584,7 @@ write_frontend_env() {
     if [[ -z "$native_wss" && "$CADDY_MODE" == "gclb-iap" && "$PUBLIC_WSS_URL" == */lk ]]; then
         native_wss="${PUBLIC_WSS_URL%/lk}/native/lk"
     fi
-    # 有这条路才需要密钥. direct 形态下不生成, 免得 Firestore 里多一个没人用的 secret.
+    # 有这条路才需要密钥. direct 形态下不生成, 免得 Secret Manager 里多一个没人用的 secret.
     [[ -z "$native_wss" ]] || native_ensure_secret
 
     resolve_allowed_rooms
@@ -1006,7 +1054,7 @@ do_rotate() {
     warn "旧 key 已失效。还没做的三件事:"
     warn "  1. 在**其他**机器上跑 --component frontend,agent --refresh-templates 拉新 key"
     warn "  2. 重启那些机器上的 livekit-frontend / lk-gemini-agent"
-    warn "  3. 重启所有用 voice 的 bot (它们启动时读 Firestore config/livekit)"
+    warn "  3. 重启所有用 voice 的 bot (它们启动时读 config/livekit + Secret Manager)"
 }
 
 do_uninstall() {

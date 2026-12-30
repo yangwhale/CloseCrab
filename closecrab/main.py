@@ -121,7 +121,7 @@ def _resolve_config(bot_name: str) -> dict:
         "web_host": cfg.get("web_host", "127.0.0.1"),
         "web_port": int(cfg.get("web_port", 8800)),
         "claude_proxy_url": cfg.get("claude_proxy_url"),
-        # LiveKit voice IO 配置 (仅飞书 channel 用): {url, api_key, api_secret, frontend_url, enabled}
+        # LiveKit voice IO 配置 (仅飞书 channel 用): {url, api_key, frontend_url, enabled}；api_secret 在 Secret Manager
         "livekit": cfg.get("livekit") or {},
         # GBrain index injection 配置: {list_limit, salience_days, base_url, creds_path, timeout, enabled}
         "gbrain_index": cfg.get("gbrain_index") or {},

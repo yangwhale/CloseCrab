@@ -295,14 +295,14 @@ url-map 是**逐台 GFE** 生效的，改完几分钟内同一个 URL 两次请�
 |---|---|---|
 | `__USER__` / `__HOME__` | systemd 跑哪个用户、家目录 | `$USER` / `$HOME` |
 | `__CONFIG_PATH__` | SFU 配置文件路径 | 脚本默认 `/etc/livekit/config.yaml`（`SFU_CONFIG` 可覆盖） |
-| `__API_KEY__` / `__API_SECRET__` | LiveKit API 凭据 | 首次 `openssl rand -hex` 生成并发布到 Firestore `config/livekit`；之后复用 |
+| `__API_KEY__` / `__API_SECRET__` | LiveKit API 凭据 | 首次 `openssl rand -hex` 生成并发布：key → Firestore `config/livekit.api_key`，secret → Secret Manager `livekit-api-secret`；之后复用 |
 | `__SFU_URL__` | frontend / agent 连 SFU 的**内网** ws 地址 | `--sfu-url`，不给就读 Firestore `config/livekit.url` |
 | `__PUBLIC_WSS_URL__` | 浏览器侧 signaling URL | `--public-wss-url`（gclb-iap 形态下是 `wss://<域名>/lk`） |
 | `__ALLOWED_ROOMS__` | 允许用 `?room=` 进的房间白名单 | `--allowed-rooms`；**每一项 == bot 名 == persona 文件名** |
 | `__DEFAULT_AGENT_NAME__` | 显式派发的 agent 名 | `--agent-name`。**现役部署留空** —— Gemini Live agent 匿名注册走自动派发，填了名字两边都不报错、谁也等不到谁 |
 | `__LIVEKIT_ADMIN_URL__` | `/admin` 调 RoomService 用的内网 http 地址 | `--admin-url` |
 | `__ALLOW_INSECURE_TOKEN__` | 是否开放无鉴权 token 端点 | `--allow-insecure-token`；**前面必须有 IAP / basicauth 挡着** |
-| `__CC_NATIVE_SECRET__` | 原生 app 验签用的共享密钥 | 首次 `openssl rand -hex 32` 生成并发布到 Firestore `config/livekit.native_secret`；之后复用。**不随 `--rotate-keys` 轮换** —— 换它要走到每台手机上重填，用 `--rotate-native-secret` 显式说 |
+| `__CC_NATIVE_SECRET__` | 原生 app 验签用的共享密钥 | 首次 `openssl rand -hex 32` 生成并发布到 Secret Manager `livekit-native-secret`；之后复用。**不随 `--rotate-keys` 轮换** —— 换它要走到每台手机上重填，用 `--rotate-native-secret` 显式说 |
 | `__LIVEKIT_NATIVE_URL__` | 回给原生 app 的 signaling 地址 | 从 `--public-wss-url` 推（`…/lk` → `…/native/lk`），`--native-wss-url` 可覆盖。`direct` 形态下留空（那套整站不过 IAP，不需要这条路） |
 | `__FRONTEND_DIR__` / `__AGENT_DIR__` | 前端、agent 的安装目录 | 脚本默认 `$HOME/livekit-frontend`、`$HOME/lk-gemini-agent`（同名环境变量可覆盖） |
 | `__PNPM_BIN__` / `__PNPM_BIN_DIR__` / `__NODE_BIN_DIR__` | systemd unit 里要写死的绝对路径 | `command -v pnpm` / `command -v node` 推导 —— **systemd 不继承登录 shell 的 PATH，nvm 装的 node 必须写全路径** |
@@ -536,9 +536,9 @@ scripts/install-livekit.sh --check
 # 模板改了：只重渲染配置和 unit，不重装二进制、不动 key
 scripts/install-livekit.sh --component frontend --refresh-templates
 
-# 换 API key/secret：生成新的并发布到 Firestore config/livekit
+# 换 API key/secret：生成新的并发布（key → Firestore config/livekit，secret → Secret Manager）
 scripts/install-livekit.sh --component sfu --rotate-keys
-# 之后要重启所有用 voice 的 bot（从 Firestore 重新拉 key），
+# 之后要重启所有用 voice 的 bot（启动时重新拉 key 和 secret），
 # 并在 agent / frontend 那两台跑 --refresh-templates 把新 key 落到本地 .env
 
 # 换原生 app 的共享密钥：**会让所有已装的 iOS app 立刻 401**，

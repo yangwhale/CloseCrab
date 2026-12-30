@@ -229,10 +229,14 @@ def cmd_set(args):
 def cmd_set_livekit(args):
     """Write bots/{bot_name}.livekit field for voice IO.
 
-    Two ways to provide credentials:
+    **不再往 bot 文档里抄 api_secret**（2026-12-30 起）：它只在 Secret Manager
+    （`livekit-api-secret`），bot 启动时由 `closecrab/utils/secrets.py` 现读。
+    这里只写 url / api_key / frontend_url 等不敏感项。
+
+    api_key 两种来源:
       1. --auto-detect: read from Firestore `config/livekit`（install-livekit.sh 的 sfu
          组件生成 key 后发布上去，全机器共享的唯一真相）
-      2. --api-key / --api-secret: explicit values
+      2. --api-key: explicit value
 
     注意 --auto-detect **不读本机文件**。早期版本读 ~/livekit-server/.api_key，
     那是「每台机器各有一份」的旧模型 —— 在不跑 SFU 的机器上那个文件根本不存在，
@@ -249,12 +253,16 @@ def cmd_set_livekit(args):
 
     shared = db.collection("config").document("livekit").get().to_dict() or {}
 
-    # 拿 API key/secret
+    if args.api_secret:
+        print("--api-secret 已废弃: api_secret 只放 Secret Manager（livekit-api-secret），"
+              "不再写进 bot 文档。换密钥走 install-livekit.sh --rotate-keys。")
+        sys.exit(1)
+
+    # 拿 API key（secret 不经过这里）
     if args.auto_detect:
         api_key = (shared.get("api_key") or "").strip()
-        api_secret = (shared.get("api_secret") or "").strip()
-        if not api_key or not api_secret:
-            print("--auto-detect 失败: Firestore config/livekit 里没有 api_key/api_secret")
+        if not api_key:
+            print("--auto-detect 失败: Firestore config/livekit 里没有 api_key")
             print("先在跑 SFU 的那台机器上执行:")
             print("  ./scripts/install-livekit.sh --component sfu")
             print("（它生成 key 并发布到 config/livekit，之后所有机器共用这一份）")
@@ -262,11 +270,10 @@ def cmd_set_livekit(args):
         # 不打印 api_key 全文 (会进 shell history / SSH 日志). 显示前 8 字符即可.
         print(f"从 Firestore config/livekit 读到 API key: {api_key[:8]}...")
     else:
-        if not args.api_key or not args.api_secret:
-            print("必须指定 --auto-detect 或 (--api-key + --api-secret)")
+        if not args.api_key:
+            print("必须指定 --auto-detect 或 --api-key")
             sys.exit(1)
         api_key = args.api_key
-        api_secret = args.api_secret
 
     # url (signaling): --url > config/livekit.url > 本机 SFU 默认口
     url = args.url or (shared.get("url") or "").strip() or "ws://127.0.0.1:7880"
@@ -276,7 +283,6 @@ def cmd_set_livekit(args):
     livekit_cfg = {
         "url": url,
         "api_key": api_key,
-        "api_secret": api_secret,
         "frontend_url": args.frontend_url,
         "enabled": args.enable,
     }
@@ -643,7 +649,7 @@ def main():
                       help="从 Firestore config/livekit 读凭据 (推荐; install-livekit.sh 的 "
                            "sfu 组件发布到那里, 全机器共享)")
     p_lk.add_argument("--api-key", help="LiveKit API key (--auto-detect 时不用)")
-    p_lk.add_argument("--api-secret", help="LiveKit API secret (--auto-detect 时不用)")
+    p_lk.add_argument("--api-secret", help="已废弃: api_secret 只放 Secret Manager, 传了直接报错")
     p_lk.add_argument("--url", default="",
                       help="Server signaling URL; 不传则用 config/livekit.url, "
                            "再没有才退 ws://127.0.0.1:7880 (bot 与 SFU 同机时够用)")

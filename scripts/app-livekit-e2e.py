@@ -7,7 +7,7 @@ App 一侧是本进程里另一个参与者（identity 照 App 的格式 `voice_
 
 旁路全部换成本地的：不写 LiveKit 名单库、不写聊天影子 Firestore、不写 ~/voice-regression、
 附件 / 语音原件存到临时目录、BotCore 只记账不起 worker、STT 是假的。只读 Firestore `config/livekit`
-拿 SFU 地址和 key（读法同 `livekit_out._load_config`）。
+拿 SFU 地址和 key、从 Secret Manager 拿 api_secret（读法同 `livekit_out._load_config`）。
 
     python3 scripts/app-livekit-e2e.py                 # 全部场景
     python3 scripts/app-livekit-e2e.py voice audio     # 只跑某几个
@@ -93,9 +93,10 @@ def setup_bot(room: str, tmp: str):
     L._archive_app_voice = lambda *a, **k: None
     L.archive_voice_corpus = lambda *a, **k: None
 
+    from closecrab.utils.secrets import livekit_api_secret
     shared = _load_shared_cfg()
     cfg = {"url": shared["url"], "api_key": shared["api_key"],
-           "api_secret": shared["api_secret"], "room": room}
+           "api_secret": livekit_api_secret(), "room": room}
     core = FakeCore()
     ch = L.LiveKitChannel(core, stt=FakeSTT(), bot_name=BOT)
     ch.attach()

@@ -113,7 +113,7 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
         "effort_level": data.get("effort_level", ""),
         "claude_proxy_url": data.get("claude_proxy_url"),
         # LiveKit voice IO 配置 (顶层, 跟 channel 解耦):
-        # {url, api_key, api_secret, frontend_url, enabled}
+        # {url, api_key, frontend_url, enabled}；api_secret 在 Secret Manager（utils/secrets.py）
         "livekit": data.get("livekit") or {},
         # GBrain index injection 配置: {list_limit, salience_days, base_url, creds_path, timeout, enabled}
         "gbrain_index": data.get("gbrain_index") or {},

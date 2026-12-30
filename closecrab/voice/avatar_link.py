@@ -621,7 +621,7 @@ def attach(room, *, set_sink=None, livekit_url: str = "",
     global _set_sink, _LIVEKIT_URL, _LK_KEY, _LK_SECRET, _SINK_RATE
     _set_sink, _LIVEKIT_URL, _SINK_RATE = set_sink, livekit_url, sink_rate
     # ⚠️ **凭据从调用方传进来，不读环境变量。** `livekit_out` 的那一对是从
-    #    Firestore `config/livekit` 读的，环境里根本没有 —— 去读环境的话
+    #    Firestore `config/livekit`（key）和 Secret Manager（secret）读的，环境里根本没有 —— 去读环境的话
     #    踢人那步会拿着空 key 去调 API，失败之后房间里留一张不动的脸。
     _LK_KEY, _LK_SECRET = lk_key, lk_secret
 

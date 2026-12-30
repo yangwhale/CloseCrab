@@ -15,7 +15,10 @@
 （systemd timer），不能只在部署时跑一次。它是幂等的：房间已存在就是更新一遍
 超时设置，没有副作用。
 
-凭据的唯一真相是 Firestore `config/livekit`，跟 livekit_out.py 同一份。
+凭据跟 livekit_out.py 同一份：url / api_key 在 Firestore `config/livekit`，
+api_secret 在 Secret Manager（默认 `livekit-api-secret`，项目同 FIRESTORE_PROJECT；
+可用 CLOSECRAB_SECRETS_PROJECT / CLOSECRAB_LIVEKIT_API_SECRET_NAME 覆盖）。
+读不到就退出，不回退 Firestore。
 """
 
 from __future__ import annotations
@@ -46,16 +49,27 @@ def _rooms() -> list[str]:
 def _creds() -> tuple[str, str, str]:
     # project 和 database 都必须显式传：默认 project 会跟着 ADC 走，默认
     # database 是 "(default)" —— 那个库是空的，查什么都是「不存在」，不报错。
+    project = os.getenv("FIRESTORE_PROJECT", "[REDACTED]")
     db = firestore.Client(
-        project=os.getenv("FIRESTORE_PROJECT", "[REDACTED]"),
+        project=project,
         database=os.getenv("FIRESTORE_DATABASE", "closecrab"),
     )
     doc = db.collection("config").document("livekit").get().to_dict() or {}
     url = (doc.get("url") or "").strip()
     key = (doc.get("api_key") or "").strip()
-    secret = (doc.get("api_secret") or "").strip()
-    if not (url and key and secret):
-        sys.exit("Firestore config/livekit 里缺 url / api_key / api_secret")
+    if not (url and key):
+        sys.exit("Firestore config/livekit 里缺 url / api_key")
+    sm_project = os.getenv("CLOSECRAB_SECRETS_PROJECT") or project
+    sm_name = os.getenv("CLOSECRAB_LIVEKIT_API_SECRET_NAME") or "livekit-api-secret"
+    try:
+        from google.cloud import secretmanager
+        resp = secretmanager.SecretManagerServiceClient().access_secret_version(
+            request={"name": f"projects/{sm_project}/secrets/{sm_name}/versions/latest"})
+        secret = resp.payload.data.decode("utf-8").strip()
+    except Exception as e:
+        sys.exit(f"Secret Manager {sm_project}/{sm_name} 读不到: {type(e).__name__}: {e}")
+    if not secret:
+        sys.exit(f"Secret Manager {sm_project}/{sm_name} 的值为空")
     # RoomService 走 HTTP，不是 websocket 的信令口。
     return url.replace("wss://", "https://").replace("ws://", "http://"), key, secret
 

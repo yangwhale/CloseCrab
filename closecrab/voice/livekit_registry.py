@@ -31,7 +31,7 @@ LiveKit 的东西单独放进 `livekit` 这个库，签发机器的服务账号�
 后三项只有启动登记和 App 改名片时写，心跳不碰。主库里没有的字段这里**删掉**；
 读主库失败时一个都不写（宁旧勿空）。签发服务在 `/api/rooms` 里把它们原样带给 App。
 
-**不放任何密钥。** LiveKit 那对 key 只在 SFU 机器本地和 `config/livekit`（主库）里。
+**不放任何密钥。** LiveKit 的 api_key 在 SFU 机器本地和 `config/livekit`（主库）里，api_secret 在 SFU 机器本地和 Secret Manager 里。
 
 所有写操作失败只打 warning：名单写不进去不该影响 bot 出声。
 """

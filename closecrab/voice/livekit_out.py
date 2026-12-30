@@ -145,10 +145,14 @@ def has_listener() -> bool:
 # ── 配置 ──────────────────────────────────────────────────────────────
 
 def _load_config(bot_name: str, *, require_enabled: bool = True) -> dict | None:
-    """读配置：开关在 `bots/{name}.channels.livekit`，凭据在 `config/livekit`。
+    """读配置：开关在 `bots/{name}.channels.livekit`，url / api_key 在 `config/livekit`，
+    api_secret 在 Secret Manager（`utils.secrets.livekit_api_secret`）。
 
-    凭据放共享文档是因为同一台 SFU 全 fleet 共用一对 key —— 抄六份只会让它们
+    凭据放共享位置是因为同一台 SFU 全 fleet 共用一对 key —— 抄六份只会让它们
     慢慢长歪。开关则必须 per-bot：每个 bot 一个房间，各开各的。
+
+    api_secret **只认 Secret Manager**：读不到就记错误、返回 None，这一路不起来；
+    不回退 Firestore，也不再认 bot 文档里的 per-bot 覆盖。
     """
     try:
         from google.cloud import firestore
@@ -165,10 +169,17 @@ def _load_config(bot_name: str, *, require_enabled: bool = True) -> dict | None:
         log.warning("读 LiveKit 配置失败: %s", e)
         return None
 
+    from ..utils.secrets import SecretUnavailable, livekit_api_secret
+    try:
+        api_secret = livekit_api_secret()
+    except SecretUnavailable as e:
+        log.error("LiveKit api_secret 读不到，LiveKit 输出不启动: %s", e)
+        return None
+
     cfg = {
         "url": lk.get("url") or shared.get("url", ""),
         "api_key": lk.get("api_key") or shared.get("api_key", ""),
-        "api_secret": lk.get("api_secret") or shared.get("api_secret", ""),
+        "api_secret": api_secret,
         # 房间名默认就是 bot 名。允许覆盖只是为了排障时能开个测试房间。
         "room": lk.get("room") or bot_name,
     }
@@ -1808,7 +1819,7 @@ def start_sidecar(bot_name: str) -> tuple[bool, str]:
         return True, "LiveKit 这一路本来就开着。"
     cfg = _load_config(bot_name, require_enabled=False)
     if not cfg:
-        return False, "LiveKit 凭据没配全（config/livekit 缺 url / api_key / api_secret）。"
+        return False, "LiveKit 凭据没配全（config/livekit 缺 url / api_key，或 Secret Manager 读不到 api_secret，见 bot.log）。"
     # 先落盘再启动，且启动失败不回滚 —— 用户的意图就是「开」。上一个线程没退
     # 干净只是时序问题，重启一次就会按这个意图连上；回滚成 false 反而把意图丢了。
     _persist_enabled(bot_name, True)

@@ -6439,12 +6439,14 @@ class FeishuChannel(Channel):
         if self._livekit_config.get("enabled"):
             try:
                 from ..voice.livekit_io import LiveKitVoiceIO
+                # api_secret 只在 Secret Manager；读不到抛 SecretUnavailable，落到下面的 except。
+                from ..utils.secrets import livekit_api_secret
                 self._voice_io = LiveKitVoiceIO(
                     feishu_channel=self,
                     bot_name=self._bot_name,
                     lk_url=self._livekit_config["url"],
                     lk_api_key=self._livekit_config["api_key"],
-                    lk_api_secret=self._livekit_config["api_secret"],
+                    lk_api_secret=livekit_api_secret(),
                     frontend_url=self._livekit_config["frontend_url"],
                     hmac_secret=self._livekit_config.get("hmac_secret"),
                     vertex_project=self._livekit_config.get("vertex_project"),

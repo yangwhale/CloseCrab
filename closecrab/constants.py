@@ -102,6 +102,13 @@ def _setup_bootstrap():
 
 FIRESTORE_PROJECT, FIRESTORE_DATABASE = _setup_bootstrap()
 
+# ── Secret Manager：LiveKit 两把密钥（读法见 closecrab/utils/secrets.py）──
+# 默认跟主库同一个项目；环境变量 CLOSECRAB_SECRETS_PROJECT /
+# CLOSECRAB_LIVEKIT_API_SECRET_NAME / CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME 可覆盖。
+SECRETS_PROJECT_DEFAULT = FIRESTORE_PROJECT
+LIVEKIT_API_SECRET_NAME_DEFAULT = "livekit-api-secret"        # 签 JWT 的 api_secret
+LIVEKIT_NATIVE_SECRET_NAME_DEFAULT = "livekit-native-secret"  # App 取票的 HMAC 共享密钥
+
 
 # ── Business constants: read from Firestore config/global ──
 
