@@ -164,14 +164,16 @@ def pick_reply_display(result: str, speech) -> str:  # noqa: ANN001
     丢了代码块 / 表格 / 分隔线；文字模式还会被 `markdown_to_speech` 去掉格式、只剩
     `<voice-summary>`）。现在显示和念分两份：念的照旧过滤，显示的跟飞书卡片同一份 ——
     剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块（顺序同 `pick_reply_speech`），
-    代码块 / 表格 / 链接 / 「📎 已发到 App」提示行都留着。情绪标签由 `livekit_out._reply_line` 剥。
+    代码块 / 表格 / 链接 / 「⚠️ 没发」警告行都留着；「📎 已发到 App：…」成功提示行在 App 侧去掉
+    （App 直接看附件气泡或卡片，2026-12-30）。情绪标签由 `livekit_out._reply_line` 剥。
     不念（`pick_reply_speech` 会返回 "" 的那些模式）返回 ""。
     """
     if speech not in (SPEECH_VOICE, SPEECH_SUMMARY) or not result:
         return ""
+    from .send_file import drop_sent_lines
     text, _voice_file = extract_voice_file(result)
     text, _voice_text = extract_voice_summary(text)
-    return text.strip()
+    return drop_sent_lines(text).strip()
 
 
 def heard_live(*, streaming: bool, zello_took: bool,

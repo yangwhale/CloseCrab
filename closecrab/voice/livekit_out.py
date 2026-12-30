@@ -915,7 +915,8 @@ def _strip_tags_prose(line: str) -> str:
 
 
 def _reply_line(text: str) -> str:
-    """App 聊天框左边显示的那条回复：把念给 TTS 的情感标签剥掉。
+    """App 聊天框左边显示的那条回复：把念给 TTS 的情感标签剥掉，并去掉正文里的「📎 已发到 App：…」
+    成功提示行（App 直接看附件气泡或卡片；「⚠️ 没发 …」失败警告保留，2026-12-30）。
 
     2026-12-21 起推给 App 的是完整回复（`speech.pick_reply_display`），不再是给 TTS 滤过的那份，
     所以这里要认 markdown：围栏代码块原样（缩进、空行、方括号都不动），正文里只剥标签、并空白，
@@ -923,6 +924,7 @@ def _reply_line(text: str) -> str:
     """
     if not text:
         return ""
+    from ..core.send_file import is_sent_line
     lines: list[str] = []
     fence = ""          # 当前所在代码块的开围栏（如 "```"）；空＝在正文里
     blank = False
@@ -941,6 +943,8 @@ def _reply_line(text: str) -> str:
             blank = False
             continue
         s = _strip_tags_prose(raw)
+        if is_sent_line(s):
+            continue
         if not s.strip():
             if not blank and lines:
                 lines.append("")

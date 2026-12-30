@@ -176,7 +176,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
 | `lk.chat` attributes `cc.gesture` / `cc.optl` | 客户端（AirPods 头部手势回答，2026-12-22 22:47） | `<房间名>-speaker` | 可缺。bot 在等回话（`cc.bot.state` 有 `wait` 和 ≥2 个 `opts`）时 App 武装 10 秒：点头发 `opts[0]`、摇头发 `opts[1]`，`cc.gesture`=`nod`/`shake`/`wobble`（12-23 加摆头：三选项时点头＝左、摆头＝中、摇头＝右；两选项时摇头＝右），`cc.optl`=对应按钮短标签；服务端照常交给 bot，并按中间提示那一档念「好，<短标签>」（`livekit._say_gesture_confirm`）。不带 ⇒ 跟原来一样 |
 | `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；**讲课投屏分段：语音模式下 `show` 卡在前一段播完时才记影子并推**（§5g，开关 `ui_card_sync`）；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了）/`picked`（table 点了按钮））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`/`table`/`show`，12-29 第二、三批及讲课投屏，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
-| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「📎 已发到 App」提示行都在；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
+| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「⚠️ 没发」警告行都在（2026-12-30 起 App 显示去掉「📎 已发到 App：…」成功提示行，直接看附件气泡或卡片）；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 `lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
 
@@ -381,7 +381,7 @@ worker 用 Read 读那个绝对路径（所有 worker 在飞书上本来就这�
 **兜底文字只用三种写法**：「[图片] ×N」「[图片] 名」「[文件] 名」（App 靠它们把标签从说明里去掉，设计文档 §8 第 6 条）。
 
 **bot → App**：回复里写 `<send-file>/abs/path</send-file>`（可带 `caption="…"`；可带 `id="<att id>"` 指定附件 id，讲课投屏的卡片靠它用 `cc-file://` 引用，§5g-3；一条最多 9 个，≤ 50 MB）。
-BotCore 在统一出口剥掉（同 `<ask-user/>`，**所有通道**：飞书 / Discord 第一期只看到一行「📎 已发到 App：名」或「⚠️ 没发 名：原因」，不念），
+BotCore 在统一出口剥掉（同 `<ask-user/>`，**所有通道**：飞书 / Discord 对普通单独发文件照旧看到一行「📎 已发到 App：名」，被 `show` 卡片引用的 `<send-file id="…">` 成功时全端不印，App 聊天显示去掉全部「📎 已发到 App：…」成功提示行；失败 / 拦截警告「⚠️ 没发 名：原因」全端保留；两类提示行 TTS 都不念），
 LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk.transcription` ＋ 缩略图。App 不在线也照记影子，回来补拉。
 这个 bot 没接 App（没开 LiveKit）⇒ 提示行写「没发：这个 bot 没接 App」。
 
@@ -666,7 +666,7 @@ jarvis 语音讲书时，讲到某张图 / 表 / 动画，跑 `scripts/lecture-s
 `cc-file://` 会画成占位图标。App 要把 `Image` / `Video` / `AudioPlayer` 的 `cc-file://<id>` 解析到 `CCFileStore` 的本地文件（没有就 `cc.file.get {id, variant:"full"}` 取）。
 
 **兜底**：同一条回复里的 `<send-file>` 无论如何都会把图 / 动画作为普通附件发进聊天（`ccf-` 行 ＋ `cc.line.atts` ＋ 缩略图），
-App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得到；没接 App 的通道（飞书）只收正文（12-29 18:31 起不补卡片文字版）。
+App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得到；被 `show` 卡片引用的 `<send-file id="…">` 成功时全端不印「📎 已发到 App：名」（校验失败或未接 App 仍保留「⚠️ 没发 …」）；没接 App 的通道（飞书）只收正文（12-29 18:31 起不补卡片文字版）。
 
 **分段发**（12-29 晚，§5g「讲课投屏分段」）：模型把这两段贴在**讲这张图的那段话之前**（21:34 起；system prompt 已要求），
 一张卡 ＝ 一节的开头；前一节播完时附件行 `ccf-` 和 `cc.ui` 前后脚到，接着是这一节的文字；附件文件早就在仓库里，卡片到了 `cc.file.get` 立刻取得到。

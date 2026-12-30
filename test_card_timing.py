@@ -367,7 +367,8 @@ def test_shadow_order_seg_card_seg_card_seg(lk_env, room, shadow, af_store, tmp_
 
     async def go():
         out, _ = env.core.dispatch_ui(text, "u", timed=True)
-        env.core.dispatch_send_files(out, "u")
+        out = env.core.dispatch_send_files(out, "u")
+        assert "📎" not in out and "fig1.png" not in out and "fig2.png" not in out
         for _ in range(300):
             if AF.find_meta("ls0001aa") and AF.find_meta("ls0002aa"):
                 break
@@ -393,7 +394,48 @@ def test_shadow_order_seg_card_seg_card_seg(lk_env, room, shadow, af_store, tmp_
     assert [a["cc.sid"] for _, _, _, a in _ui_texts(room)] == [r["ui"]["sid"] for r in rows if r["id"].startswith("cck-")]
     texts = [r["text"] for r in rows if r["id"].startswith("ccr-")]
     assert "第一节" in texts[0] and "第二节" in texts[1] and "第三节" in texts[2]
-    assert all("send-file" not in t for t in texts)
+    assert all("send-file" not in t and "📎" not in t for t in texts)
+
+
+def test_clean_segment_hides_card_file_and_keeps_failure(tmp_path):
+    from closecrab.core.bot import BotCore
+    from test_app_files import _jpeg
+    fig = tmp_path / "fig.png"
+    other = tmp_path / "other.png"
+    fig.write_bytes(_jpeg(20, 20))
+    other.write_bytes(_jpeg(20, 20))
+    raw = (f"讲解\n<send-file id=\"ls0001aa\">{fig}</send-file>\n"
+           f"<send-file id=\"lsbad\">{tmp_path}/nope.png</send-file>\n"
+           f"<send-file>{other}</send-file>")
+    cleaned = BotCore._clean_segment(raw, hide_ids={"ls0001aa", "lsbad"})
+    assert "fig.png" not in cleaned
+    assert "⚠️ 没发 nope.png：文件不存在" in cleaned
+    assert "📎 已发到 App：other.png" in cleaned
+
+
+def test_segments_drop_sent_and_keep_warning_in_display(store, tmp_path, monkeypatch):  # noqa: F811
+    from test_app_files import _jpeg
+    fig = tmp_path / "fig.png"
+    other = tmp_path / "other.png"
+    fig.write_bytes(_jpeg(20, 20))
+    other.write_bytes(_jpeg(20, 20))
+    app = _App()
+    core = _core([app])
+    vc = _VC()
+    _patch_vc(monkeypatch, vc)
+    pub = _published(monkeypatch)
+    reply = (S1 + f'\n<send-file id="ls0001aa">{fig}</send-file>\n'
+             + _show(1) + f'\n<send-file>{other}</send-file>\n'
+             + _show(2) + f'\n<send-file>{tmp_path}/bad.png</send-file>\n' + S2)
+    out, _ = core.dispatch_ui(reply, "u", timed=True)
+    assert _speak(core, _msg("voice"), out) == "player"
+    fids = [c["fid"] for c in vc.calls]
+    assert len(fids) == 2
+    assert "📎" not in vc.calls[0]["display"] and "📎" not in vc.calls[1]["display"]
+    assert "⚠️ 没发 bad.png：文件不存在" in vc.calls[1]["display"]
+    card_timing.finish(fids[0])
+    card_timing.finish(fids[1])
+    assert len(pub) == 2 and all("📎" not in t for _, t, _ in pub)
 
 
 
@@ -429,7 +471,8 @@ def _lecture(env, vc, tmp_path, text):
 
     async def go():
         out, _ = env.core.dispatch_ui(text, "u", timed=True)
-        env.core.dispatch_send_files(out, "u")
+        out = env.core.dispatch_send_files(out, "u")
+        assert "📎" not in out and "fig1.png" not in out and "fig2.png" not in out
         for _ in range(300):
             if all(AF.find_meta(a) for a in ("ls0001aa", "ls0002aa") if a in text):
                 break

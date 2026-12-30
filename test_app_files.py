@@ -511,6 +511,126 @@ def test_speech_does_not_read_notice_lines():
     assert "a.png" not in out and "图来了" in out
 
 
+def test_send_file_hide_ids_and_mark_undeliverable(tmp_path):
+    a = tmp_path / "card.png"
+    b = tmp_path / "plain.png"
+    a.write_bytes(_jpeg(20, 20))
+    b.write_bytes(_jpeg(20, 20))
+    text = (f"前文\n<send-file id=\"ls1\">{a}</send-file>\n"
+            f"<send-file id=\"other\">{b}</send-file>\n"
+            f"<send-file id=\"lsbad\">{tmp_path}/nope.png</send-file>")
+    p = SF.parse(text, hide_ids={"ls1", "lsbad"})
+    assert [f.name for f in p.ok_files] == ["card.png", "plain.png"]
+    assert "card.png" not in p.text
+    assert "📎 已发到 App：plain.png" in p.text
+    assert "⚠️ 没发 nope.png：文件不存在" in p.text
+    # 没接 App：普通文件和被隐藏的卡片文件都要在原位改成「⚠️ 没发 …」
+    SF.mark_undeliverable(p, "这个 bot 没接 App")
+    assert p.ok_files == []
+    assert "⚠️ 没发 card.png：这个 bot 没接 App" in p.text
+    assert "⚠️ 没发 plain.png：这个 bot 没接 App" in p.text
+    assert "⚠️ 没发 nope.png：文件不存在" in p.text
+    assert "📎" not in p.text
+    assert p.text.index("card.png") < p.text.index("plain.png")
+
+
+def test_drop_sent_lines_preserves_warnings():
+    raw = "正文\n\n📎 已发到 App：a.png\n⚠️ 没发 b.png：文件不存在\n  📎 已发到 App：c.pdf"
+    assert SF.drop_sent_lines(raw) == "正文\n\n⚠️ 没发 b.png：文件不存在"
+    assert SF.drop_sent_lines("📎 已发到 App：only.png") == ""
+    assert SF.drop_sent_lines("讨论 📎 已发到 App：说明") == "讨论 📎 已发到 App：说明"
+    assert SF.drop_notice_lines(raw) == "正文"
+
+
+@pytest.mark.parametrize("timed", [False, True])
+def test_show_card_hides_sent_notice_all_ends_and_keeps_plain(store, room, shadow, tmp_path, timed):
+    """被 show 卡片引用的 <send-file id=…> 全端不印「📎 已发到 App：…」（无论 timed 真假）；
+    普通 <send-file> 在返回给飞书/Discord 的正文里保留，失败的卡片文件保留警告，且不串到下一轮。"""
+    from closecrab.ui import confirm
+    from closecrab.ui.store import SurfaceStore, reset_store_for_tests
+    fig = tmp_path / "fig.png"
+    plain = tmp_path / "plain.png"
+    fig.write_bytes(_jpeg(40, 40))
+    plain.write_bytes(_jpeg(40, 40))
+    ui_store = SurfaceStore(tmp_path / f"s-{timed}.json", confirm.TicketStore(tmp_path / f"t-{timed}.json"),
+                            bot_name="jarvis")
+    reset_store_for_tests(ui_store)
+    env = Env(feishu=None)
+    card_ok = json.dumps({"template": "show", "data": {"kind": "image", "title": "图 1", "src": "cc-file://ls01"}},
+                         ensure_ascii=False)
+    card_bad = json.dumps({"template": "show", "data": {"kind": "image", "title": "图 2", "src": "cc-file://ls02"}},
+                          ensure_ascii=False)
+    raw = (f"看图\n<send-file id=\"ls01\">{fig}</send-file>\n<ui-card>{card_ok}</ui-card>\n"
+           f"<send-file id=\"ls02\">{tmp_path}/missing.png</send-file>\n<ui-card>{card_bad}</ui-card>\n"
+           f"<send-file>{plain}</send-file>")
+    try:
+        async def go():
+            t1, _ = env.core.dispatch_ui(raw, "u", timed=timed)
+            out = env.core.dispatch_send_files(t1, "u")
+            for _ in range(200):
+                if AF.find_meta("ls01"):
+                    break
+                await asyncio.sleep(0.01)
+            # 下一轮不含 show 卡，不应沿用上一轮的 ls01
+            out2 = env.core.dispatch_send_files(f"<send-file id=\"ls01\">{fig}</send-file>", "u")
+            # 即使只调 dispatch_ui 没有 show 卡，也会清掉
+            t3, _ = env.core.dispatch_ui(f"<send-file id=\"ls01\">{fig}</send-file><ui-card>{card_ok}</ui-card>", "u")
+            t4, _ = env.core.dispatch_ui(f"<send-file id=\"ls01\">{fig}</send-file>", "u")
+            out4 = env.core.dispatch_send_files(t4, "u")
+            # 释放 held cards 避免 timer 残留
+            env.core._take_held_cards("u")
+            return out, out2, t3, out4
+        out, out2, _t3, out4 = asyncio.run_coroutine_threadsafe(go(), env.loop).result(5)
+        assert "fig.png" not in out
+        assert "⚠️ 没发 missing.png：文件不存在" in out
+        assert "📎 已发到 App：plain.png" in out
+        assert AF.find_meta("ls01") is not None
+        assert out2 == "📎 已发到 App：fig.png"
+        assert out4 == "📎 已发到 App：fig.png"
+    finally:
+        from closecrab.voice import app_ui
+        app_ui.flush_pending_for_tests()
+        env.close()
+        reset_store_for_tests(None)
+
+
+def test_show_card_without_app_marks_both_undeliverable(tmp_path):
+    """没接 App 的 bot：show 卡片文件和普通文件都要替换成「⚠️ 没发 …：这个 bot 没接 App」。"""
+    fig = tmp_path / "fig.png"
+    plain = tmp_path / "plain.png"
+    fig.write_bytes(_jpeg(20, 20))
+    plain.write_bytes(_jpeg(20, 20))
+    card = json.dumps({"template": "show", "data": {"kind": "image", "title": "图 1", "src": "cc-file://ls01"}},
+                      ensure_ascii=False)
+    raw = f"看图\n<send-file id=\"ls01\">{fig}</send-file>\n<ui-card>{card}</ui-card>\n<send-file>{plain}</send-file>"
+    env = Env(feishu=None)
+    try:
+        env.core._channels = [c for c in env.core._channels if c is not env.lk]
+        t1, _ = env.core.dispatch_ui(raw, "u")
+        out = env.core.dispatch_send_files(t1, "u")
+        assert "⚠️ 没发 fig.png：这个 bot 没接 App" in out
+        assert "⚠️ 没发 plain.png：这个 bot 没接 App" in out
+        assert "📎" not in out
+    finally:
+        env.close()
+
+
+def test_livekit_text_and_mirror_drop_sent_only_no_empty_bubble(store, room, shadow, monkeypatch):
+    """App 纯文字回复与飞书同步：去掉成功提示、保留失败警告；剥完变空时不发气泡不记影子。"""
+    monkeypatch.setattr(LO, "_connected", False)
+    ch = L.LiveKitChannel(types.SimpleNamespace(loop=None), bot_name="jarvis")
+
+    async def go():
+        await ch.send_to_user("u", "📎 已发到 App：only.png")
+        await ch.show_bot_reply("u", "📎 已发到 App：only2.png", origin="feishu")
+        await ch.show_notice("u", "📎 已发到 App：only3.png", origin="feishu")
+        await ch.send_to_user("u", "好了\n📎 已发到 App：ok.png\n⚠️ 没发 no.png：文件不存在")
+        await ch.show_bot_reply("u", "飞书回\n📎 已发到 App：ok2.png", origin="feishu")
+    asyncio.run(go())
+    texts = [x["text"] for x in shadow._lines]
+    assert texts == ["好了\n⚠️ 没发 no.png：文件不存在", "飞书回"]
+
+
 def test_system_prompt_mentions_send_file_for_all_channels():
     from closecrab.main import build_system_prompt
     for ch in ("feishu", "discord", "dingtalk"):

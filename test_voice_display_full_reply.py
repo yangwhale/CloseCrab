@@ -74,11 +74,15 @@ def test_display_empty_when_not_spoken():
     assert S.pick_reply_display("", S.SPEECH_VOICE) == ""
 
 
-def test_display_keeps_send_file_notice_lines():
-    # 「📎 已发到 App：名」是给眼睛看的：念的时候丢，显示的时候留（跟飞书一样）
-    raw = "[casually] 图发你了\n\n📎 已发到 App：chart.png"
-    assert "📎 已发到 App：chart.png" in S.pick_reply_display(raw, S.SPEECH_VOICE)
-    assert "📎" not in S.pick_reply_speech(raw, S.SPEECH_VOICE)
+def test_display_drops_sent_but_keeps_failed_send_file_lines():
+    # App 直接看附件气泡 / 卡片：显示去掉「📎 已发到 App：…」，保留「⚠️ 没发 …」；TTS 两类都不念。
+    raw = "[casually] 图发你了\n\n📎 已发到 App：chart.png\n⚠️ 没发 bad.png：文件不存在"
+    for mode in (S.SPEECH_VOICE, S.SPEECH_SUMMARY):
+        d = S.pick_reply_display(raw, mode)
+        assert "📎" not in d and "chart.png" not in d
+        assert "⚠️ 没发 bad.png：文件不存在" in d
+    spoken = S.pick_reply_speech(raw, S.SPEECH_VOICE)
+    assert "📎" not in spoken and "⚠️ 没发" not in spoken and "图发你了" in spoken
 
 
 # ── 2. BotCore.speak_reply：念的、显示的分两份 ─────────────────────────
@@ -229,6 +233,36 @@ def test_reply_line_old_behaviour_for_plain_speech():
 
 def test_reply_line_unclosed_fence_is_code_to_end():
     assert M._reply_line("[casually] 看：\n```\n[a]  b\n") == "看：\n```\n[a]  b"
+
+
+def test_reply_line_drops_sent_notice_keeps_warning_and_code_block():
+    src = (
+        "[casually] 看图\n\n"
+        "[casually] 📎 已发到 App：chart.png\n"
+        "  📎 已发到 App：second.pdf\n\n"
+        "⚠️ 没发 secret.key：凭据 / 密钥类文件不外发\n\n"
+        "已去掉 📎 已发到 App：行内说明不动\n\n"
+        "```text\n📎 已发到 App：in-code.png\n```"
+    )
+    out = M._reply_line(src)
+    assert "chart.png" not in out and "second.pdf" not in out
+    assert "⚠️ 没发 secret.key：凭据 / 密钥类文件不外发" in out
+    assert "已去掉 📎 已发到 App：行内说明不动" in out
+    assert "```text\n📎 已发到 App：in-code.png\n```" in out
+    assert "\n\n\n" not in out
+    assert M._reply_line("📎 已发到 App：only.png") == ""
+    assert M._reply_line("[casually] 📎 已发到 App：only.png") == ""
+
+
+def test_publish_reply_text_skips_when_only_sent_notice(monkeypatch):
+    rows = []
+    monkeypatch.setattr(M.app_chat_shadow, "record",
+                        lambda seg, side, source, text, **kw: rows.append((seg, text)) or {})
+    monkeypatch.setattr(M, "_connected", False)
+    M.publish_reply_text("📎 已发到 App：only.png", "f10", source="app")
+    assert rows == []
+    M.publish_reply_text("⚠️ 没发 bad.png：文件不存在\n📎 已发到 App：ok.png", "f11", source="app")
+    assert rows == [("ccr-f11", "⚠️ 没发 bad.png：文件不存在")]
 
 
 # ── 5. 影子行存完整回复 ─────────────────────────────────────────────────

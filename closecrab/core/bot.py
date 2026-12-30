@@ -131,10 +131,14 @@ def card_audio_id(fid: str) -> str:
 
 
 class _SegPlan:
-    """一条回复按 show 卡切出来的计划：`items` ＝ 段原文（str，可能是空串）和 `_HeldCard` 交替，按正文顺序。"""
+    """一条回复按 show 卡切出来的计划：`items` ＝ 段原文（str，可能是空串）和 `_HeldCard` 交替，按正文顺序。
+    `card_atts`：这一轮所有 `show` 卡片引用的 `cc-file://<id>` 附件 id，分段剥 `<send-file>` 时省略成功提示行。"""
 
-    def __init__(self, items: list) -> None:
+    def __init__(self, items: list, card_atts=()) -> None:  # noqa: ANN001
         self.items = list(items)
+        self.card_atts: frozenset[str] = frozenset(card_atts) | frozenset(
+            x.att for x in self.items if isinstance(x, _HeldCard) and x.att
+        )
 
     @property
     def cards(self) -> list:
@@ -214,6 +218,9 @@ class BotCore:
         #: user_key -> 这一轮的讲课分段计划（`_SegPlan`：段原文 ＋ 还没推的 show 卡）。
         #: `speak_reply` 取走分段念；没人取（这一轮没念）就在 `_CARD_CLAIM_S` 秒后卡片一次推完。
         self._held_cards: dict = {}
+        #: user_key -> 紧接着的 `dispatch_send_files` 要省略成功提示行的 `show` 卡片附件 id（`cc-file://<id>`），
+        #: 无论 `timed` 真假都在 `dispatch_ui` 记录、由 `dispatch_send_files` 一次性取走。
+        self._show_card_atts: dict[str, set[str]] = {}
         #: `bots/{name}.ui_card_sync`（讲课投屏分段，默认开）的缓存和上次读的时刻（monotonic）
         self._card_sync: bool = True
         self._card_sync_at: float = 0.0
@@ -583,13 +590,14 @@ class BotCore:
         return await self.speak_text(text, user_key=msg.user_id, msg=msg, display=display)
 
     @staticmethod
-    def _clean_segment(raw: str) -> str:
+    def _clean_segment(raw: str, hide_ids=()) -> str:  # noqa: ANN001
         """一段原文过一遍 `_handle_message_locked` 在 `dispatch_ui` 之后对整条回复做的剥离（`<send-file>` → 提示行、
-        `<react>`）。这里只取文字，不再发文件、不再挂表情（整条回复那一遍已经做过）。"""
+        `<react>`）。这里只取文字，不再发文件、不再挂表情（整条回复那一遍已经做过）。
+        `hide_ids`：`show` 卡片引用的 att id，成功时不印「📎 已发到 App：…」，校验失败仍保留「⚠️ 没发 …」。"""
         from . import reactions
         from .send_file import parse
         try:
-            t = parse(raw or "").text
+            t = parse(raw or "", hide_ids=hide_ids).text
         except Exception:  # noqa: BLE001
             from .send_file import strip
             t = strip(raw or "")
@@ -611,7 +619,7 @@ class BotCore:
             if isinstance(it, _HeldCard):
                 steps.append(("card", it))
                 continue
-            t = self._clean_segment(it)
+            t = self._clean_segment(it, hide_ids=plan.card_atts)
             if not t.strip():
                 continue
             sp = keep_tagged_paragraphs_for_tts(pick_reply_speech(t, mode) or "")
@@ -1799,7 +1807,8 @@ class BotCore:
         """
         try:
             from .send_file import mark_undeliverable, parse
-            parsed = parse(text or "")
+            show_atts = self.__dict__.setdefault("_show_card_atts", {}).pop(user_key, None) or ()
+            parsed = parse(text or "", hide_ids=show_atts)
             if not parsed.files:
                 return text
             ok = parsed.ok_files
@@ -1856,6 +1865,7 @@ class BotCore:
         `<ui-card>` 模板不在白名单的整张丢掉、写日志，不举手）；
         能降级成 `<ask-user>` 的只有第一个简单单选，其余一律出卡片。
         """
+        self.__dict__.setdefault("_show_card_atts", {}).pop(user_key, None)
         try:
             from closecrab.ui.tags import extract_ui_tags
             tags = extract_ui_tags(text or "")
@@ -1867,6 +1877,7 @@ class BotCore:
         out = tags.text
         ask: Optional[tuple[str, list[str], list[str]]] = None
         held: list = []
+        show_atts: set[str] = set()
         try:
             from closecrab.ui import a2ui, ask_form, confirm
             from closecrab.ui.store import get_store
@@ -1921,6 +1932,11 @@ class BotCore:
                 except ui_cards.CardError as e:
                     log.warning("<ui-card> 不认识或写得不对，整张丢弃: %s", e)
                     continue
+                if card.template == "show":
+                    for key in ("src", "audio"):
+                        ref = str((card.data or {}).get(key) or "")
+                        if ref.startswith(ui_cards.CC_FILE_PREFIX):
+                            show_atts.add(ref[len(ui_cards.CC_FILE_PREFIX):])
                 if can_card:
                     store = get_store(self.bot_name)
                     sid = store.create_ui_card(card)
@@ -1937,6 +1953,8 @@ class BotCore:
                     out = (out + "\n\n" + ui_cards.text_version(card)).strip()
         except Exception:  # noqa: BLE001
             log.warning("卡片处理失败，只剥标签", exc_info=True)
+        if show_atts:
+            self.__dict__.setdefault("_show_card_atts", {})[user_key] = show_atts
         if held:
             try:
                 from closecrab.ui.tags import split_at
@@ -1944,7 +1962,7 @@ class BotCore:
                 items: list = [segs[0]]
                 for (_sp, c), seg in zip(held, segs[1:]):
                     items += [c, seg]
-                self._hold_cards(user_key, _SegPlan(items))
+                self._hold_cards(user_key, _SegPlan(items, card_atts=show_atts))
             except Exception:  # noqa: BLE001
                 log.warning("讲课分段切段失败，卡片一次推完", exc_info=True)
                 self._release_cards([c for _, c in held], "切段失败")

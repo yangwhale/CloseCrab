@@ -24,8 +24,9 @@
 
 - 只有**一个**标签（拍板第 5 条），是图还是文件由服务端判；一条回复最多 9 个，多的拒发。
 - BotCore 统一剥（同 `<ask-user/>`，所有通道都剥）：每个标签原地换成一行人话 ——
-  发得出去的「📎 已发到 App：名」，拒发的「⚠️ 没发 名：原因」。飞书 / Discord 第一期只显示这一行
-  （飞书发图是第二期），App 那边另外收到附件气泡。
+  发得出去的「📎 已发到 App：名」，拒发的「⚠️ 没发 名：原因」。飞书 / Discord 第一期照旧显示普通文件的
+  这一行（飞书发图是第二期），App 聊天显示去掉成功提示行（直接看附件气泡或卡片）；被 `<ui-card>` `show`
+  卡片引用的 `<send-file id="…">` 成功时全端不印。失败 / 拦截警告「⚠️ 没发 …」全端保留。
 - 路径校验用**黑名单**（拍板第 8 条）：凭据、密钥这类一律拒发，命中在回复里说明。
 
 纯函数，不碰网络；真正拷进附件仓库、推给 App 的是 LiveKit 通道（`LiveKitChannel.send_files`）。
@@ -52,6 +53,7 @@ _ID_ATTR_RE = re.compile(r"(?:^|\s)id\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", re.IGNO
 _ATT_ID_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")
 
 SENT_PREFIX = "📎"
+SENT_LINE_PREFIX = f"{SENT_PREFIX} 已发到 App："
 
 # ── 黑名单（设计 §3.4，命中就拒发） ─────────────────────────────────────────
 #
@@ -101,6 +103,8 @@ class SendFile:
 class Parsed:
     text: str
     files: list[SendFile] = field(default_factory=list)
+    #: `parse` 留下的占位模板（含 `\x00SF<i>\x00`），供 `mark_undeliverable` 在原位重渲染被隐藏的卡片文件。
+    _tpl: str = field(default="", repr=False, compare=False)
 
     @property
     def ok_files(self) -> list[SendFile]:
@@ -161,10 +165,32 @@ def check(path: str, *, home: str | None = None, max_bytes: int = MAX_BYTES) -> 
     return True, "", size
 
 
-def parse(text: str, *, home: str | None = None, validate: bool = True) -> Parsed:
+def _render(tpl: str, files: list[SendFile], *, validate: bool = True,
+            hide_ids=()) -> str:  # noqa: ANN001
+    hidden = frozenset(hide_ids) if hide_ids else frozenset()
+
+    def _line(i: int) -> str:
+        f = files[i]
+        if not validate:
+            return ""
+        if f.ok:
+            if hidden and f.att_id and f.att_id in hidden:
+                return ""
+            return f"{SENT_LINE_PREFIX}{f.name}"
+        return f"⚠️ 没发 {f.name or '(空路径)'}：{f.reason}"
+
+    out = re.sub(r"\x00SF(\d+)\x00", lambda m: _line(int(m.group(1))), tpl)
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def parse(text: str, *, home: str | None = None, validate: bool = True,
+          hide_ids=()) -> Parsed:  # noqa: ANN001
     """剥掉 `<send-file>`、校验每个路径。返回剥干净的文字（标签原地换成提示行）和文件列表。
 
-    `validate=False` 只剥不判（流式开场白那种「这段要念、不发文件」的地方用 `strip`）。"""
+    `validate=False` 只剥不判（流式开场白那种「这段要念、不发文件」的地方用 `strip`）。
+    `hide_ids`：指定 `att_id` 集合（被 `show` 卡片引用的附件），校验通过时不印「📎 已发到 App：…」，
+    但 `files` / `ok` 仍如实保留；校验失败或后续调用 `mark_undeliverable` 仍会在原位印出「⚠️ 没发 …」。"""
     if not text or "send-file" not in text.lower():
         return Parsed(text=text or "")
     files: list[SendFile] = []
@@ -184,21 +210,10 @@ def parse(text: str, *, home: str | None = None, validate: bool = True) -> Parse
         files.append(f)
         return "\x00SF%d\x00" % (len(files) - 1)
 
-    out = _TAG_RE.sub(_sub, text)
-    out = _STRAY_RE.sub("", out)
-
-    def _line(i: int) -> str:
-        f = files[i]
-        if not validate:
-            return ""
-        if f.ok:
-            return f"{SENT_PREFIX} 已发到 App：{f.name}"
-        return f"⚠️ 没发 {f.name or '(空路径)'}：{f.reason}"
-
-    out = re.sub(r"\x00SF(\d+)\x00", lambda m: _line(int(m.group(1))), out)
-    out = re.sub(r"[ \t]+\n", "\n", out)
-    out = re.sub(r"\n{3,}", "\n\n", out).strip()
-    return Parsed(text=out, files=files)
+    tpl = _TAG_RE.sub(_sub, text)
+    tpl = _STRAY_RE.sub("", tpl)
+    out = _render(tpl, files, validate=validate, hide_ids=hide_ids)
+    return Parsed(text=out, files=files, _tpl=tpl)
 
 
 def strip(text: str) -> str:
@@ -207,18 +222,37 @@ def strip(text: str) -> str:
 
 
 def mark_undeliverable(parsed: Parsed, reason: str) -> Parsed:
-    """这个 bot 没接 App（没有 LiveKit 通道 / 没开）：把「已发到 App」改成「没发：原因」。"""
+    """这个 bot 没接 App（没有 LiveKit 通道 / 没开）：把所有原本通过校验的项改成「⚠️ 没发 名：原因」
+    （含先前因 `hide_ids` 省略成功提示的卡片文件）。"""
     if not parsed.ok_files:
+        return parsed
+    if parsed._tpl:
+        for f in parsed.ok_files:
+            f.ok, f.reason = False, reason
+        parsed.text = _render(parsed._tpl, parsed.files)
         return parsed
     text = parsed.text
     for f in parsed.ok_files:
-        text = text.replace(f"{SENT_PREFIX} 已发到 App：{f.name}", f"⚠️ 没发 {f.name}：{reason}", 1)
+        text = text.replace(f"{SENT_LINE_PREFIX}{f.name}", f"⚠️ 没发 {f.name}：{reason}", 1)
         f.ok, f.reason = False, reason
     parsed.text = text
     return parsed
 
 
-_NOTICE_LINE_RE = re.compile(r"^[ \t]*(?:📎 已发到 App：|⚠️ 没发 ).*$\n?", re.MULTILINE)
+_SENT_LINE_RE = re.compile(rf"^[ \t]*{re.escape(SENT_LINE_PREFIX)}.*$\n?", re.MULTILINE)
+_NOTICE_LINE_RE = re.compile(rf"^[ \t]*(?:{re.escape(SENT_LINE_PREFIX)}|⚠️ 没发 ).*$\n?", re.MULTILINE)
+
+
+def is_sent_line(line: str) -> bool:
+    """这一行是不是「📎 已发到 App：…」成功提示行（允许行首空白；「⚠️ 没发 …」不算）。"""
+    return bool(line) and line.lstrip(" \t").startswith(SENT_LINE_PREFIX)
+
+
+def drop_sent_lines(text: str) -> str:
+    """只去掉「📎 已发到 App：…」成功提示行，保留「⚠️ 没发 …」失败 / 拦截警告行（App 显示用）。"""
+    if not text or SENT_LINE_PREFIX not in text:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", _SENT_LINE_RE.sub("", text)).strip()
 
 
 def drop_notice_lines(text: str) -> str:
