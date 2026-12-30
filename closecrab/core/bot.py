@@ -1978,6 +1978,8 @@ class BotCore:
 
     _CARD_SYNC_TTL = 60.0
 
+    _CARD_SYNC_READ_TIMEOUT = 3.0
+
     def card_sync_enabled(self) -> bool:
         return bool(self.__dict__.get("_card_sync", True))
 
@@ -1998,7 +2000,10 @@ class BotCore:
         if db is None:
             return self.card_sync_enabled()
         try:
-            doc = await asyncio.to_thread(lambda: db.collection("bots").document(self.bot_name).get())
+            # 消息主路径上等这一读，Firestore 首读偶尔挂一分钟（tommy 12-30 实测 64 s），超时就沿用旧值
+            doc = await asyncio.wait_for(
+                asyncio.to_thread(lambda: db.collection("bots").document(self.bot_name).get()),
+                timeout=self._CARD_SYNC_READ_TIMEOUT)
             v = (doc.to_dict() or {}).get("ui_card_sync") if doc is not None and doc.exists else None
             if isinstance(v, bool):
                 self._card_sync = v
