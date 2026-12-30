@@ -277,11 +277,16 @@ class AgentState:
                 return self._on_system(d, sub, now)
             if sub == "task_started":
                 tuid = d.get("tool_use_id") or ""
-                if tuid and any(p[0] == tuid for p in self._pending_agent_tool):
+                if d.get("_resumed") or (tuid and any(p[0] == tuid for p in self._pending_agent_tool)):
                     return self._on_system(d, sub, now)
             return False
         if t in ("assistant", "user") and d.get("parent_tool_use_id"):
             return self.on_event(d, now)
+        if t == "assistant" and d.get("_polled"):
+            # Jetski 主 agent 两轮之间派的：没有别的轮次可归，挂在这一轮。只排配对，不动 `act`。
+            act = self.main_activity
+            self._on_assistant(d, "", now)
+            self.main_activity = act
         return False
 
     # ── 喂事件 ────────────────────────────────────────────────
@@ -317,6 +322,11 @@ class AgentState:
 
     def _on_system(self, d: dict, sub: str, now: float) -> bool:
         tid = d.get("task_id") or ""
+        if sub == "task_started" and tid and d.get("_resumed") and tid in self.tasks:
+            # 跑完的子 agent 又被叫醒了（Jetski，见 `jetski_subagents`）
+            task = self.tasks[tid]
+            task.status, task.done_at, task.summary = "running", None, ""
+            return True
         if sub == "task_started" and tid:
             task = TaskView(task_id=tid, kind=d.get("subagent_type") or "",
                             started_at=now)
@@ -338,6 +348,8 @@ class AgentState:
                 task.what = what
                 task.parent_tu = par
                 task.background = bg
+            elif d.get("_resumed"):
+                task.parent_tu = d.get("_parent_tu") or ""
             if tuid:
                 task.tool_use_id = tuid
                 if pending is not None or task.is_subagent:

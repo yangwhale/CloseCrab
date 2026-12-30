@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""jetski 的子 agent 要实时出现在 App 的 agent 列表里（2026-12-30）。
+
+一轮里派了 9 个，全在后台跑，App 一个都没显示：放行之后这一轮就结束了，状态机把它们全标成「不明」。
+这里断言 `AgentState.snapshot()` —— App 收到的就是它。会话记录全是按真实结构造的假数据。
+
+跑法：`python3 -m pytest -q test_jetski_subagent_progress.py`
+"""
+import asyncio
+import inspect
+import json
+import os
+import stat
+import sys
+import uuid
+from unittest.mock import MagicMock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import pytest  # noqa: E402
+
+from closecrab.core import turn_steps as TS  # noqa: E402
+from closecrab.core.agent_state import AgentState  # noqa: E402
+from closecrab.core.bot import BotCore  # noqa: E402
+from closecrab.core.step_format import short_tu  # noqa: E402
+from closecrab.workers import jetski_acp as J  # noqa: E402
+from closecrab.workers import jetski_subagents as JS  # noqa: E402
+from closecrab.workers.acp_subagent import ACPSubagentTracker, subagent_args  # noqa: E402
+
+MAIN = str(uuid.UUID(int=1))
+A, B, C, G = (str(uuid.UUID(int=i)) for i in (10, 11, 12, 13))
+
+
+# ── 造记录 ─────────────────────────────────────────────────────
+
+class Log:
+    """往假的会话记录里追加行，结构照 Jetski 写的。"""
+
+    def __init__(self, brain, conv):
+        self.path = JS.transcript_path(brain, conv)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conv, self.n = conv, 0
+
+    def raw(self, s):
+        with open(self.path, "a") as f:
+            f.write(s)
+
+    def row(self, source, kind, status="DONE", **kw):
+        self.raw(json.dumps({"step_index": self.n, "source": source, "type": kind, "status": status, **kw}) + "\n")
+        self.n += 1
+
+    def plan(self, text="", *calls, status="DONE"):
+        tc = [{"name": n, "args": {k: json.dumps(v, ensure_ascii=False) for k, v in a.items()}} for n, a in calls]
+        self.row("MODEL", "PLANNER_RESPONSE", status, content=text, **({"tool_calls": tc} if tc else {}))
+
+    def result(self, text="ok", status="DONE"):
+        self.row("MODEL", "GENERIC", status, content=f"Created At: x\nCompleted At: y\n{text}")
+
+    def spawned(self, conv):
+        self.result(f'Created the following subagent:\n{{\n  "conversationId": "{conv}",\n  "logAbsoluteUri": "x"\n}}')
+
+    def bg_task(self, n):
+        self.result(f"Tool is running as a background task with task id: {self.conv}/task-{n}\n", "RUNNING")
+
+    def message(self, sender, text, prio="HIGH"):
+        self.row("SYSTEM", "SYSTEM_MESSAGE",
+                 content=f"[Message] timestamp=t sender={sender} priority=MESSAGE_PRIORITY_{prio} content={text}")
+
+
+def _spawn(role, prompt):
+    return "invoke_subagent", {"Role": role, "Prompt": prompt, "TypeName": "self"}
+
+
+def _acp(tu, role, prompt, status="in_progress"):
+    return {"sessionUpdate": "tool_call", "toolCallId": tu, "name": "invoke_subagent", "status": status,
+            "rawInput": {"Role": role, "Prompt": prompt, "TypeName": "self"}}
+
+
+class Rig:
+    """假的主会话 ＋ 状态机：一轮里派出，这一轮结束，之后的事件按「两轮之间」喂。"""
+
+    def __init__(self, brain):
+        self.brain, self.t = brain, 1000.0
+        self.main = Log(brain, MAIN)
+        self.watch = JS.SubagentWatch(brain)
+        self.watch.begin(MAIN)
+        self.tracker = ACPSubagentTracker(background=True)
+        self.st = AgentState()
+        self.st.begin_turn(task="x")
+        self.evs = []
+
+    def spawn(self, *items):
+        """items: (tu, role, prompt, conv)"""
+        self.main.plan("派活", *[_spawn(r, p) for _, r, p, _ in items])
+        for tu, role, prompt, _ in items:
+            for ev in self.tracker.on_update(_acp(tu, role, prompt)):
+                self.st.on_event(ev)
+            self.watch.register(dict(subagent_args(_acp(tu, role, prompt)), bg=True))
+        logs = []
+        for _, _, prompt, conv in items:
+            self.main.spawned(conv)
+            log = Log(self.brain, conv)
+            log.message(MAIN, prompt)
+            logs.append(log)
+        return logs
+
+    def feed(self, evs):
+        self.evs += evs
+        for ev in evs:
+            ev = dict(ev, _polled=True)
+            (self.st.on_event if self.st.turn_active else self.st.on_idle_event)(ev)
+
+    def poll(self, dt=1.0):
+        self.t += dt
+        for _ in range(3):                  # 主 → 子 → 孙，每读一次才知道下一层的会话 id
+            self.feed(self.watch.feed(JS.read_new(self.watch.sources()), self.t))
+        return self.tasks()
+
+    def tasks(self):
+        return {t["what"]: t for t in self.st.snapshot()["tasks"]}
+
+    def subs(self):
+        return self.st.snapshot()["subs"]
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return Rig(tmp_path)
+
+
+def test_still_running_after_turn_ends_and_finish_one_by_one(rig):
+    a, b, c = rig.spawn(("call_a", "甲", "干甲活", A), ("call_b", "乙", "干乙活", B), ("call_c", "丙", "干丙活", C))
+    rig.poll()
+    rig.st.end_turn()
+    assert rig.subs() == {"run": 3, "done": 0} and all(t["bg"] for t in rig.tasks().values())
+
+    b.plan("先看看", ("run_command", {"CommandLine": "ls /x", "toolSummary": "List"}))
+    t = rig.poll()["乙"]
+    assert t["n"] == 1 and "ls /x" in t["last"] and "ls /x" in t["act"] and t["st"] == "running"
+
+    b.result("f1")
+    b.plan("", ("send_message", {"Recipient": MAIN, "Message": "乙的结论\n细节"}))
+    b.result()
+    assert rig.poll(5)["乙"]["st"] == "running"         # 汇报了，但这个会话还没停
+    b.plan("好了")
+    rig.poll()
+    t = rig.poll(JS.QUIET_S)
+    assert t["乙"]["st"] == "completed" and t["乙"]["sum"] == "乙的结论"
+    assert rig.subs() == {"run": 2, "done": 1}
+
+    a.plan("甲做完了")                                   # 没有汇报就停下，也算跑完
+    rig.poll()
+    assert rig.poll(3)["甲"]["sum"] == "甲做完了" and rig.subs() == {"run": 1, "done": 2}
+
+    rig.feed(rig.watch.finish("stopped"))
+    assert {k: v["st"] for k, v in rig.tasks().items()} == {"甲": "completed", "乙": "completed", "丙": "stopped"}
+
+
+def test_waits_for_background_task_and_reopens_when_woken(rig):
+    a, = rig.spawn(("call_a", "甲", "干甲活", A))
+    rig.st.end_turn()
+    a.plan("", ("run_command", {"CommandLine": "sleep 60"}))
+    a.bg_task(2)
+    a.plan("等它跑完")
+    rig.poll()
+    a.message(f"{A}/task-2", "Background command is still running after 30s: sleep 60")
+    a.plan("继续等")
+    assert rig.poll(30)["甲"]["st"] == "running" and rig.poll(30)["甲"]["st"] == "running"
+    a.message(f"{A}/task-2", 'Task id "x" finished with result: ok')
+    rig.poll()
+    assert rig.poll(30)["甲"]["st"] == "running"         # 被叫醒了，下一步还没写出来
+    a.plan("完")
+    rig.poll()
+    assert rig.poll(3)["甲"]["st"] == "completed"
+
+    a.message(MAIN, "再补一件")
+    a.plan("", ("run_command", {"CommandLine": "date"}))
+    t = rig.poll()["甲"]
+    assert t["st"] == "running" and t["n"] == 2 and rig.subs() == {"run": 1, "done": 0}
+
+
+def test_grandchild_hangs_under_its_parent(rig):
+    a, b = rig.spawn(("call_a", "甲", "干甲活", A), ("call_b", "乙", "干乙活", B))
+    rig.st.end_turn()
+    b.plan("", ("read_file", {"Path": "/x/y.py"}), _spawn("孙", "干孙活"))
+    b.result("body")
+    b.spawned(G)
+    g = Log(rig.brain, G)
+    g.message(B, "干孙活")
+    rig.poll()
+    g.plan("", ("grep_search", {"Query": "foo"}))
+    t = rig.poll()
+    assert t["孙"]["par"] == t["乙"]["tu"] == short_tu("call_b") and t["孙"]["sub"] and t["孙"]["n"] == 1
+    assert "foo" in t["孙"]["last"] and t["甲"]["n"] == 0
+    b.plan("等孙助手")
+    rig.poll()
+    assert rig.poll(30)["乙"]["st"] == "running"         # 孙助手没跑完，父亲不算完
+    g.result("hit")
+    g.plan("孙做完了")
+    rig.poll()
+    t = rig.poll(3)
+    assert t["孙"]["st"] == "completed" and t["乙"]["st"] == "running"
+    b.message(G, "孙的汇报")
+    b.plan("都好了")
+    rig.poll()
+    assert rig.poll(3)["乙"]["st"] == "completed" and rig.subs() == {"run": 1, "done": 2}
+
+
+def test_stop_marks_whole_tree(rig):
+    a, = rig.spawn(("call_a", "甲", "干甲活", A))
+    a.plan("", _spawn("孙", "干孙活"))
+    a.spawned(G)
+    rig.poll()
+    rig.st.end_turn()
+    rig.feed(rig.watch.finish("stopped"))
+    assert {t["st"] for t in rig.tasks().values()} == {"stopped"} and rig.subs()["run"] == 0
+    a.plan("停之前的最后一步")
+    assert rig.poll(9)["甲"]["st"] == "stopped" and rig.watch.open_count == 0
+
+
+def test_killed_by_manage_subagents(rig):
+    rig.spawn(("call_a", "甲", "干甲活", A), ("call_b", "乙", "干乙活", B))
+    rig.st.end_turn()
+    rig.poll()
+    rig.main.plan("", ("manage_subagents", {"Action": "kill", "ConversationIds": [A]}))
+    rig.main.result()
+    t = rig.poll()
+    assert t["甲"]["st"] == "stopped" and t["乙"]["st"] == "running"
+
+
+def test_failed_grandchild_and_error_stop(rig):
+    a, = rig.spawn(("call_a", "甲", "干甲活", A))
+    rig.st.end_turn()
+    a.plan("", _spawn("孙", "干孙活"))
+    a.result("no quota", "ERROR")
+    assert rig.poll()["孙"]["st"] == "failed"
+    a.row("SYSTEM", "ERROR_MESSAGE", content="boom")
+    assert rig.poll(60)["甲"]["st"] == "running"         # 多半会重试
+    rig.feed(rig.watch.finish("completed"))
+    assert rig.tasks()["甲"]["st"] == "failed"
+
+
+def test_same_role_matched_by_prompt_and_truncated_prompt(rig):
+    long = "第一行\n" + "很长的任务说明" * 40
+    rig.main.plan("", _spawn("同名", "另一个任务"), _spawn("同名", long))
+    path = rig.main.path
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    raw = json.dumps(long, ensure_ascii=False)
+    rows[0]["tool_calls"][1]["args"]["Prompt"] = raw[:100] + "\n<truncated 200 bytes>"
+    path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+    # ACP 上的先后故意跟记录里相反
+    for tu, p in (("call_long", long), ("call_other", "另一个任务")):
+        rig.watch.register(dict(subagent_args(_acp(tu, "同名", p)), bg=True))
+    for conv, p in ((A, "另一个任务"), (B, long)):
+        rig.main.spawned(conv)
+        Log(rig.brain, conv).message(MAIN, p)
+    rig.poll()
+    assert {n.tu: n.conv for n in rig.watch._nodes.values()} == {"call_long": B, "call_other": A}
+
+
+def test_unmatched_or_broken_records_stay_running(rig):
+    a, b = rig.spawn(("call_a", "甲", "干甲活", A), ("call_b", "乙", "干乙活", B))
+    rig.st.end_turn()
+    a.path.unlink()                                     # 文件没有
+    b.path.write_text("")
+    b.n = 0
+    b.message(MAIN, "完全不相干的任务")                    # 第一条对不上派活的 Prompt
+    b.plan("别人的步骤", ("run_command", {"CommandLine": "ls"}))
+    rig.poll()
+    t = rig.poll(60)
+    assert all(x["st"] == "running" and x["n"] == 0 and not x["last"] for x in t.values())
+    rig.feed(rig.watch.finish("completed"))
+    assert rig.subs() == {"run": 0, "done": 2}
+
+
+def test_half_line_garbage_and_rewritten_file(rig):
+    a, = rig.spawn(("call_a", "甲", "干甲活", A))
+    rig.st.end_turn()
+    a.raw('not json\n[1]\n{"no": "step"}\n')
+    row = json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                      "content": "说话", "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"ls"'}}]})
+    a.raw(row[:40])
+    assert rig.poll()["甲"]["n"] == 0
+    a.raw(row[40:] + "\n")
+    assert rig.poll()["甲"]["n"] == 1
+    a.path.write_text(row + "\n")                       # 变短了：不重放
+    assert rig.poll()["甲"]["n"] == 1
+    # 字段类型全乱
+    a.raw(json.dumps({"step_index": 9, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": {"x": 1},
+                      "tool_calls": ["x", {"name": None, "args": [1]}]}) + "\n")
+    rig.poll()
+
+
+# ── 整条链路：假 ACP server ＋ 真 worker ＋ BotCore 的两轮之间那条路 ─────────────
+
+SERVER = r'''
+import json, os, sys, threading, time
+from pathlib import Path
+from types import SimpleNamespace
+JS = SimpleNamespace(transcript_path=lambda b, c: b / c / ".system_generated/logs/transcript.jsonl")
+brain = Path(os.environ["HOME"]) / ".gemini/jetski/brain"
+if os.environ.get("NO_LOG"): brain = Path(os.environ["HOME"]) / "elsewhere"
+main = Log(brain, MAIN); state = {"open": None, "gen": 0}
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def upd(**u): out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": MAIN, "update": u}})
+def end(reason="end_turn"):
+    i, state["open"] = state["open"], None
+    if i is not None: out({"jsonrpc": "2.0", "id": i, "result": {"stopReason": reason}})
+def work(gen):
+    logs = {}
+    for c, p in ((A, "p1"), (B, "p2")):
+        logs[c] = Log(brain, c); logs[c].message(MAIN, p)
+        logs[c].plan("", ("run_command", {"CommandLine": "echo " + p}))
+    for c, dt in ((A, 4), (B, 2.5)):
+        time.sleep(dt)
+        if gen != state["gen"]: return
+        logs[c].result(); logs[c].plan("done " + c[-2:])
+    time.sleep(1); end()
+for line in sys.stdin:
+    m = json.loads(line); k = m.get("method"); i = m.get("id")
+    if k == "session/prompt":
+        end(); state["open"] = i
+        main.plan("", _spawn("r1", "p1"), _spawn("r2", "p2"))
+        for tu, r, p in (("t1", "r1", "p1"), ("t2", "r2", "p2")):
+            for st, kind in (("in_progress", "tool_call"), ("completed", "tool_call_update")):
+                upd(sessionUpdate=kind, status=st, toolCallId=tu, name="invoke_subagent",
+                    title="Run invoke_subagent", kind="other", rawInput={"Prompt": p, "Role": r})
+        main.spawned(A); main.spawned(B); state["gen"] += 1
+        threading.Thread(target=work, args=(state["gen"],), daemon=True).start()
+        upd(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "已派出"})
+        upd(sessionUpdate="usage_update", used=1, size=10)
+    elif k == "session/cancel":
+        state["gen"] += 1; end("cancelled")
+    elif i is not None and k:
+        out({"jsonrpc": "2.0", "id": i, "result": {"sessionId": MAIN} if k == "session/new" else {}})
+'''
+
+
+@pytest.fixture
+def bot(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(J, "_WATCH_S", 0.1)
+    monkeypatch.setattr(JS, "QUIET_S", 0.3)
+    monkeypatch.setattr(TS, "_store", TS.TurnStepStore())
+    from closecrab.voice import bot_voice_client
+    monkeypatch.setattr(bot_voice_client, "get_client", lambda: MagicMock())
+    exe = tmp_path / "fake"
+    head = f"MAIN, A, B = {MAIN!r}, {A!r}, {B!r}\n" + inspect.getsource(Log) + inspect.getsource(_spawn)
+    exe.write_text(f"#!{sys.executable}\nimport json\n{head}\n{SERVER}")
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+
+    core = BotCore.__new__(BotCore)
+    core._user_task_locks = {}
+
+    def make(name="hulk"):
+        w = J.JetskiACPWorker(jetski_bin=str(exe), work_dir=str(tmp_path), bot_name=name)
+        w.set_bg_step_callback(core._on_idle_sub_event)
+        return w
+
+    async def turn(w, text="派"):
+        st = AgentState()
+        st.begin_turn(task=text)
+        st.log = uuid.uuid4().hex
+        TS.get_store().begin(st.log)
+        st.adopt_background(getattr(core, "_last_agent_state", None))
+        core._last_agent_state = st
+
+        async def on_step(d):
+            from closecrab.core.step_format import format_step
+            st.on_event(d)
+            core._record_sub_step(d, format_step(d), st.log)
+        reply = await w.send(text, on_step=on_step)
+        st.end_turn()
+        return reply
+    core.make, core.turn = make, turn
+    core.view = lambda: {t["what"]: t["st"] for t in core._last_agent_state.snapshot()["tasks"]}
+    return core
+
+
+async def _until(cond, s=10.0):
+    for _ in range(int(s / 0.05)):
+        if cond():
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+def test_worker_reports_each_one(bot):
+    async def go():
+        w = bot.make()
+        assert await bot.turn(w) == "已派出"
+        assert bot.view() == {"r1": "running", "r2": "running"}
+        assert await _until(lambda: bot.view() == {"r1": "completed", "r2": "running"})
+        assert w._held_id is not None
+        assert await _until(lambda: bot.view() == {"r1": "completed", "r2": "completed"})
+        page = TS.get_store().page(bot._last_agent_state.log)
+        assert any("echo p2" in s and sub == short_tu("t2") for s, sub in zip(page["steps"], page["subs"]))
+        await _until(lambda: w._watch_task.done())
+        assert w._watch_task.done()                     # 没有在跑的就不再读
+        await w.stop()
+    asyncio.run(go())
+
+
+def test_worker_stop_and_shutdown(bot):
+    async def go():
+        w = bot.make()
+        await bot.turn(w)
+        await w.interrupt()
+        assert bot.view() == {"r1": "stopped", "r2": "stopped"}
+        await _until(lambda: w._held_id is None)
+        await bot.turn(w)
+        await w.stop()
+        assert bot.view() == {"r1": "stopped", "r2": "stopped"}
+    asyncio.run(go())
+
+
+def test_worker_stop_in_the_middle_of_a_turn(bot, monkeypatch):
+    monkeypatch.setattr(J.JetskiACPWorker, "_release_early", lambda self: False)
+
+    async def go():
+        w = bot.make()
+        t = asyncio.create_task(bot.turn(w))
+        assert await _until(lambda: getattr(bot, "_last_agent_state", None) and len(bot.view()) == 2)
+        await w.interrupt()
+        await t
+        assert bot.view() == {"r1": "stopped", "r2": "stopped"}
+        await w.stop()
+    asyncio.run(go())
+
+
+def test_worker_without_records_falls_back(bot, monkeypatch):
+    monkeypatch.setenv("NO_LOG", "1")
+
+    async def go():
+        w = bot.make()
+        assert await bot.turn(w) == "已派出"
+        await asyncio.sleep(2.5)
+        assert bot.view() == {"r1": "running", "r2": "running"}
+        assert await _until(lambda: bot.view() == {"r1": "completed", "r2": "completed"})
+        await w.stop()
+    asyncio.run(go())
+
+
+def test_other_bots_do_not_read_records(bot):
+    async def go():
+        w = bot.make("tommy")
+        await bot.turn(w)                               # 照旧等全部跑完才返回，前台、一起收尾
+        snap = bot._last_agent_state.snapshot()
+        assert w._watch is None and w._watch_task is None
+        assert snap["subs"] == {"run": 0, "done": 2}
+        assert all(not t["bg"] and t["st"] == "completed" and t["n"] == 0 for t in snap["tasks"])
+        await w.stop()
+    asyncio.run(go())
+
+
+def test_event_between_send_return_and_turn_end_is_kept():
+    core = BotCore.__new__(BotCore)
+    core._user_task_locks = {}
+    st = core._last_agent_state = AgentState()
+    st.begin_turn(task="x")
+    for ev in ACPSubagentTracker(background=True).on_update(_acp("call_a", "甲", "p")):
+        st.on_event(ev)
+    done = {"type": "system", "subtype": "task_notification", "task_id": "call_a", "status": "completed"}
+    core._feed_idle_state(done)                         # Claude worker 的行为不变
+    assert st.snapshot()["subs"]["run"] == 1
+    core._feed_idle_state(dict(done, _polled=True))
+    assert st.snapshot()["subs"] == {"run": 0, "done": 1}
+
+
+def test_spawned_between_turns_joins_the_last_turn(monkeypatch):
+    monkeypatch.setattr(TS, "_store", TS.TurnStepStore())
+    core = BotCore.__new__(BotCore)
+    core._user_task_locks = {}
+    st = core._last_agent_state = AgentState()
+    st.begin_turn(task="x")
+    st.log = "log1"
+    TS.get_store().begin("log1")
+    st.end_turn()
+    for ev in ACPSubagentTracker(background=True).on_update(_acp("call_a", "甲", "p")):
+        core._on_idle_sub_event(dict(ev, _polled=True))
+    snap = st.snapshot()
+    assert snap["subs"] == {"run": 1, "done": 0} and snap["act"] == "" and not snap["on"]
+    assert TS.get_store().owner_of(short_tu("call_a")) == "log1"

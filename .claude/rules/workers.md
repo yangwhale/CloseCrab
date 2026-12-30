@@ -201,6 +201,15 @@ ACP 上只有 `tool_call name=invoke_subagent`（`rawInput` 带 Role / Prompt / 
 挂在 `GeminiACPWorker` 上，jetski / agy 都继承。⚠️ 别再按 title 含 `subagent` 就 `return` —— 原来就是这样
 把派活那一行整个吞掉的（`test_acp_subagent.py`）。
 
+**提前放行打开时（`JETSKI_ASYNC_SUBAGENTS` 里的 bot）**，上面「一起收尾」换成逐个更新（`jetski_subagents.py`，2026-12-30）：
+- 子 agent 按后台算（这一轮结束后仍是 `running`），每秒增量读一次会话记录
+  `~/.gemini/jetski/brain/<会话 id>/.system_generated/logs/transcript.jsonl`，只跟本次派出的会话；
+- 记录里没有 toolCallId：第 k 个调用的结果在 `step_index + 1 + k`，主会话的派活跟 ACP 那条按 Role ＋ Prompt 对，
+  子会话第一条消息再核对一次 Prompt，对不上就只显示「在跑」、不记步骤；
+- **跑完 ＝ 那个会话空闲**（最后一步没有工具调用，没有没回来的工具 / 后台任务 / 孙 agent，安静 2 秒），
+  不是收到汇报 —— 汇报后可能接着干。又被叫醒就改回在跑；
+- 事件带 `_polled`：BotCore 靠它补发快照、收下 send() 返回到这一轮收尾之间的那几条。Claude worker 没有这个键。
+
 ### 内置能力
 Gemini CLI 自带以下能力，无需通过 mcpServers 注入：
 - `google_web_search` — Google 搜索（Gemini API grounding）

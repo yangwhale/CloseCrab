@@ -1108,6 +1108,8 @@ class BotCore:
             try:
                 if agent_state.on_event(d):
                     _publish_bot_state()
+                    if d.get("_polled"):
+                        self._publish_state_later(agent_state)
             except Exception:
                 log.debug("状态机吃事件出错", exc_info=True)
             # 子 agent 归哪一轮：新派的记下 agentId；SendMessage 恢复的对回原来的 Agent 调用
@@ -1203,8 +1205,10 @@ class BotCore:
                 for _ev, _lines in _text_run.feed(d):
                     await _emit_steps(_ev, _lines)
                 return
-            for _ev, _lines in _text_run.close():
-                await _emit_steps(_ev, _lines)
+            # 轮询来的子 agent 事件会插在主 agent 的流式文字中间，别把那段话切开。
+            if not d.get("_polled"):
+                for _ev, _lines in _text_run.close():
+                    await _emit_steps(_ev, _lines)
 
             new_steps = _sf.format_step(d)
             if not new_steps:
@@ -2297,7 +2301,10 @@ class BotCore:
             lines = _sf.format_step(d)
             if not lines:
                 return
-            target = self._record_sub_step(d, lines, None)
+            own = None
+            if d.get("_polled") and not d.get("parent_tool_use_id"):
+                own = getattr(getattr(self, "_last_agent_state", None), "log", None)
+            target = self._record_sub_step(d, lines, own)
             # 每个子 agent 第一次在两轮之间出声时留一行 info，好在日志里确认这条路真的在走
             sub = _sf.short_tu(d.get("parent_tool_use_id") or "")
             seen = self.__dict__.setdefault("_idle_sub_seen", set())
@@ -2310,7 +2317,8 @@ class BotCore:
     def _feed_idle_state(self, d: dict) -> None:
         """两轮之间的子 agent 事件喂给上一轮的状态机，变了就重发快照（`_publish_idle_state`）。"""
         st = getattr(self, "_last_agent_state", None)
-        if st is None or st.turn_active:
+        # Jetski 的子 agent 事件是轮询来的，会落在 send() 返回到这一轮收尾之间；丢了就没有第二次。
+        if st is None or (st.turn_active and not d.get("_polled")):
             return
         try:
             if not st.on_idle_event(d):
@@ -2318,7 +2326,31 @@ class BotCore:
         except Exception:
             log.debug("两轮之间喂状态机出错", exc_info=True)
             return
+        if st.turn_active:
+            self._publish_state_later(st)
+            return
         self._publish_idle_state(urgent=d.get("type") == "system")
+
+    def _publish_state_later(self, st) -> None:  # noqa: ANN001
+        """这一轮还在跑时，过 0.6 秒补发一份快照。轮询一次会冒出一串事件，`publish_state` 的
+        0.5 秒限频只放第一份过去、被拦的不补发 —— 几个子 agent 同时跑完时屏幕会停在旧状态。"""
+        if getattr(self, "_state_later_pending", False):
+            return
+
+        def _later():
+            self._state_later_pending = False
+            if st is not getattr(self, "_last_agent_state", None) or not st.turn_active:
+                return
+            try:
+                from closecrab.voice.bot_voice_client import get_client
+                get_client().publish_state(st.snapshot())
+            except Exception:
+                log.debug("补发 bot 状态失败", exc_info=True)
+        try:
+            asyncio.get_running_loop().call_later(0.6, _later)
+        except RuntimeError:
+            return
+        self._state_later_pending = True
 
     def _publish_idle_state(self, urgent: bool = False, _retry: int = 0) -> None:
         """发上一轮的快照（两轮之间后台子 agent 有变化时）。

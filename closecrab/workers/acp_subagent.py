@@ -91,7 +91,7 @@ def subagent_args(update: dict) -> dict:
     - `kind`：`TypeName`（`self` ＝ 跟主 agent 同样的能力）；空就记 `subagent` ——
       状态机靠 kind 非空认「这是子 agent，不是后台命令」
     - `bg`：CLI 的子 agent 都是异步跑、但这一轮会等它跑完，所以按前台算；
-      参数里显式带了后台标记才算后台
+      参数里显式带了后台标记才算后台（jetski 提前放行时不等，见 `ACPSubagentTracker(background=True)`）
     """
     args = update.get("rawInput") or update.get("args") or {}
     if not isinstance(args, dict):
@@ -142,7 +142,8 @@ def _task_done(a: dict, status: str, summary: str) -> dict:
 class ACPSubagentTracker:
     """一轮里派出的子 agent。`on_update` / `finish` 返回要依次喂给 on_step 的事件。"""
 
-    def __init__(self) -> None:
+    def __init__(self, background: bool = False) -> None:
+        self._background = background        # 这一轮不等它们跑完（jetski 提前放行）
         self._open: dict[str, dict] = {}     # toolCallId → subagent_args，派出了、还没收尾
         self._seen: set[str] = set()
 
@@ -154,11 +155,18 @@ class ACPSubagentTracker:
     def open_count(self) -> int:
         return len(self._open)
 
+    def _args(self, update: dict) -> dict:
+        a = subagent_args(update)
+        return dict(a, bg=True) if self._background else a
+
+    def is_open(self, tu: str) -> bool:
+        return tu in self._open
+
     def spawned(self, update: dict) -> Optional[dict]:
         """这条 update 是不是第一次见到的派活（是就返回 subagent_args）。不改状态。"""
         if not is_subagent_call(update):
             return None
-        a = subagent_args(update)
+        a = self._args(update)
         if not a["tu"] or a["tu"] in self._seen:
             return None
         return a
@@ -166,7 +174,7 @@ class ACPSubagentTracker:
     def on_update(self, update: dict) -> list[dict]:
         if not is_subagent_call(update):
             return []
-        a = subagent_args(update)
+        a = self._args(update)
         tu = a["tu"]
         if not tu:
             return []
@@ -189,7 +197,7 @@ class ACPSubagentTracker:
         # completed 只表示「派出去了」，子 agent 还在跑 —— 不收尾，等 finish
         return out
 
-    def finish(self, ok: bool = True, status: str = "completed") -> list[dict]:
+    def finish(self, ok: bool = True) -> list[dict]:
         """这一轮结束（`session/prompt` 回来了）。`ok=False`（报错 / 中断 / 超时）不发收尾：
         BotCore 结束这一轮时会把还开着的标成「不知道」，比硬说「完成」诚实。"""
         if not ok:
@@ -197,7 +205,6 @@ class ACPSubagentTracker:
             return []
         out: list[dict] = []
         for a in self._open.values():
-            note = {"stopped": "已停止", "unknown": "中断了，结果不明"}.get(status, DONE_NOTE)
-            out += [_sub_result(a, note), _task_done(a, status, note)]
+            out += [_sub_result(a, DONE_NOTE), _task_done(a, "completed", DONE_NOTE)]
         self._open.clear()
         return out

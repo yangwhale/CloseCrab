@@ -44,8 +44,9 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .acp_subagent import is_subagent_call
+from .acp_subagent import ACPSubagentTracker, is_subagent_call, subagent_args
 from .gemini_acp import GeminiACPWorker
+from .jetski_subagents import SubagentWatch, read_new
 
 log = logging.getLogger("closecrab.workers.jetski_acp")
 
@@ -115,12 +116,16 @@ _LONG_RUNNING_TOOLS = {"schedule", "invoke_subagent", "manage_subagents", "swarm
 #   - 主 agent 说完了（文字之后来了 usage_update、没有打开的工具、安静 _SETTLE_S 秒）就结束 send()；
 #   - 没返回的请求交给 `_bg_loop` 接着读，子 agent 跑完后主 agent 说的话走 `_bg_result_callback`；
 #   - 下一次 send() 先停掉 `_bg_loop`，再照常发 `session/prompt`；
-#   - 停止沿用 Jetski 的标准行为：`session/cancel` 连子 agent 一起停。
+#   - 停止沿用 Jetski 的标准行为：`session/cancel` 连子 agent 一起停；
+#   - 每个子 agent 的进度由 `_watch_loop` 每秒读一次会话记录得来（`jetski_subagents`），
+#     send() 在跑时走 on_step，两轮之间走 `_bg_step_callback`。
 # 哪些 bot 打开：逗号分隔的 bot 名，或 all / off。
 _ASYNC_SUBAGENTS = os.environ.get("JETSKI_ASYNC_SUBAGENTS", "hulk")
 _SETTLE_S = 2.0
 # 接管前，等主 agent 把正在说的那段说完，最多等这么久。
 _TAKEOVER_WAIT_S = 15.0
+# 多久读一次子 agent 的会话记录。
+_WATCH_S = 1.0
 # send_message 会叫醒停下的子 agent，跟派新的一样会让请求一直挂着。
 _BG_AGENT_TOOLS = {"invoke_subagent", "send_message", "run_workflow", "swarm"}
 
@@ -205,6 +210,13 @@ class JetskiACPWorker(GeminiACPWorker):
         self._bg_deliveries: set[asyncio.Task] = set()
         self._carry = ""
         self._bg_step_callback = None
+        self._watch: Optional[SubagentWatch] = None
+        if self._async_subs:
+            self._acp_subs = ACPSubagentTracker(background=True)
+            self._watch = SubagentWatch()
+        self._watch_task: Optional[asyncio.Task] = None
+        self._watch_lock = asyncio.Lock()
+        self._turn_step = None                    # send() 在跑时的 on_step
 
     # ── spawn / session ──────────────────────────────────────────
 
@@ -418,6 +430,15 @@ class JetskiACPWorker(GeminiACPWorker):
                 await self._apply_model()
 
     async def _send_inner(self, text: str, *args, **kwargs) -> str:
+        self._turn_step = kwargs.get("on_step")
+        try:
+            return await self._send_turn(text, *args, **kwargs)
+        finally:
+            # 等正在送的那几条送完再交还：on_step 会写这一轮的日志，晚到的旧快照会盖掉收尾那份。
+            async with self._watch_lock:
+                self._turn_step = None
+
+    async def _send_turn(self, text: str, *args, **kwargs) -> str:
         await self._stop_bg_loop()
         if self._acp_session_id and self._model != self._current_model and not self.is_busy:
             async with self._lock:
@@ -436,12 +457,15 @@ class JetskiACPWorker(GeminiACPWorker):
             return reply
         self._held_id = None
         self._subs_live = False
+        stopped = self._interrupted
         if not self._prompt_done and not self._interrupted and self._acp_session_id:
             # GeminiACPWorker gave up at its deadline but Jetski is still working
             # on the turn; left alone it would collide with the next prompt.
             log.warning(f"Jetski turn exceeded {self._timeout}s, cancelling")
             await self._cancel_and_drain()
+            stopped = True
             self._watch_notes.append(f"这一轮超过 {self._timeout} 秒没做完，已中断")
+        await self._finish_subs("stopped" if stopped else "unknown")
         return reply
 
     # ── 子 agent 还在跑时提前放行 ────────────────────────────────
@@ -455,6 +479,8 @@ class JetskiACPWorker(GeminiACPWorker):
         # 接管时旧的子 agent 还在跑，它们的卡片要留到真跑完再收尾。
         if self._held_id is None:
             super()._on_prompt_start()
+            if self._watch:
+                self._watch.begin(self._acp_session_id or "")
 
     def _track(self, upd: dict):
         kind = upd.get("sessionUpdate")
@@ -519,7 +545,7 @@ class JetskiACPWorker(GeminiACPWorker):
                 if "method" in msg and "id" in msg:
                     await self._handle_server_request(msg)
                 elif "method" in msg:
-                    await self._handle_notification(msg, buf)
+                    await self._handle_notification(msg, buf, on_step=self._on_bg_step)
             except Exception as e:  # noqa: BLE001 - 一条坏消息不能让后面的汇报都丢掉
                 log.warning(f"Jetski background update failed: {e}")
         if died:
@@ -529,7 +555,7 @@ class JetskiACPWorker(GeminiACPWorker):
         if self._held_id is None:
             self._subs_live = False
             self._prompt_done = True
-            self._finish_subs("unknown" if died else "completed")
+            await self._finish_subs("unknown" if died else "completed")
             log.info(f"Jetski: held prompt finished in background (died={died})")
 
     async def _stop_bg_loop(self):
@@ -570,19 +596,70 @@ class JetskiACPWorker(GeminiACPWorker):
     def set_bg_step_callback(self, callback):
         self._bg_step_callback = callback
 
-    def _finish_subs(self, status: str):
-        for ev in self._acp_subs.finish(status=status):
-            if self._bg_step_callback:
+    # ── 子 agent 各自的进度 ──────────────────────────────────────
+
+    async def _on_bg_step(self, d: dict):
+        """两轮之间主 agent 自己的话和工具不记步骤，只有派子 agent 那几条要送出去。"""
+        blocks = (d.get("message") or {}).get("content") or []
+        if (d.get("type") == "system" or d.get("parent_tool_use_id")
+                or any(isinstance(b, dict) and b.get("name") == "Agent" for b in blocks)):
+            await self._emit_sub([d])
+
+    async def _emit_sub(self, events: list[dict]):
+        for ev in events:
+            ev = dict(ev, _polled=True)
+            if self._turn_step:
+                await self._safe_callback(self._turn_step, ev, name="on_step")
+            elif self._bg_step_callback:
                 try:
                     self._bg_step_callback(ev)
                 except Exception as e:  # noqa: BLE001
                     log.debug(f"bg_step_callback failed: {e}")
 
+    def _note_spawn(self, upd: dict):
+        if not self._watch:
+            return
+        if is_subagent_call(upd):
+            a = dict(subagent_args(upd), bg=True)
+            if self._acp_subs.is_open(a["tu"]):
+                self._watch.register(a)
+            else:
+                self._watch.drop(a["tu"])
+        if (self._watch.open_count or self._subs_live) and (
+                self._watch_task is None or self._watch_task.done()):
+            self._watch_task = asyncio.create_task(self._watch_loop())
+
+    async def _watch_loop(self):
+        while self._watch.open_count or self._subs_live:
+            async with self._watch_lock:
+                await self._emit_sub(await self._poll_subs())
+            await asyncio.sleep(_WATCH_S)
+
+    async def _poll_subs(self) -> list[dict]:
+        try:
+            return self._watch.feed(await asyncio.to_thread(read_new, self._watch.sources()))
+        except Exception as e:  # noqa: BLE001 - 记录格式变了也不能影响收发消息
+            log.warning(f"Jetski sub-agent transcript poll failed: {e}", exc_info=True)
+            return []
+
+    async def _emit_subagent_done(self, on_step, ok: bool = True):
+        if not self._watch:
+            await super()._emit_subagent_done(on_step, ok=ok)
+        elif ok:
+            await self._finish_subs("completed")
+
+    async def _finish_subs(self, status: str):
+        if not self._watch or not self._watch.open_count:
+            return
+        async with self._watch_lock:
+            # 收尾前再读一次：已经自己跑完的按跑完算，也把最后几步补上。
+            await self._emit_sub(await self._poll_subs() + self._watch.finish(status))
+
     async def interrupt(self) -> bool:
         ok = await super().interrupt()
         if ok and self._held_id is not None and not self.is_busy:
             self._subs_live = False
-            self._finish_subs("stopped")
+            await self._finish_subs("stopped")
         return ok
 
     async def _cancel_and_drain(self):
@@ -813,6 +890,12 @@ class JetskiACPWorker(GeminiACPWorker):
         upd = (msg.get("params") or {}).get("update") or {}
         if upd.get("sessionUpdate") == "tool_call":
             accumulated_text.append(_TOOL_MARK)
+        done = await self._handle_update(msg, upd, accumulated_text, **kw)
+        if upd.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            self._note_spawn(upd)
+        return done
+
+    async def _handle_update(self, msg, upd, accumulated_text, **kw):
         if upd.get("sessionUpdate") in ("tool_call", "tool_call_update") \
                 and upd.get("name") in _LONG_RUNNING_TOOLS:
             await super()._handle_notification(msg, accumulated_text, **kw)
@@ -854,5 +937,11 @@ class JetskiACPWorker(GeminiACPWorker):
             await asyncio.gather(self._bg_task, return_exceptions=True)
         self._bg_task = None
         self._held_id = None
+        self._subs_live = False
+        await self._finish_subs("stopped")
+        if self._watch_task:
+            self._watch_task.cancel()
+            await asyncio.gather(self._watch_task, return_exceptions=True)
+            self._watch_task = None
         await super().stop()
         log.info("JetskiACPWorker stopped")
