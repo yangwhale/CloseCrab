@@ -6,7 +6,12 @@ Chris 2026-12-22：
   用 Gemini 的（它约 1 秒）。每一次两边的耗时和原文都记下来（`LOG_PATH`），过一阵统计 Sonnet 超三秒的次数、
   超了实际用多久、两边回复质量差多少。三秒的上限先不动（20:47）。
 
-选型依据（同日实测，本机 LiteLLM，八段 Chris 原话并排）：Sonnet 5.6 约 1.4–2.7 秒、八段都听对、能复述细节；
+12-30 起直连 Vertex（本机 LiteLLM 下线）：Claude 走 `AsyncAnthropicVertex`（复用 `utils.info_scorer` 那个客户端，
+ADC），Gemini 走 google-genai 的 Vertex 模式（async 客户端，进程内复用）。Sonnet 5.6 在 Vertex 上**关不掉思考**
+（`thinking.type=disabled` 报 400，effort 也没有 none），只能 `effort=low`，偶尔仍带一小段思考块，只取文字块；
+Gemini 3 Flash 用 `thinking_level=MINIMAL`。
+
+选型依据（12-22 实测，当时走本机 LiteLLM，八段 Chris 原话并排）：Sonnet 5.6 约 1.4–2.7 秒、八段都听对、能复述细节；
 Gemini 3 Flash 约 1 秒、方向对但细节少；Haiku 4.5 会把自己当主任务（「我没看到你之前的问题」）；
 Gemini 3.6 Flash 几处听岔；2.5 Flash Lite 一半是「哦，知道了」。保温（复用连接）实测无收益。
 
@@ -24,18 +29,18 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 
-import aiohttp
-
 log = logging.getLogger("closecrab.voice.understand_ack")
 
-PRIMARY = (os.environ.get("CLOSECRAB_ACK_MODEL", "claude-sonnet-5-6"), {"reasoning_effort": "none"})
-BACKUP = (os.environ.get("CLOSECRAB_ACK_BACKUP_MODEL", "gemini-3-flash-preview"), {"reasoning_effort": "none"})
-ENDPOINT = os.environ.get("CLOSECRAB_ACK_ENDPOINT", "http://127.0.0.1:18000/v1/chat/completions")
+PRIMARY = os.environ.get("CLOSECRAB_ACK_MODEL", "claude-sonnet-5-6")
+BACKUP = os.environ.get("CLOSECRAB_ACK_BACKUP_MODEL", "gemini-3-flash-preview")
+PROJECT = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID") or os.environ.get("GOOGLE_CLOUD_PROJECT") or "[REDACTED]"
+LOCATION = "global"
 LOG_PATH = os.path.expanduser(os.environ.get("CLOSECRAB_ACK_LOG", "~/.closecrab/understand_ack.jsonl"))
 TIMEOUT_S = 3.0      # 念不念的上限
 RECORD_S = 15.0      # 超时后还接着等多久，只为记下真实耗时
 MIN_CHARS = 6        # 「好」「停」「继续」这种太短的不复述
 MAX_CHARS = 40       # 模型偶尔超长，超了就不念
+MAX_TOKENS = 200     # Sonnet 偶尔带一小段思考块，留点余量免得文字被截
 
 SYSTEM_PROMPT = (
     "你是语音助手 Jarvis。用户刚说了一段话（语音转写，可能有同音错字）。用一句口语化的中文简短回应，"
@@ -55,29 +60,58 @@ def clean(reply: str) -> str:
     return s
 
 
-def _key() -> str:
-    return os.environ.get("LITELLM_KEY") or os.environ.get("LITELLM_MASTER_KEY", "")
+_gemini = None
 
 
-async def _ask(model: str, extra: dict, text: str, key: str, timeout: float) -> dict:
-    """调一个模型。返回 {model, secs, raw, text, status}；status ∈ ok / empty / http_N / timeout / error。"""
-    body = {"model": model, "max_tokens": 120,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}], **extra}
+def _gemini_client():
+    """google-genai 的 Vertex 客户端，进程内复用（ADC；显式 vertexai=True，环境里的 GEMINI_API_KEY 不影响）。"""
+    global _gemini
+    if _gemini is None:
+        from google import genai
+        _gemini = genai.Client(vertexai=True, project=PROJECT, location=LOCATION)
+    return _gemini
+
+
+async def _call_claude(model: str, text: str) -> str:
+    from closecrab.utils.info_scorer import _get_client
+    client = await _get_client()
+    if client is None:
+        raise RuntimeError("AsyncAnthropicVertex 不可用")
+    resp = await client.messages.create(
+        model=model, max_tokens=MAX_TOKENS, system=SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": text}],
+        extra_body={"output_config": {"effort": "low"}},
+    )
+    return "".join(getattr(b, "text", "") or "" for b in (resp.content or []) if getattr(b, "type", None) == "text")
+
+
+async def _call_gemini(model: str, text: str) -> str:
+    from google.genai import types
+    resp = await _gemini_client().aio.models.generate_content(
+        model=model, contents=text,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT, max_output_tokens=MAX_TOKENS,
+            thinking_config=types.ThinkingConfig(thinking_level="MINIMAL"),
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        ),
+    )
+    return resp.text or ""
+
+
+async def _ask(model: str, text: str, timeout: float) -> dict:
+    """调一个模型（claude-* 走 Anthropic Vertex，其余走 Gemini Vertex）。
+    返回 {model, secs, raw, text, status}；status ∈ ok / empty / http_N / timeout / error。"""
     t0 = time.monotonic()
     out = {"model": model, "secs": None, "raw": "", "text": "", "status": "error"}
+    call = _call_claude if model.startswith("claude") else _call_gemini
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
-            async with s.post(ENDPOINT, json=body, headers={"Authorization": f"Bearer {key}"}) as r:
-                if r.status != 200:
-                    out["status"] = f"http_{r.status}"
-                    return out
-                data = await r.json()
-        raw = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+        raw = (await asyncio.wait_for(call(model, text), timeout)).strip()
         out.update(raw=raw, text=clean(raw), status="ok" if clean(raw) else "empty")
     except asyncio.TimeoutError:
         out["status"] = "timeout"
     except Exception as e:  # noqa: BLE001
-        out["status"] = "error"
+        code = getattr(e, "status_code", None) or getattr(e, "code", None)
+        out["status"] = f"http_{code}" if isinstance(code, int) else "error"
         out["raw"] = str(e)[:200]
     finally:
         out["secs"] = round(time.monotonic() - t0, 3)
@@ -107,15 +141,11 @@ async def understand(text: str, *, timeout: float = TIMEOUT_S) -> str:
     text = (text or "").strip()
     if len(text) < MIN_CHARS:
         return ""
-    key = _key()
-    if not key:
-        log.info("理解复述跳过：没有 LITELLM_KEY")
-        return ""
     loop = asyncio.get_running_loop()
     t0 = loop.time()
     tasks = {
-        "primary": asyncio.ensure_future(_ask(*PRIMARY, text, key, RECORD_S)),
-        "backup": asyncio.ensure_future(_ask(*BACKUP, text, key, RECORD_S)),
+        "primary": asyncio.ensure_future(_ask(PRIMARY, text, RECORD_S)),
+        "backup": asyncio.ensure_future(_ask(BACKUP, text, RECORD_S)),
     }
     rec = {"ts": datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S+08:00"), "input": text, "limit_s": timeout, "used": None}
 
