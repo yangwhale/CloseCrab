@@ -83,6 +83,38 @@ def test_is_jetski_subclass():
     assert issubclass(AgyACPWorker, JetskiACPWorker)
 
 
+def test_brain_dir_matches_effective_app_data_dir():
+    home_cli = _home_logged_in("antigravity-cli")
+    with mock.patch.dict(os.environ, {}, clear=False), \
+            mock.patch("pathlib.Path.home", return_value=home_cli):
+        os.environ.pop("AGY_APP_DATA_DIR", None)
+        w = AgyACPWorker(agy_bin="/x/agy", bot_name="tiemu")
+        assert w._async_subs is True
+        assert w._watch is not None
+        assert w._watch._brain == home_cli / ".gemini" / "antigravity-cli" / "brain"
+
+    home_app = _home_logged_in("antigravity")
+    with mock.patch.dict(os.environ, {}, clear=False), \
+            mock.patch("pathlib.Path.home", return_value=home_app):
+        os.environ.pop("AGY_APP_DATA_DIR", None)
+        w = AgyACPWorker(agy_bin="/x/agy", bot_name="tiemu")
+        assert w._watch._brain == home_app / ".gemini" / "antigravity" / "brain"
+
+    home_custom = _home_logged_in("custom")
+    with mock.patch("pathlib.Path.home", return_value=home_custom):
+        w = AgyACPWorker(agy_bin="/x/agy", app_data_dir="custom", bot_name="tiemu")
+        assert w._watch._brain == home_custom / ".gemini" / "custom" / "brain"
+
+
+def test_async_subagents_scope():
+    home = _home_logged_in("antigravity-cli")
+    with mock.patch("pathlib.Path.home", return_value=home):
+        w_tiemu = AgyACPWorker(agy_bin="/x/agy", bot_name="tiemu")
+        w_tommy = AgyACPWorker(agy_bin="/x/agy", bot_name="tommy")
+        assert w_tiemu._async_subs is True and w_tiemu._watch is not None
+        assert w_tommy._async_subs is False and w_tommy._watch is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

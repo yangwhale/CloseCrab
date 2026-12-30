@@ -120,7 +120,7 @@ _LONG_RUNNING_TOOLS = {"schedule", "invoke_subagent", "manage_subagents", "swarm
 #   - 每个子 agent 的进度由 `_watch_loop` 每秒读一次会话记录得来（`jetski_subagents`），
 #     send() 在跑时走 on_step，两轮之间走 `_bg_step_callback`。
 # 哪些 bot 打开：逗号分隔的 bot 名，或 all / off。
-_ASYNC_SUBAGENTS = os.environ.get("JETSKI_ASYNC_SUBAGENTS", "hulk")
+_ASYNC_SUBAGENTS = os.environ.get("JETSKI_ASYNC_SUBAGENTS", "hulk,tiemu")
 _SETTLE_S = 2.0
 # 接管前，等主 agent 把正在说的那段说完，最多等这么久。
 _TAKEOVER_WAIT_S = 15.0
@@ -214,7 +214,7 @@ class JetskiACPWorker(GeminiACPWorker):
         self._watch: Optional[SubagentWatch] = None
         if self._async_subs:
             self._acp_subs = ACPSubagentTracker(background=True)
-            self._watch = SubagentWatch()
+            self._watch = SubagentWatch(self._brain_dir())
         self._watch_task: Optional[asyncio.Task] = None
         self._watch_lock = asyncio.Lock()
         self._turn_step = None                    # send() 在跑时的 on_step
@@ -284,6 +284,9 @@ class JetskiACPWorker(GeminiACPWorker):
         # Jetski's own mcp_config.json is usually empty on bot hosts; hand it
         # the stdio MCPs the Gemini workers already use (jina, wiki, ...).
         return super()._load_mcp_servers()
+
+    def _brain_dir(self) -> Path:
+        return Path.home() / ".gemini" / "jetski" / "brain"
 
     def _build_cmd(self) -> list[str]:
         cmd = [self._jetski_bin, "acp"]
