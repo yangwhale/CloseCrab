@@ -188,6 +188,7 @@ class JetskiACPWorker(GeminiACPWorker):
             self._gemini_cwd = str(Path.home() / ".closecrab" / "jetski-workspace" / bot_name)
             Path(self._gemini_cwd).mkdir(parents=True, exist_ok=True)
         self._available_models: list[str] = []
+        self._model_names: dict[str, str] = {}
         self._current_model: str = ""
         self._ctx_used = 0
         self._ctx_size = 1_048_576
@@ -358,9 +359,53 @@ class JetskiACPWorker(GeminiACPWorker):
 
     def _absorb_session_result(self, result: dict):
         models = result.get("models") or {}
-        self._available_models = [m.get("modelId") for m in models.get("availableModels", [])
-                                  if m.get("modelId")]
-        self._current_model = models.get("currentModelId", self._current_model)
+        avail = models.get("availableModels") or []
+        self._available_models = [m.get("modelId") for m in avail
+                                  if isinstance(m, dict) and m.get("modelId")]
+        for m in avail:
+            if not isinstance(m, dict):
+                continue
+            mid, name = m.get("modelId"), m.get("name")
+            if isinstance(mid, str) and mid and isinstance(name, str) and name.strip():
+                self._model_names[mid] = name.strip()
+        self._current_model = models.get("currentModelId") or self._current_model
+
+    def _apply_config_update(self, upd: dict):
+        opts = upd.get("configOptions")
+        if not isinstance(opts, list):
+            return
+        model_val = ""
+        thought_val = ""
+        for item in opts:
+            if not isinstance(item, dict):
+                continue
+            cid = item.get("id")
+            cur = item.get("currentValue")
+            if cid == "model":
+                if isinstance(cur, str) and cur:
+                    model_val = cur
+                raw_opts = item.get("options")
+                for o in raw_opts if isinstance(raw_opts, list) else ():
+                    if not isinstance(o, dict):
+                        continue
+                    val, name = o.get("value"), o.get("name")
+                    if isinstance(val, str) and val and isinstance(name, str) and name.strip():
+                        self._model_names[val] = name.strip()
+            elif cid == "thought_level":
+                if isinstance(cur, str) and cur:
+                    thought_val = cur
+        if not model_val:
+            return
+        combined = f"{model_val}-{thought_val}" if thought_val else ""
+        chosen = combined if (combined and combined in self._available_models) else model_val
+        prev = self._current_model
+        self._current_model = chosen
+        # 服务端主动切模型时同步 self._model，避免下一轮 send() 又切回旧模型；
+        # 若用户已通过 set_model_live 排队或初始 model 尚未应用，则不覆盖。
+        if self._model == prev or (not self._model and self._acp_session_id):
+            self._model = chosen
+        if chosen != prev:
+            log.info(f"Jetski model updated by server: {prev!r} -> {chosen!r}")
 
     async def _try_load_session(self, target_id: str, mcp_servers: list) -> bool:
         if not self._prompt_allows_load(target_id):
@@ -449,6 +494,8 @@ class JetskiACPWorker(GeminiACPWorker):
         self._released = False
         reply = await super().send(text, *args, **kwargs)
         if self._released:
+            if not self._interrupted:
+                self._usage["turns"] += 1
             self._held_id = self._req_id
             self._bg_stop_at = None
             self._has_text = False
@@ -871,9 +918,12 @@ class JetskiACPWorker(GeminiACPWorker):
         if msg.get("method") == "session/update":
             upd = (msg.get("params") or {}).get("update") or {}
             self._track(upd)
-            if upd.get("sessionUpdate") == "usage_update":
+            kind = upd.get("sessionUpdate")
+            if kind == "usage_update":
                 self._ctx_used = upd.get("used", self._ctx_used) or 0
                 self._ctx_size = upd.get("size", self._ctx_size) or self._ctx_size
+            elif kind == "config_option_update":
+                self._apply_config_update(upd)
         elif "id" in msg and isinstance(msg.get("result"), dict):
             usage = msg["result"].get("usage")
             if isinstance(usage, dict) and "inputTokens" in usage:
@@ -891,7 +941,12 @@ class JetskiACPWorker(GeminiACPWorker):
         u["session_duration_s"] = int(time.monotonic() - self._start_time) if self._start_time else 0
         if self._start_wall:
             u["session_start_ts"] = self._start_wall
-        u["model"] = self._current_model
+        model = self._current_model
+        if model == "auto":
+            model = self._model_names.get("auto") or model
+        u["model"] = model
+        if model:
+            u["session_model"] = model
         u["compaction_count"] = 0
         u["compaction_pending"] = False
         return u

@@ -888,7 +888,8 @@ class GeminiACPWorker(Worker):
                             "cache_creation_input_tokens", 0)
                         self._usage["cache_read_input_tokens"] = tc.get(
                             "cache_read_input_tokens", 0)
-                    self._usage["turns"] += 1
+                    if not self._interrupted and result.get("stopReason") != "cancelled":
+                        self._usage["turns"] += 1
                     self._check_compaction_needed()
 
                     # Extract text from final response as fallback
@@ -953,14 +954,42 @@ class GeminiACPWorker(Worker):
         """子类可以在 `session/prompt` 返回之前就结束这一轮（见 JetskiACPWorker）。"""
         return False
 
+    @staticmethod
+    def _pick_permission_option(options) -> str:
+        """Pick an optionId from ACP permission options (prefers allow*, falls back to first/allow)."""
+        if not isinstance(options, list):
+            return "allow"
+
+        def _opt_id(opt) -> str:
+            if not isinstance(opt, dict):
+                return ""
+            for key in ("optionId", "id"):
+                val = opt.get(key)
+                if isinstance(val, str) and val:
+                    return val
+            return ""
+
+        for opt in options:
+            if not isinstance(opt, dict):
+                continue
+            oid = _opt_id(opt)
+            kind = opt.get("kind")
+            if oid and isinstance(kind, str) and kind.startswith("allow"):
+                return oid
+        if options:
+            oid = _opt_id(options[0])
+            if oid:
+                return oid
+        return "allow"
+
     async def _handle_server_request(self, msg: dict):
         """Handle server-initiated JSON-RPC requests (permission, etc.)."""
         method = msg.get("method", "")
-        params = msg.get("params", {})
+        raw_params = msg.get("params")
+        params = raw_params if isinstance(raw_params, dict) else {}
 
         if method == "session/request_permission":
-            options = params.get("options", [])
-            option_id = options[0]["id"] if options else "allow"
+            option_id = self._pick_permission_option(params.get("options"))
             await self._respond_to_request(msg, {
                 "outcome": {"outcome": "selected", "optionId": option_id},
             })
