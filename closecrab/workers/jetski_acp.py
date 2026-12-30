@@ -46,7 +46,7 @@ from typing import Optional
 
 from .acp_subagent import ACPSubagentTracker, is_subagent_call, subagent_args
 from .gemini_acp import GeminiACPWorker
-from .jetski_subagents import SubagentWatch, read_new
+from .jetski_subagents import SubagentWatch, read_new, read_roster
 
 log = logging.getLogger("closecrab.workers.jetski_acp")
 
@@ -126,8 +126,8 @@ _SETTLE_S = 2.0
 _TAKEOVER_WAIT_S = 15.0
 # 多久读一次子 agent 的会话记录。
 _WATCH_S = 1.0
-# send_message 会叫醒停下的子 agent，跟派新的一样会让请求一直挂着。
-_BG_AGENT_TOOLS = {"invoke_subagent", "send_message", "run_workflow", "swarm"}
+# send_message / post_message 会叫醒停下的子 agent / swarm 成员，跟派新的一样会让请求一直挂着。
+_BG_AGENT_TOOLS = {"invoke_subagent", "send_message", "run_workflow", "swarm", "post_message"}
 
 
 def _async_enabled(bot_name: str) -> bool:
@@ -481,6 +481,7 @@ class JetskiACPWorker(GeminiACPWorker):
             super()._on_prompt_start()
             if self._watch:
                 self._watch.begin(self._acp_session_id or "")
+                self._ensure_watch()
 
     def _track(self, upd: dict):
         kind = upd.get("sessionUpdate")
@@ -625,19 +626,28 @@ class JetskiACPWorker(GeminiACPWorker):
                 self._watch.register(a)
             else:
                 self._watch.drop(a["tu"])
-        if (self._watch.open_count or self._subs_live) and (
-                self._watch_task is None or self._watch_task.done()):
+        self._ensure_watch()
+
+    def _watching(self) -> bool:
+        # 在等的 swarm 成员只会被这一轮的主 agent 叫醒，没有请求开着就不用看。
+        return bool(self._watch.open_count or self._subs_live
+                    or (self._turn_step and self._watch.alive_count))
+
+    def _ensure_watch(self):
+        if self._watching() and (self._watch_task is None or self._watch_task.done()):
             self._watch_task = asyncio.create_task(self._watch_loop())
 
     async def _watch_loop(self):
-        while self._watch.open_count or self._subs_live:
+        while self._watching():
             async with self._watch_lock:
                 await self._emit_sub(await self._poll_subs())
             await asyncio.sleep(_WATCH_S)
 
     async def _poll_subs(self) -> list[dict]:
         try:
-            return self._watch.feed(await asyncio.to_thread(read_new, self._watch.sources()))
+            roster = self._watch.roster()
+            chunks = await asyncio.to_thread(read_new, self._watch.sources())
+            return self._watch.feed(chunks, roster=await asyncio.to_thread(read_roster, *roster))
         except Exception as e:  # noqa: BLE001 - 记录格式变了也不能影响收发消息
             log.warning(f"Jetski sub-agent transcript poll failed: {e}", exc_info=True)
             return []
@@ -649,7 +659,7 @@ class JetskiACPWorker(GeminiACPWorker):
             await self._finish_subs("completed")
 
     async def _finish_subs(self, status: str):
-        if not self._watch or not self._watch.open_count:
+        if not self._watch or not self._watch.alive_count:
             return
         async with self._watch_lock:
             # 收尾前再读一次：已经自己跑完的按跑完算，也把最后几步补上。

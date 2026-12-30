@@ -33,9 +33,17 @@ ACP 流里只有「派出去了」（见 `acp_subagent`）。Jetski 把每个会
 并且安静了 `QUIET_S` 秒。这跟 ACP server 判断「整棵会话树空闲、可以返回 session/prompt」是同一件事，
 只是按单个会话判。之后又被叫醒（又出现一步 PLANNER_RESPONSE）就改回在跑。
 
+## swarm 成员
+
+`swarm` 工具加的成员也是一个个会话，读法一样，只是会话 id 来自主会话目录下的
+`.system_generated/swarm/members.json`。它们空闲时不算跑完，是在公告板上等人点名：状态记 `waiting`。
+判据同上，另外 `swarm_wait` 的结果之后不会再有一步 PLANNER_RESPONSE，也算停下 —— Jetski 自己的
+`swarm status` 也是看会话停没停，不看 members.json 里的 `wake_mode`（没调 swarm_wait 就停下的仍写着 working）。
+一处不同：后台任务还没结束的，这里仍算在跑。被叫醒（来信）就改回在跑。
+
 对不上号的子 agent（文件没有、格式变了、Role / Prompt 匹配不到）只显示「在跑」，等整轮收尾时一起结束。
 
-`SubagentWatch` 只有 `read_new` 碰文件；其余是纯逻辑，都在 event loop 里调。
+读文件的是 `read_new` / `read_roster`，放线程里跑；其余是纯逻辑，都在 event loop 里调。
 """
 from __future__ import annotations
 
@@ -50,7 +58,7 @@ from typing import Any, Iterable, Optional
 from .acp_subagent import (DONE_NOTE, _agent_tool_use, _get, _sub_line, _sub_result, _task_done,
                            _task_started)
 
-__all__ = ["SubagentWatch", "read_new", "transcript_path", "QUIET_S"]
+__all__ = ["SubagentWatch", "read_new", "read_roster", "transcript_path", "QUIET_S"]
 
 #: 空闲多久算跑完。来信和后台任务的结果会在一两秒内把会话叫醒，留出这点时间免得刚标完成又改回来。
 QUIET_S = 2.0
@@ -58,6 +66,7 @@ QUIET_S = 2.0
 READ_MAX = 2 * 1024 * 1024
 #: 跑完的还留着看多少个：主 agent 可能再用 send_message 叫醒它们。
 KEEP_DONE = 30
+WAITING_NOTE = "在等人点名"
 
 _UUID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 _CONV_IN_RESULT = re.compile(r'"conversationId":\s*"([0-9a-f-]{36})"')
@@ -125,6 +134,24 @@ def read_new(sources: Iterable[tuple[str, Path, int]]) -> list[tuple[str, int, i
     return out
 
 
+def read_roster(path: Optional[Path], stamp: Any) -> Optional[tuple[Any, dict]]:
+    """【阻塞】swarm 名单。没有、没变（`stamp` 相同）或读不懂都返回 None。"""
+    if path is None:
+        return None
+    try:
+        st = os.stat(path)
+        if (st.st_mtime_ns, st.st_size) == stamp:
+            return None
+        members = json.loads(path.read_text(encoding="utf-8")).get("members")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return ((st.st_mtime_ns, st.st_size), members) if isinstance(members, dict) else None
+
+
+def _hash(s: str) -> str:
+    return hashlib.sha1(s.encode()).hexdigest()[:12]
+
+
 def _decode(v: Any) -> Any:
     """args 的值是一段 JSON；太长的被截断过，把剩下的那截解出来。"""
     if not isinstance(v, str):
@@ -165,6 +192,8 @@ def _tool_input(name: str, args: dict) -> tuple[str, dict]:
         return str(args.get("ToolName") or name), inner if isinstance(inner, dict) else {}
     if name == "send_message":              # 收件人只是一串会话 id
         return name, {"Message": args.get("Message") or ""}
+    if name == "post_message":
+        return name, {"text": args.get("text") or ""}
     cc, keys = _NAMES.get(name, (name, None))
     if keys is None:
         return cc, {k: v for k, v in args.items() if k not in ("toolSummary", "toolAction")}
@@ -182,6 +211,7 @@ class _Node:
         self.a = a or {}
         self.parent = parent
         self.conv = conv
+        self.name = ""
         self.kids: list[_Node] = []
         self.offset = 0
         self.verified = False           # 子会话第一条消息跟派活的 Prompt 对上了
@@ -195,6 +225,16 @@ class _Node:
         self.report = ""
         self.said = ""
         self.done = False
+        # swarm 成员
+        self.swarm = False
+        self.waiting = False
+        self.killed = False
+        self.halted = False             # 停下的 / 上个进程留下的：收到来信才算又活了
+        self.announced = True           # App 上立过卡片
+
+    @property
+    def busy(self) -> bool:
+        return not self.done and not self.waiting
 
     @property
     def tu(self) -> str:
@@ -208,15 +248,20 @@ class SubagentWatch:
         self._root = _Node(None, None)
         self._nodes: dict[str, _Node] = {}      # tu → 在跑的 ＋ 最近跑完的
         self._seen: set[str] = set()            # 登记过的 tu：收尾之后迟到的 update 不能再登记一次
+        self._stamp: Any = None                 # members.json 上次读到的版本
+        self._briefs: dict[str, str] = {}
         self._unclaimed: list[_Node] = []       # 主会话记录里派出的、还没跟 ACP 那条对上的
 
     # ── 由 worker 调 ─────────────────────────────────────────────
 
     def begin(self, session_id: str) -> None:
         """新的一轮、上一轮没有留下在跑的：从主会话记录现在的末尾开始看。"""
-        if session_id != self._root.conv:
+        fresh = session_id != self._root.conv
+        if fresh:
             self._nodes.clear()
-        for n in [n for n in self._nodes.values() if not n.done]:
+            self._stamp = None
+            self._briefs.clear()
+        for n in [n for n in self._nodes.values() if n.busy]:
             self._forget(n)
         kids = [n for n in self._root.kids if n.tu in self._nodes]
         self._root = _Node(None, None, session_id)
@@ -229,9 +274,17 @@ class SubagentWatch:
             self._root.offset = os.stat(transcript_path(self._brain, session_id)).st_size
         except OSError:
             pass
+        if fresh:
+            self._sync_members(read_roster(*self.roster()), dormant=True)
 
     @property
     def open_count(self) -> int:
+        """在跑的。"""
+        return sum(n.busy for n in self._nodes.values())
+
+    @property
+    def alive_count(self) -> int:
+        """在跑的 ＋ 在等的。"""
         return sum(not n.done for n in self._nodes.values())
 
     def register(self, a: dict) -> None:
@@ -249,11 +302,18 @@ class SubagentWatch:
             self._forget(n)
 
     def sources(self) -> list[tuple[str, Path, int]]:
-        nodes = [self._root] + [n for n in self._nodes.values() if n.conv]
+        nodes = [self._root] + [n for n in self._nodes.values() if n.conv and not n.killed]
         return [(n.conv, transcript_path(self._brain, n.conv), n.offset) for n in nodes
                 if _UUID.match(n.conv)]
 
-    def feed(self, chunks: list[tuple[str, int, int, list[dict]]], now: Optional[float] = None) -> list[dict]:
+    def roster(self) -> tuple[Optional[Path], Any]:
+        """`read_roster` 的参数。"""
+        conv = self._root.conv
+        path = self._brain / conv / ".system_generated" / "swarm" / "members.json"
+        return (path if _UUID.match(conv) else None), self._stamp
+
+    def feed(self, chunks: list[tuple[str, int, int, list[dict]]], now: Optional[float] = None,
+             roster: Optional[tuple[Any, dict]] = None) -> list[dict]:
         """`read_new` 读到的新行 → 事件。没有新行也要调，「安静了多久」靠它推进。"""
         now = time.monotonic() if now is None else now
         out: list[dict] = []
@@ -268,6 +328,7 @@ class SubagentWatch:
                     break
                 out += self._row(n, d, now)
         self._claim()
+        out += self._sync_members(roster)
         out += self._settle(now)
         return out
 
@@ -275,9 +336,67 @@ class SubagentWatch:
         """整棵树一起收尾：completed（server 说全空闲了）/ stopped / unknown。先孙后子。"""
         out: list[dict] = []
         for n in self._deep_first():
-            if not n.done:
+            if n.done:
+                continue
+            if n.swarm and status == "completed":
+                out += self._park(n)
+            else:
                 out += self._close(n, "failed" if status == "completed" and n.errored else status)
         return out
+
+    # ── swarm 成员 ───────────────────────────────────────────────
+
+    def _sync_members(self, roster: Optional[tuple[Any, dict]], dormant: bool = False) -> list[dict]:
+        """`dormant`：进程刚起来，名单上的都是上个进程留下的，没人在跑；先不显示，被叫醒再说。"""
+        if not roster:
+            return []
+        self._stamp, members = roster
+        out: list[dict] = []
+        known = {n.name: n for n in self._nodes.values() if n.swarm}
+        for name, m in members.items():
+            if not isinstance(m, dict) or m.get("role") == "coordinator":
+                continue
+            conv = str(m.get("conversation_id") or "")
+            killed = bool(m.get("killed")) or "KILLED" in (m.get("desired_state"), m.get("phase"))
+            n = known.get(name)
+            if n is not None and n.conv == conv:
+                if killed and not n.killed:
+                    n.killed = True
+                    if not n.done:
+                        out += self._close(n, "stopped")
+                continue
+            if killed or not _UUID.match(conv) or conv == self._root.conv:
+                continue
+            brief = self._briefs.get(name) or self._briefs.get(re.sub(r"-\d+$", "", name), "")
+            n = _Node({"tu": _hash(conv), "desc": str(name)[:80], "prompt": brief, "kind": "swarm", "bg": True},
+                      known.get(str(m.get("added_by") or ""), self._root), conv)
+            n.name, n.swarm, n.verified = name, True, True
+            known[name] = self._nodes[n.tu] = n
+            n.parent.kids.append(n)
+            if dormant:
+                n.done = n.halted = True
+                n.announced = False
+                try:
+                    n.offset = os.stat(transcript_path(self._brain, conv)).st_size
+                except OSError:
+                    pass
+            else:
+                out += self._announce(n)
+        return out
+
+    def _announce(self, n: _Node) -> list[dict]:
+        n.announced = True
+        spawn = _agent_tool_use(n.a)
+        if n.parent.tu:
+            spawn["parent_tool_use_id"] = n.parent.tu
+        out = [spawn, _task_started(n.a)]
+        return out + [_sub_line(n.a, f"任务：{n.a['prompt']}")] if n.a["prompt"] else out
+
+    def _park(self, n: _Node) -> list[dict]:
+        if n.waiting:
+            return []
+        n.waiting = True
+        return [_task_done(n.a, "waiting", WAITING_NOTE)]
 
     # ── 一行记录 ─────────────────────────────────────────────────
 
@@ -290,6 +409,11 @@ class SubagentWatch:
                 self._unbind(n)
                 return []
             n.verified = True
+        if n.halted:
+            if kind not in ("SYSTEM_MESSAGE", "USER_INPUT"):
+                return []                   # 停下那一刻正在写的最后几行
+            n.calls.clear()
+            n.tasks.clear()
         n.last_at = now
         if kind == "PLANNER_RESPONSE":
             return self._planner(n, d, step, content)
@@ -303,7 +427,7 @@ class SubagentWatch:
     def _planner(self, n: _Node, d: dict, step: int, content: str) -> list[dict]:
         root = n is self._root
         out: list[dict] = []
-        if n.done:
+        if n.done or n.waiting:
             out += self._reopen(n)
         # 进程重启后 step_index 会退回去重新数，更大的那些不会再有结果了。
         for i in [i for i in n.calls if i >= step]:
@@ -317,7 +441,7 @@ class SubagentWatch:
                 out.append(_sub_line(n.a, n.said))
         for k, c in enumerate(calls):
             name, args = str(c.get("name") or ""), _args(c)
-            tid = hashlib.sha1(f"{n.conv}:{step}:{k}:{n.tools}".encode()).hexdigest()[:12]
+            tid = _hash(f"{n.conv}:{step}:{k}:{n.tools}")
             n.tools += 1
             kid = None
             if name == "invoke_subagent":
@@ -334,12 +458,14 @@ class SubagentWatch:
                     self._nodes[tid] = kid
                     out.append(dict(_agent_tool_use(kid.a), parent_tool_use_id=n.tu))
                     out += [_task_started(kid.a), _sub_line(kid.a, f"任务：{prompt}")]
-            elif not root:
+            elif not root and name != "swarm_wait":     # 「在等」是状态，不占最新一步
                 cc, inp = _tool_input(name, args)
                 out.append({"type": "assistant", "parent_tool_use_id": n.tu, "message": {"content": [
                     {"type": "tool_use", "id": tid, "name": cc, "input": inp}]}})
                 if name == "send_message" and args.get("Recipient") == n.parent.conv:
                     n.report = str(args.get("Message") or "").strip()
+            elif name == "swarm" and args.get("action") == "add":
+                self._briefs[str(args.get("name") or "")] = str(args.get("brief") or "")
             n.calls[step + 1 + k] = (name, args, tid, kid)
         return out
 
@@ -361,6 +487,8 @@ class SubagentWatch:
             m = _TASK_IN_RESULT.search(content)
             if m and args.get("IsDaemon") is not True and str(args.get("IsDaemon")).lower() != "true":
                 n.tasks[m[1]] = name == "schedule" and not args.get("CronExpression")
+        elif status == "DONE" and name == "swarm_wait" and text.startswith("Waiting for"):
+            n.idle = True
         elif status == "DONE" and name == "manage_task" and args.get("Action") == "kill":
             n.tasks.pop(str(args.get("TaskId")), None)
         elif status == "DONE" and name == "manage_subagents" and args.get("Action") in ("kill", "kill_all"):
@@ -379,8 +507,7 @@ class SubagentWatch:
             n.errored = True
             return []
         if kind == "USER_INPUT":
-            n.idle = False
-            return []
+            return self._wake(n)
         out: list[dict] = []
         for m in _MESSAGE.finditer(content):
             sender, prio, body = m[1], m[2], content[m.end():].lstrip()
@@ -396,8 +523,12 @@ class SubagentWatch:
                 if body.startswith("Task id ") or n.tasks[sender]:
                     del n.tasks[sender]
             if prio != "LOW":
-                n.idle = False
+                out += self._wake(n)
         return out
+
+    def _wake(self, n: _Node) -> list[dict]:
+        n.idle = n.halted = False
+        return self._reopen(n) if n.swarm and not n.busy else []
 
     # ── 对号、收尾 ───────────────────────────────────────────────
 
@@ -430,7 +561,10 @@ class SubagentWatch:
         out: list[dict] = []
         for n in self._deep_first():
             if (n.done or not n.conv or not n.idle or n.calls or n.tasks
-                    or any(not k.done for k in n.kids) or now - n.last_at < QUIET_S):
+                    or any(k.busy for k in n.kids) or now - n.last_at < QUIET_S):
+                continue
+            if n.swarm:
+                out += self._park(n)
                 continue
             out += self._close(n, "completed")
             if n.parent is not None:
@@ -446,7 +580,7 @@ class SubagentWatch:
                _task_done(n.a, status, note)]
         n.done = True
         if status == "completed" and n.conv:
-            old = [x for x in self._nodes.values() if x.done]
+            old = [x for x in self._nodes.values() if x.done and not x.swarm]
             for x in old[:max(0, len(old) - KEEP_DONE)]:
                 self._forget(x)
         else:
@@ -462,10 +596,15 @@ class SubagentWatch:
 
     def _forget(self, n: _Node) -> None:
         n.done = True
-        self._nodes.pop(n.tu, None)
+        if n.swarm:                         # 还在名单上，被点名会再醒
+            n.halted, n.waiting = True, False
+        else:
+            self._nodes.pop(n.tu, None)
 
     def _reopen(self, n: _Node) -> list[dict]:
-        n.done = False
+        n.done = n.waiting = False
+        if not n.announced:
+            return self._announce(n)
         n.report = ""
         self._nodes.pop(n.tu, None)         # 挪到最后，算最近的
         self._nodes[n.tu] = n

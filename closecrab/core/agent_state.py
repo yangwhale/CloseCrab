@@ -125,6 +125,10 @@ class TaskView:
     def running(self) -> bool:
         return self.done_at is None
 
+    @property
+    def waiting(self) -> bool:
+        return self.running and self.status == "waiting"
+
     def elapsed(self, now: float) -> float:
         return (self.done_at or now) - self.started_at
 
@@ -382,7 +386,9 @@ class AgentState:
             status = d.get("status") or "completed"
             task.status = status
             task.summary = (d.get("summary") or "")[:120]
-            if status != "running":
+            if status == "waiting":         # swarm 成员在等人点名：没在干活，也没跑完
+                task.done_at, task.activity = None, ""
+            elif status != "running":
                 task.done_at = now
                 task.activity = ""
             return True
@@ -473,8 +479,10 @@ class AgentState:
                    if self.turn_started_at else 0.0,
             # 子 agent 和后台任务**分开数**。混在一起的话，跑一条后台命令
             # 屏幕上就多一个「子 agent」，而那是假的。
-            "subs": {"run": sum(1 for t in subs if t.running),
-                     "done": sum(1 for t in subs if not t.running)},
+            # 在等人点名的 swarm 成员两边都不算，有才多一个 `wait`。
+            "subs": {"run": sum(1 for t in subs if t.running and not t.waiting),
+                     "done": sum(1 for t in subs if not t.running),
+                     **({"wait": w} if (w := sum(t.waiting for t in subs)) else {})},
             "bg": {"run": sum(1 for t in bgs if t.running),
                    "done": sum(1 for t in bgs if not t.running)},
             "tasks": [

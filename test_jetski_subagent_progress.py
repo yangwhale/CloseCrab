@@ -481,3 +481,110 @@ def test_spawned_between_turns_joins_the_last_turn(monkeypatch):
     snap = st.snapshot()
     assert snap["subs"] == {"run": 1, "done": 0} and snap["act"] == "" and not snap["on"]
     assert TS.get_store().owner_of(short_tu("call_a")) == "log1"
+
+
+# ── swarm 成员 ───────────────────────────────────────────────────
+
+def _roster(rig, **members):
+    """members: 名字=会话 id，或 (会话 id, 其余字段)"""
+    d = {"coordinator": {"conversation_id": MAIN, "role": "coordinator"}}
+    for name, m in members.items():
+        conv, kw = m if isinstance(m, tuple) else (m, {})
+        # wake_mode / phase 故意给「在干活」：状态不许从这里抄
+        d[name] = {"conversation_id": conv, "role": "worker", "phase": "RUNNING", "wake_mode": "working", **kw}
+    p = JS.transcript_path(rig.brain, MAIN).parents[1] / "swarm" / "members.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"title": "t", "members": d}))
+
+
+def _poll_swarm(rig, dt=1.0):
+    rig.t += dt
+    for _ in range(2):
+        rig.feed(rig.watch.feed(JS.read_new(rig.watch.sources()), rig.t, JS.read_roster(*rig.watch.roster())))
+    return rig.tasks()
+
+
+@pytest.fixture
+def swarm(rig):
+    rig.main.plan("", ("swarm", {"action": "add", "name": "red", "brief": "干红活"}),
+                  ("swarm", {"action": "add", "name": "blue", "brief": "干蓝活"}))
+    rig.main.result()
+    rig.main.result()
+    _roster(rig, red=A, blue=B)
+    logs = Log(rig.brain, A), Log(rig.brain, B)
+    for x in logs:
+        x.message(MAIN, "你是 swarm 的成员")
+    _poll_swarm(rig)
+    rig.st.end_turn()
+    return rig, *logs
+
+
+def test_swarm_member_waiting_is_neither_running_nor_done(swarm):
+    rig, red, blue = swarm
+    assert rig.subs() == {"run": 2, "done": 0} and rig.tasks()["red"]["kind"] == "swarm"
+    assert any("干红活" in str(e) for e in rig.evs)
+    red.plan("", ("post_message", {"text": "@blue 做好了"}), ("swarm_wait", {"since": 3}))
+    red.result('{"status":"posted"}')
+    red.result("Waiting for a message that calls on you by name posted after #3.")
+    blue.plan("我停一下")                                # 没调 swarm_wait 就停下，也是在等
+    _poll_swarm(rig)
+    t = _poll_swarm(rig, 3)
+    assert t["red"]["st"] == t["blue"]["st"] == "waiting" and t["red"]["sum"] == "在等人点名"
+    assert "@blue 做好了" in t["red"]["last"]
+    assert rig.subs() == {"run": 0, "done": 0, "wait": 2} and rig.watch.open_count == 0
+
+    st = AgentState()                                   # 新的一轮：在等的照样接过来
+    st.begin_turn(task="y")
+    st.adopt_background(rig.st)
+    rig.st = st
+    assert rig.subs()["wait"] == 2
+    rig.watch.begin(MAIN)
+    blue.message("system", "[swarm] new board message #4")
+    t = _poll_swarm(rig)
+    assert t["blue"]["st"] == "running" and rig.subs() == {"run": 1, "done": 0, "wait": 1}
+    rig.feed(rig.watch.finish("completed"))             # server 说全空闲了 ⇒ 在等，不是完成
+    assert rig.subs() == {"run": 0, "done": 0, "wait": 2}
+
+
+def test_swarm_member_with_background_task_is_running(swarm):
+    rig, red, _ = swarm
+    red.plan("", ("run_command", {"CommandLine": "sleep 60"}), ("swarm_wait", {}))
+    red.bg_task(1)
+    red.result("Waiting for a message posted after #3.")
+    _poll_swarm(rig)
+    assert _poll_swarm(rig, 9)["red"]["st"] == "running"
+
+
+def test_swarm_kill_stop_and_wake_again(swarm):
+    rig, red, blue = swarm
+    _roster(rig, red=(A, {"killed": True, "phase": "KILLED"}), blue=B)
+    t = _poll_swarm(rig)
+    assert t["red"]["st"] == "stopped" and t["blue"]["st"] == "running"
+    rig.feed(rig.watch.finish("stopped"))
+    blue.plan("停下那一刻的半截", ("run_command", {"CommandLine": "ls"}))
+    red.plan("同上")
+    t = _poll_swarm(rig)
+    assert t["blue"]["st"] == t["red"]["st"] == "stopped" and t["blue"]["n"] == 0
+    blue.message(MAIN, "@blue 接着干")
+    assert _poll_swarm(rig)["blue"]["st"] == "running" and rig.subs() == {"run": 1, "done": 1}
+
+
+def test_swarm_left_over_from_last_process_shows_only_when_woken(rig):
+    _roster(rig, red=A, blue=B)
+    red = Log(rig.brain, A)
+    red.plan("以前的步骤", ("run_command", {"CommandLine": "ls"}))
+    rig.watch = JS.SubagentWatch(rig.brain)
+    rig.watch.begin(MAIN)
+    assert _poll_swarm(rig) == {} and rig.watch.alive_count == 0
+    red.message(MAIN, "@red 醒醒")
+    red.plan("", ("run_command", {"CommandLine": "pwd"}))
+    t = _poll_swarm(rig)
+    assert list(t) == ["red"] and t["red"]["st"] == "running" and t["red"]["n"] == 1
+
+
+def test_broken_roster_is_ignored(rig):
+    p = JS.transcript_path(rig.brain, MAIN).parents[1] / "swarm" / "members.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    for bad in ('{"members": [1]}', "[]", '{"members": {"x": 1, "y": {"conversation_id": "../../etc"}}}', '{"mem'):
+        p.write_text(bad)
+        assert _poll_swarm(rig) == {}

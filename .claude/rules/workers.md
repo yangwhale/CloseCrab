@@ -208,6 +208,8 @@ ACP 上只有 `tool_call name=invoke_subagent`（`rawInput` 带 Role / Prompt / 
   子会话第一条消息再核对一次 Prompt，对不上就只显示「在跑」、不记步骤；
 - **跑完 ＝ 那个会话空闲**（最后一步没有工具调用，没有没回来的工具 / 后台任务 / 孙 agent，安静 2 秒），
   不是收到汇报 —— 汇报后可能接着干。又被叫醒就改回在跑；
+- swarm 成员同一套读法，会话 id 来自主会话目录的 `swarm/members.json`。空闲时状态是 `waiting`（在等人点名），
+  `subs` 的 run / done 都不算它，另出一个 `wait`；停没停看会话记录，不看 members.json 的 `wake_mode` / `phase`；
 - 事件带 `_polled`：BotCore 靠它补发快照、收下 send() 返回到这一轮收尾之间的那几条。Claude worker 没有这个键。
 
 ### 内置能力

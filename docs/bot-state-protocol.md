@@ -68,7 +68,7 @@ turn 结束那一下必须立刻出去。被限掉的话屏幕会停在「还在
 | `task` | string | 这一轮**被派去干什么** —— 用户原话，截 80 |
 | `sum` | string | 这一轮**做成了什么** —— 回复第一句，截 80。干完才有 |
 | `sec` | float | 这个 turn 跑了多少秒；结束后冻住 |
-| `subs` | `{run,done}` | 子 agent：几个在跑、几个完了 |
+| `subs` | `{run,done,wait?}` | 子 agent：几个在跑、几个完了；`wait` ＝ 在等人点名的 swarm 成员（两边都不算，有才带） |
 | `bg` | `{run,done}` | 后台命令：同上，**跟子 agent 分开数** |
 | `tasks` | array | 每条任务的明细，见下表 |
 | `unlinked` | int | 挂不到任何任务上的动作数。**不藏** |
@@ -84,7 +84,7 @@ turn 结束那一下必须立刻出去。被限掉的话屏幕会停在「还在
 | `kind` | string | 子 agent 类型（`general-purpose` 之类）；后台命令为空 |
 | `what` | string | 派它去干什么，截 60 字符 |
 | `act` | string | 它此刻在干啥 |
-| `st` | string | `running` / `completed` / `failed` / `unknown` |
+| `st` | string | `running` / `completed` / `failed` / `stopped` / `unknown` / `waiting`（swarm 成员空闲、等人点名，2026-12-30 加） |
 | `sec` | float | 跑了多久 |
 | `sum` | string | 干完那句摘要，截 120 字符 |
 | `tu` | string | 派它的 Agent 调用 id 的短钥匙（**后** 12 位，见下）。跟 `cc.bot.step.sub` 同一把，App 靠它把步骤挂到卡片上。后台命令是那条 Bash 的 id 或空 |
