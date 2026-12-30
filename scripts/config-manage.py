@@ -9,6 +9,7 @@ Usage:
     config-manage.py set-channel <bot_name> <channel_type>
     config-manage.py set-model <bot_name> <preset>     (claude-opus-4.6|claude-opus-4.7|claude-sonnet-4.6|gemini-3-flash|gemini-3.1-pro)
     config-manage.py set-worker-type <bot_name> <claude|gemini|kilo|openclaw|dsh>
+    config-manage.py set-feishu-link <bot_name> <on|off>
     config-manage.py set <bot_name> <field> <value>
     config-manage.py delete <bot_name>
 
@@ -477,6 +478,21 @@ def _model_for_worker(preset_name: str, target_worker: str) -> Optional[str]:
     return MODEL_PRESETS.get(preset_name, {}).get(target_worker)
 
 
+def cmd_set_feishu_link(args):
+    """bots/{name}.feishu_link = "on" | "off"。off：不连飞书 WebSocket、飞书出站全部跳过，其余照常。
+    缺省（没有这个字段）＝ on。凭证不动。重启 bot 生效。"""
+    db = get_db()
+    doc_ref = db.collection("bots").document(args.bot_name)
+    snap = doc_ref.get()
+    if not snap.exists:
+        print(f"Bot '{args.bot_name}' not found")
+        sys.exit(1)
+    old = (snap.to_dict() or {}).get("feishu_link")
+    doc_ref.update({"feishu_link": args.state})
+    print(f"Set feishu_link={args.state} for '{args.bot_name}' (was: {old if old is not None else 'unset = on'})")
+    print("  Restart bot to take effect.")
+
+
 def cmd_set_worker_type(args):
     db = get_db()
     doc_ref = db.collection("bots").document(args.bot_name)
@@ -602,6 +618,13 @@ def main():
     p_wt.add_argument("bot_name")
     p_wt.add_argument("worker_type", choices=list(VALID_WORKER_TYPES))
 
+    # set-feishu-link
+    p_fl = subparsers.add_parser(
+        "set-feishu-link",
+        help="Feishu link on/off — off: no Feishu WebSocket, Feishu outbound skipped (rest unchanged)")
+    p_fl.add_argument("bot_name")
+    p_fl.add_argument("state", choices=["on", "off"])
+
     # set
     p_set = subparsers.add_parser("set", help="Set a config field")
     p_set.add_argument("bot_name")
@@ -654,6 +677,7 @@ def main():
         "set": cmd_set,
         "set-model": cmd_set_model,
         "set-worker-type": cmd_set_worker_type,
+        "set-feishu-link": cmd_set_feishu_link,
         "set-livekit": cmd_set_livekit,
         "delete": cmd_delete,
     }

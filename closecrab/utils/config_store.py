@@ -117,6 +117,9 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
         "livekit": data.get("livekit") or {},
         # GBrain index injection 配置: {list_limit, salience_days, base_url, creds_path, timeout, enabled}
         "gbrain_index": data.get("gbrain_index") or {},
+        # 飞书收发开关 "on" / "off"（缺省 on ＝ 老行为）。off 只切飞书 WebSocket 和飞书出站，
+        # 其余照常。原值透传，解析在 channels/feishu_link.parse。
+        "feishu_link": data.get("feishu_link"),
     }
 
     # Flatten channel-specific config to top level

@@ -631,8 +631,12 @@ class FeishuChannel(Channel):
         state_dir: str | None = None,
         domain=None,
         livekit_config: dict | None = None,
+        feishu_link: bool = True,
     ):
         self._app_id = app_id
+        # Firestore bots/{name}.feishu_link（缺省 on）。off：不连飞书 WebSocket、出站全部跳过，
+        # 其余（主循环、BotCore、LiveKit / App、inbox）照常。见 channels/feishu_link.py。
+        self._feishu_link = feishu_link
         self._app_secret = app_secret
         self._core = core
         self._bot_name = bot_name
@@ -699,12 +703,18 @@ class FeishuChannel(Channel):
         # asyncio event loop 引用（WebSocket 回调在别的线程）
         self._loop: asyncio.AbstractEventLoop | None = None
 
-        # lark API client（发送消息用）
-        self._client = lark.Client.builder() \
-            .app_id(app_id) \
-            .app_secret(app_secret) \
-            .domain(self._domain) \
-            .build()
+        # lark API client（发送消息用）。feishu_link=off 时换成替身：所有飞书 API 调用在这一处结束，
+        # 写操作返回「成功但跳过」、读操作返回失败，不出网（channels/feishu_link.py）。
+        if feishu_link:
+            self._client = lark.Client.builder() \
+                .app_id(app_id) \
+                .app_secret(app_secret) \
+                .domain(self._domain) \
+                .build()
+        else:
+            from .feishu_link import make_client as _feishu_link_off_client
+            self._client = _feishu_link_off_client(bot_name)
+            log.info("feishu_link=off (bot=%s)：飞书收发全部关闭，其余功能照常", bot_name)
 
         # WebSocket client（接收消息用）
         self._ws_client: lark_ws.Client | None = None
@@ -6346,7 +6356,8 @@ class FeishuChannel(Channel):
 
     def run(self, core=None):
         """启动飞书 channel（阻塞式，类似 Discord 的 bot.run()）。"""
-        self._build_ws_client()
+        if self._feishu_link:
+            self._build_ws_client()
 
         # 创建 event loop
         loop = asyncio.new_event_loop()
@@ -6360,8 +6371,11 @@ class FeishuChannel(Channel):
                 await self._async_send_text(self._log_chat_id, text)
             self._log_buffer = _LogBuffer(log_send)
 
-        # 获取 bot 自身 open_id
-        self._fetch_bot_info()
+        # 获取 bot 自身 open_id（feishu_link=off 不问飞书，用占位符 —— 跟取失败时同一个兜底）
+        if self._feishu_link:
+            self._fetch_bot_info()
+        else:
+            self._bot_open_id = "_UNKNOWN_BOT_"
 
         # 通知 Core
         loop.run_until_complete(self._core.on_channel_ready(self))
@@ -6460,10 +6474,13 @@ class FeishuChannel(Channel):
         # 启动 WebSocket（在后台线程中运行，因为 start() 会阻塞）
         # event loop 必须在主线程跑，否则 run_coroutine_threadsafe 的任务无法执行
         try:
-            ws_thread = threading.Thread(
-                target=self._ws_client.start, daemon=True, name="feishu-ws"
-            )
-            ws_thread.start()
+            if self._feishu_link:
+                ws_thread = threading.Thread(
+                    target=self._ws_client.start, daemon=True, name="feishu-ws"
+                )
+                ws_thread.start()
+            else:
+                log.info("feishu_link=off：不连飞书 WebSocket（不起 feishu-ws 线程）")
             loop.run_forever()
         except KeyboardInterrupt:
             log.info("Feishu channel stopped by KeyboardInterrupt")

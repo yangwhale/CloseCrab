@@ -125,6 +125,8 @@ def _resolve_config(bot_name: str) -> dict:
         "livekit": cfg.get("livekit") or {},
         # GBrain index injection 配置: {list_limit, salience_days, base_url, creds_path, timeout, enabled}
         "gbrain_index": cfg.get("gbrain_index") or {},
+        # 飞书收发开关（缺省 on）。见 channels/feishu_link.py
+        "feishu_link": cfg.get("feishu_link"),
     }
 
 
@@ -783,6 +785,7 @@ def main():
     # 根据 channel 类型实例化 Channel
     if channel_type in ("feishu", "lark"):
         from .channels.feishu import FeishuChannel
+        from .channels.feishu_link import parse as _parse_feishu_link
         import lark_oapi as _lark
 
         if channel_type == "lark":
@@ -813,6 +816,7 @@ def main():
             state_dir=cfg["state_dir"],
             domain=domain,
             livekit_config=livekit_cfg if livekit_enabled else None,
+            feishu_link=_parse_feishu_link(cfg.get("feishu_link")),
         )
     elif channel_type == "dingtalk":
         from .channels.dingtalk import DingTalkChannel

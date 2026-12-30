@@ -5,6 +5,7 @@
 **不跑 LLM**，照原样发飞书 ＋ 以 notice 扇给 App 等其他通道）；bot 不在（6 秒没人认领）才自己直发飞书。
 飞书上看到的跟原来一模一样，不会发两遍。细节见 `closecrab/utils/feishu_notify.py`。
 `--to` / `--voice` / `--direct` 仍是老路（直发飞书）。
+bot 配了 `feishu_link=off` 时：交接照走（bot 只推 App）；需要直发飞书的情况一律不发，打印「feishu_link=off，未发送」。
 
 用途：后台任务 / OS crontab 的进度播报。跟 `cron-tool.py` 的区别是关键的：
 
@@ -48,11 +49,15 @@ def _db():
     return firestore.Client(project="[REDACTED]", database="closecrab")
 
 
-def _load_cfg(bot: str) -> dict:
+def _load_bot(bot: str) -> dict:
     doc = _db().collection("bots").document(bot).get()
     if not doc.exists:
         sys.exit(f"bot {bot} not found")
-    return doc.to_dict().get("channels", {}).get("feishu", {})
+    return doc.to_dict() or {}
+
+
+def _load_cfg(bot: str) -> dict:
+    return _load_bot(bot).get("channels", {}).get("feishu", {})
 
 
 def _audio_duration_ms(path: str) -> int:
@@ -128,7 +133,8 @@ def main() -> None:
             "身份必须显式确定——缺省会以别人的飞书 app 身份发出（冒名）。\n"
             "请传 --bot <name>，或在调用处设置 BOT_NAME。"
         )
-    cfg = _load_cfg(args.bot)
+    bot_doc = _load_bot(args.bot)
+    cfg = bot_doc.get("channels", {}).get("feishu", {})
     target = args.to
     if not target:
         users = cfg.get("voice_mode_users") or []
@@ -148,6 +154,14 @@ def main() -> None:
                              card=args.card, plain=args.plain):
             print("ok (via bot)")
             return
+
+    # feishu_link=off（bots/{bot}.feishu_link）：bot 不在 / 没接手时**不直发飞书**，只留一行日志。
+    # bot 在跑时上面那条交接照走 —— bot 那边的飞书出站被替身客户端跳过，只推到 App。
+    from closecrab.channels.feishu_link import parse as _parse_feishu_link
+    if not _parse_feishu_link(bot_doc.get("feishu_link")):
+        print(f"feishu_link=off，未发送（bot={args.bot}，没有在跑的 bot 接手）", file=sys.stderr)
+        print("skipped (feishu_link=off)")
+        return
 
     import lark_oapi as lark
 

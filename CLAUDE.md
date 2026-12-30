@@ -65,10 +65,11 @@ CloseCrab 将 Claude Code CLI 包装为多平台 AI Bot（Discord/飞书/钉钉�
 
 # 配置管理
 python3 scripts/config-manage.py list|show <bot>|set-channel <bot> <ch>|set-worker-type <bot> <w>
+python3 scripts/config-manage.py set-feishu-link <bot> on|off   # off：不连飞书、飞书出站全跳过，其余照常；重启生效
 
 # Bot 间消息 / 增强能力
 python3 scripts/inbox-send.py <target_bot> "<message>"
-python3 scripts/feishu-notify.py "<text>"    # 只通知、零 turn：bot 在跑时交给 bot 发飞书＋扇给 App，不在才直发飞书
+python3 scripts/feishu-notify.py "<text>"    # 只通知、零 turn：bot 在跑时交给 bot 发飞书＋扇给 App，不在才直发飞书（feishu_link=off 时不直发）
 python3 scripts/subagent-parallel.py --inline '{"tasks":[{"label":"A","prompt":"..."}]}'
 python3 scripts/cron-tool.py add --target <bot> --in 10m|--cron "0 9 * * MON-FRI" --message "..."
 python3 scripts/cron-tool.py list|remove <id>|tick      # cron-daemon 由第一个 bot 的 run.sh 单例拉起，30s tick
@@ -167,7 +168,7 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
 ## Firestore 数据结构
 | Collection | 用途 |
 |-----------|------|
-| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit） |
+| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
 | `bots/{name}/logs/{id}` | 对话日志（timestamp、status、duration_seconds、usage、worker_type、user、source、session_id、title ＝ Haiku 生成的短标题，可能没有）。**完整回复在 `assistant`（截 10K），没有 `reply` 字段**；`steps` 是过程轨迹，**工具行每条截 500 字符、💬 说的话截 2000（流式 worker 的碎片先合并成一段，2026-12-14 起）、头 50 ＋ 尾 150 条**，所以结论要从 `assistant` 读不是从 `steps` 读 |
 | `bots/{name}/app_chat/{room}/lines/{id}` | App 聊天影子（服务端发往 App 的每一行 + App 发来的文字/转写；id/ts/side/source/text/voice_ref/seq），供 `cc.history` 补拉；保留 30 天且最多 2000 条，见 `docs/livekit-cross-end-contract.md` |
 | `messages` | Bot 间收件箱（from、to、instruction、status、result） |
