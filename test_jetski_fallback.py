@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Jetski worker 起不来时退回 dsh。
+"""Jetski / agy worker 起不来时不再退回 dsh（2026-12-30 起 dsh 从部署移除）。
 
 覆盖：
-  1. jetski start() 抛错 → 换成 DSHWorker，模型取 JETSKI_FALLBACK_MODEL
-     （默认 claude-opus-5，不沿用 Firestore 里的 Jetski 模型 id），
-     会话取 session_mgr 里 dsh 那份，bg 回调跟着带过去，坏掉的 jetski 被 stop
-  2. jetski 正常起来 → 原样返回，不碰 dsh
-  3. 别的 worker 起不来照常往上抛，不偷偷换成 dsh
-  4. _get_or_create_worker 走完整条路径后，_workers 里存的是 dsh 那个
+  1. jetski start() 抛错 → 坏掉的 jetski 被 stop，报 RuntimeError 带原因，不起 dsh
+  2. jetski 正常起来 → 原样返回
+  3. 别的 worker 起不来照常往上抛
+  4. _get_or_create_worker 失败时不往 _workers 里存东西
 
 跑法：`python3 test_jetski_fallback.py` 或 `pytest test_jetski_fallback.py`
 """
@@ -73,35 +71,17 @@ def _stubs(jetski_fails):
         yield calls
 
 
-def test_jetski_failure_falls_back_to_dsh():
+def test_jetski_failure_raises_no_dsh():
     with _stubs(jetski_fails=True) as calls:
         core = _core()
-        os.environ.pop("JETSKI_FALLBACK_MODEL", None)
         w = core._create_worker(session_id="jetski-sid")
-        assert isinstance(w, JetskiACPWorker)
-
-        async def cb(text):
-            pass
-        w.set_bg_result_callback(cb)
-
-        got = asyncio.run(core._start_worker(w, "u1"))
-        assert isinstance(got, DSHWorker)
-        assert got._model == "claude-opus-5"
-        assert got.session_id == "dsh-sid"
-        assert got._bg_result_callback is cb
-        assert calls == ["jetski.start", "jetski.stop", "dsh.start"]
-        assert core.session_mgr.asked == ["dsh"]
-
-
-def test_fallback_model_env_override():
-    with _stubs(jetski_fails=True):
-        core = _core()
-        os.environ["JETSKI_FALLBACK_MODEL"] = "gemini-3.7-flash"
         try:
-            got = asyncio.run(core._start_worker(core._create_worker(), "u1"))
-        finally:
-            os.environ.pop("JETSKI_FALLBACK_MODEL", None)
-        assert got._model == "gemini-3.7-flash"
+            asyncio.run(core._start_worker(w, "u1"))
+        except RuntimeError as e:
+            assert "打不开" in str(e) and "boom" in str(e)
+        else:
+            raise AssertionError("jetski failure must raise")
+        assert calls == ["jetski.start", "jetski.stop"]
 
 
 def test_jetski_success_keeps_jetski():
@@ -127,14 +107,15 @@ def test_other_worker_failure_still_raises():
             raise AssertionError("dsh failure must propagate")
 
 
-def test_get_or_create_worker_stores_fallback():
-    with _stubs(jetski_fails=True):
+def test_get_or_create_worker_no_fallback_stored():
+    with _stubs(jetski_fails=True) as calls:
         core = _core()
-        got = asyncio.run(core._get_or_create_worker("u1"))
-        assert isinstance(got, DSHWorker)
-        assert core._workers["u1"] is got
-        # 先按 jetski 取会话建 jetski，失败后再按 dsh 取
-        assert core.session_mgr.asked == ["jetski", "dsh"]
+        try:
+            asyncio.run(core._get_or_create_worker("u1"))
+        except RuntimeError:
+            pass
+        assert "dsh.start" not in calls
+        assert not isinstance(core._workers.get("u1"), DSHWorker)
 
 
 if __name__ == "__main__":

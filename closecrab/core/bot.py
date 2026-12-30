@@ -2576,13 +2576,8 @@ class BotCore:
         )
 
     async def _start_worker(self, worker: Worker, user_key: str) -> Worker:
-        """start() 一个刚建好的 worker；jetski 起不来时退回 dsh。
-
-        Jetski 只在内网 [REDACTED] 上有、启动时还会自更新，挂了 bot 就整个哑掉、
-        自己也没法修。所以 jetski 的 start 失败不往上抛，而是换一个 DSHWorker
-        顶上（模型取 JETSKI_FALLBACK_MODEL，默认 claude-opus-5 —— Firestore
-        里存的是 Jetski 的模型 id，dsh 不认）。返回实际在跑的那个 worker。
-        """
+        """start() 一个刚建好的 worker。jetski / agy 起不来时不再退回 dsh（12-30 起），
+        证书问题照旧交给证书监视，其余直接报错让用户知道原因。"""
         if hasattr(worker, "set_bg_step_callback"):
             worker.set_bg_step_callback(self._on_idle_sub_event)
         try:
@@ -2602,21 +2597,15 @@ class BotCore:
                 raise RuntimeError(
                     "Jetski 暂时打不开：这台 [REDACTED] 的证书没刷新（多半刚重启过）。"
                     "请在机器上跑 [REDACTED]，刷完自动恢复，会再发飞书通知。") from e
-            log.error(f"Jetski worker failed to start, falling back to dsh: {e}",
-                      exc_info=True)
-        try:
-            await worker.stop()
-        except Exception as e:
-            log.warning(f"Stopping failed Jetski worker: {e}")
-        fallback = self._create_dsh_worker(
-            self.session_mgr.get_active(user_key, worker_type="dsh"),
-            os.environ.get("JETSKI_FALLBACK_MODEL", "claude-opus-5"))
-        cb = getattr(worker, "_bg_result_callback", None)
-        if cb:
-            fallback.set_bg_result_callback(cb)
-        await fallback.start()
-        log.warning(f"Running on dsh fallback for {user_key}, session_id={fallback.session_id}")
-        return fallback
+            log.error(f"Jetski/agy worker failed to start: {e}", exc_info=True)
+            try:
+                await worker.stop()
+            except Exception as stop_err:
+                log.warning(f"Stopping failed Jetski worker: {stop_err}")
+            # 12-30 起不再退回 dsh（dsh 已从部署里移除）：直接把原因告诉用户。
+            raise RuntimeError(
+                f"{'agy' if isinstance(worker, AgyACPWorker) else 'Jetski'} 打不开：{e}。"
+                "多半是没登录或登录过期，登录后再发一条就会重试。") from e
 
     def _create_worker(self, session_id: Optional[str] = None) -> Worker:
         """创建 Worker 实例（不启动），根据 worker_type 选择实现。"""
