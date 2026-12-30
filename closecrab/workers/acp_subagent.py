@@ -189,7 +189,7 @@ class ACPSubagentTracker:
         # completed 只表示「派出去了」，子 agent 还在跑 —— 不收尾，等 finish
         return out
 
-    def finish(self, ok: bool = True) -> list[dict]:
+    def finish(self, ok: bool = True, status: str = "completed") -> list[dict]:
         """这一轮结束（`session/prompt` 回来了）。`ok=False`（报错 / 中断 / 超时）不发收尾：
         BotCore 结束这一轮时会把还开着的标成「不知道」，比硬说「完成」诚实。"""
         if not ok:
@@ -197,6 +197,7 @@ class ACPSubagentTracker:
             return []
         out: list[dict] = []
         for a in self._open.values():
-            out += [_sub_result(a, DONE_NOTE), _task_done(a, "completed", DONE_NOTE)]
+            note = {"stopped": "已停止", "unknown": "中断了，结果不明"}.get(status, DONE_NOTE)
+            out += [_sub_result(a, note), _task_done(a, status, note)]
         self._open.clear()
         return out

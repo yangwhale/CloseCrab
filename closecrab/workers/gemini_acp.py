@@ -827,11 +827,13 @@ class GeminiACPWorker(Worker):
             accumulated_text = []
             deadline = time.monotonic() + self._timeout
             subagent_active = False
-            self._acp_subs.reset()
+            self._on_prompt_start()
 
             while time.monotonic() < deadline:
                 if self._interrupted:
                     log.info("send() interrupted, returning partial result")
+                    break
+                if self._release_early():
                     break
 
                 remaining = max(1, deadline - time.monotonic())
@@ -943,6 +945,13 @@ class GeminiACPWorker(Worker):
                             f"(turns={self._usage['turns']})")
                 return "(Gemini 处理完成但未生成文字回复)"
             return final_text
+
+    def _on_prompt_start(self):
+        self._acp_subs.reset()
+
+    def _release_early(self) -> bool:
+        """子类可以在 `session/prompt` 返回之前就结束这一轮（见 JetskiACPWorker）。"""
+        return False
 
     async def _handle_server_request(self, msg: dict):
         """Handle server-initiated JSON-RPC requests (permission, etc.)."""
