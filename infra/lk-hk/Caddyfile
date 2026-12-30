@@ -16,6 +16,13 @@
 		respond "not found" 404
 	}
 
+	# SFU 的 Twirp 管理接口（列房间、踢人、改权限）不对公网开放。
+	# 签票服务走本机 127.0.0.1:7880，不经过这里，不受影响。
+	# 写成单路径匹配：Caddy 按路径长度排序，比下面的 /native/lk/* 先匹配。
+	handle /native/lk/twirp/* {
+		respond "not found" 404
+	}
+
 	handle_path /native/lk/* {
 		reverse_proxy 127.0.0.1:7880 {
 			header_up X-CC-Entry native

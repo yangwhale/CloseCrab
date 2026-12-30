@@ -29,11 +29,13 @@ if isinstance(rooms, list):
 for k in ("api_key", "api_secret", "native_secret"):
     if not c.get(k):
         sys.exit(f"config/livekit.{k} 为空，拒绝渲染")
+# 轮换期：native_secret_previous 里的旧值（可逗号分隔多把）一并放行，等所有设备换完再从 Firestore 删掉它。
+native = ",".join([c["native_secret"]] + [s.strip() for s in (c.get("native_secret_previous") or "").split(",") if s.strip()])
 with open(sys.argv[1], "w") as f:
     f.write(
         f"LIVEKIT_API_KEY={c['api_key']}\n"
         f"LIVEKIT_API_SECRET={c['api_secret']}\n"
-        f"CC_NATIVE_SECRET={c['native_secret']}\n"
+        f"CC_NATIVE_SECRET={native}\n"
         f"LIVEKIT_NATIVE_URL={os.environ['NATIVE_URL']}\n"
         f"LIVEKIT_ADMIN_URL=http://127.0.0.1:7880\n"
         f"ALLOWED_ROOMS={rooms}\n"

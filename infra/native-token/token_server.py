@@ -50,7 +50,8 @@ log = logging.getLogger("closecrab.native_token")
 API_KEY = os.environ["LIVEKIT_API_KEY"]
 API_SECRET = os.environ["LIVEKIT_API_SECRET"]
 # 没配就让 native 入口整条 503，**不要**退化成放行（同 native-auth.ts）。
-NATIVE_SECRET = os.environ.get("CC_NATIVE_SECRET", "")
+# 可写多把、逗号分隔，任一把验过即放行 —— 轮换时新旧并存，等所有设备换完再删旧的。
+NATIVE_SECRETS = [s.strip() for s in os.environ.get("CC_NATIVE_SECRET", "").split(",") if s.strip()]
 # 回给 App 的信令地址：wss://live.higcp.com/native/lk（不在 IAP 后面那条）。
 LIVEKIT_NATIVE_URL = os.environ.get("LIVEKIT_NATIVE_URL", "")
 ADMIN_URL = os.environ.get("LIVEKIT_ADMIN_URL", "http://127.0.0.1:7880")
@@ -300,7 +301,7 @@ def check_native_auth(headers, scope: str):
     """None = 通过；否则 (status, message)。文案与 native-auth.ts 一致，App 会原样显示。"""
     if headers.get("X-CC-Entry") != "native":
         return 403, "只接受 native 入口（X-CC-Entry: native）"
-    if not NATIVE_SECRET:
+    if not NATIVE_SECRETS:
         return 503, "CC_NATIVE_SECRET 未配置，native 入口关闭"
     ts, sig = headers.get("X-CC-Ts"), headers.get("X-CC-Sig")
     if not ts or not sig:
@@ -313,9 +314,14 @@ def check_native_auth(headers, scope: str):
         return 401, "X-CC-Ts 不是数字"
     if abs(time.time() - ts_num) > SKEW_SECONDS:
         return 401, "时间戳超出 ±300 秒，检查设备时钟"
-    expected = hmac.new(NATIVE_SECRET.encode(), f"{scope}:{ts}".encode(), hashlib.sha256).hexdigest()
     # 大小写敏感，跟 timingSafeEqual 一样（App 发的是小写十六进制）。
-    if len(sig) != len(expected) or not hmac.compare_digest(sig.encode(), expected.encode()):
+    # 每把都算一遍、不提前退出，耗时不随「命中第几把」变化。
+    ok = False
+    for secret in NATIVE_SECRETS:
+        expected = hmac.new(secret.encode(), f"{scope}:{ts}".encode(), hashlib.sha256).hexdigest()
+        if len(sig) == len(expected) and hmac.compare_digest(sig.encode(), expected.encode()):
+            ok = True
+    if not ok:
         return 403, "签名不匹配"
     return None
 
@@ -472,7 +478,7 @@ def main():
     host, port = LISTEN.rsplit(":", 1)
     log.info("listening on %s rooms=%s serverUrl=%s admin=%s native_secret=%s",
              LISTEN, allowed_rooms(), LIVEKIT_NATIVE_URL, ADMIN_URL,
-             "set" if NATIVE_SECRET else "MISSING")
+             f"{len(NATIVE_SECRETS)} key(s)" if NATIVE_SECRETS else "MISSING")
     ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
 
 

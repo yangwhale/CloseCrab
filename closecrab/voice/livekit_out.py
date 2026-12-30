@@ -46,6 +46,7 @@ import shutil
 import tempfile
 import threading
 import time
+from datetime import timedelta
 
 from . import app_attention, app_audio, app_chat_shadow, avatar_link, bot_profile, livekit_registry, playstate
 
@@ -192,10 +193,18 @@ def _persist_enabled(bot_name: str, enabled: bool) -> None:
         log.warning("持久化 livekit.enabled 失败 (non-fatal): %s", e)
 
 
+# 进房票有效期。库默认 6 小时，显式缩到 1 小时：票只在「建连那一刻」被校验，
+# 连上之后 SFU 每 5 分钟下发一张续期票（livekit-server roommanager.go
+# `tokenRefreshInterval`），SDK 断线续连用的是那张；整条重连（`_run` 看门狗）
+# 每次都调这里现签。所以缩短只收窄泄露窗口，不会把长连接踢下线。
+_TOKEN_TTL = timedelta(hours=1)
+
+
 def _build_token(cfg: dict, identity: str) -> str:
     from livekit import api
     return (
         api.AccessToken(cfg["api_key"], cfg["api_secret"])
+        .with_ttl(_TOKEN_TTL)
         .with_identity(identity)
         .with_name(identity)
         .with_kind("agent")
