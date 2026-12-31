@@ -35,6 +35,19 @@ from .base import Worker
 log = logging.getLogger("closecrab.workers.claude_code")
 
 
+def _session_transcript_exists(session_id: str) -> bool:
+    """本机还有没有这个会话的转写（`<配置目录>/projects/*/<id>.jsonl`）。拿不准时当作有，照旧 --resume。"""
+    import glob
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    proj = os.path.join(base, "projects")
+    if not os.path.isdir(proj):
+        return True
+    try:
+        return bool(glob.glob(os.path.join(proj, "*", f"{glob.escape(session_id)}.jsonl")))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 # 模型 → 默认 effort level（low/medium/high/xhigh）。表里没有的模型不注入，
 # 由 binary 自己按模型默认值走。写错的值 binary 会静默当没设，所以只写这四个。
 _MODEL_DEFAULT_EFFORT: dict[str, str] = {
@@ -168,6 +181,11 @@ class ClaudeCodeWorker(Worker):
             cmd.append("--dangerously-skip-permissions")
         if self._system_prompt:
             cmd.extend(["--append-system-prompt", self._system_prompt])
+        if self._session_id and not _session_transcript_exists(self._session_id):
+            # CLI 按 cleanupPeriodDays 清掉了老会话的转写（athena 设的 7 天），这时 --resume 不会在
+            # 启动时报错，而是第一条消息直接 is_error 退出，用户只看到「Claude process exited」。
+            log.warning(f"Session {self._session_id} 的转写已不在本机（多半被 CLI 定期清理），开新会话")
+            self._session_id = None
         if self._session_id:
             cmd.extend(["--resume", self._session_id])
         if self._model:
