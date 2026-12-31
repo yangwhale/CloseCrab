@@ -43,7 +43,12 @@ done
 sudo CloseCrab/infra/lk-hk/install.sh --api-key <LiveKit API key> --node-ip <NLB IP>
 ```
 
+安装脚本同时写 SFU 的 `turn:` 段（内置 TURN，`external_tls`，本机明文 5349）。
+
 网络层（负载均衡、NLB、iptables SNAT/DNAT、Caddy）另配，见 [`infra/lk-hk/README.md`](../infra/lk-hk/README.md)。
+其中 **TURN/TLS 443**（2026-12-31 起，给只放 TCP 443 的网络兜底）走单独一条：`turn.<域名>` → 全局外部代理型 NLB
+（Certificate Manager 托管证书 ＋ Cloud DNS 授权，自动续期，TLS 在负载均衡终结，本机无证书文件）→ lk-hk:5349；
+外加本机一条 iptables OUTPUT DNAT 让中继包回到 SFU。客户端不用配 —— 进房时 LiveKit 自动下发 TURN 地址和临时凭据。
 
 ### 2. CloseCrab bot
 

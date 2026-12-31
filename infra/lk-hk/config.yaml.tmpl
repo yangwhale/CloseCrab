@@ -14,6 +14,7 @@ rtc:
   node_ip: __NODE_IP__
   # ICE lite：服务端只应答不主动发连通性检查，省保活包
   use_ice_lite: true
+__TURN_BLOCK__
 # 密钥由 lk-render-secrets 在 ExecStartPre 渲染（tmpfs，root 0600）。
 # livekit-server 要求这个文件 others 位为 0。
 key_file: /run/livekit/keys.yaml
