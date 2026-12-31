@@ -7,11 +7,15 @@ description: Generate speech audio from text using Gemini 3.8 Flash TTS (with em
 
 Generate expressive speech audio using Google Gemini 3.8 TTS with emotion/audio tag support. Falls back to Edge TTS if Gemini is unavailable.
 
-**默认（2026-12-04 起）**：模型 `gemini-3.8-flash-tts`、语言码 `zh-CN`、整段一次请求、
+**代码默认（2026-12-04 起）**：模型 `gemini-3.8-flash-tts`、语言码 `zh-CN`、整段一次请求、
 方括号情绪标签留在正文里（`--style-mode inline`）。可选 `--style "<一条短描述>"` 给整段加一个
 全局 `speech_metadata.style`。Flash-Lite 快约 1/3，但实听方括号里的情绪基本丢了，所以不作默认。
-**换模型不用重启**：把模型名写进 `~/.closecrab/tts_model`（第一行），每次调用现读，
-bot 的流式语音和本脚本都生效；环境变量 `TTS_MODEL` 优先级更高，会把它钉死。其余环境变量：
+**换模型不用重启（2026-12-31 起存 Firestore）**：优先级 环境变量 `TTS_MODEL`（调试用，会把它钉死）
+> `bots/{BOT_NAME}.tts.model` > `config/global.tts.model` > 代码默认。bot 进程用 on_snapshot 实时监听，
+改了下一句话就生效；本脚本每次运行读一次（没设 `BOT_NAME` 就只读 `config/global`）。
+当前主库全局值是 `gemini-3.1-flash-tts-preview`。**本机文件 `~/.closecrab/tts_model` 已不再读。**
+音色同理：`bots/{name}.tts.voice` > 旧字段 `channels.discord.tts_voice` > `config/global.tts.voice`
+（bot 调本脚本时用 `--voice` 传进来）。其余环境变量：
 `TTS_LANG`（`auto` = 让模型自己判断语言）、`TTS_STYLE`、`TTS_STYLE_MODE`。
 缓存键带模型、语言和 style，切换任何一项都不会放旧音频。
 

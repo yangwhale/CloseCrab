@@ -148,9 +148,10 @@ def _clean_text_for_tts(text: str) -> str:
 # 快约 1/3、Orus 音色也更接近 3.1（说话人嵌入相似度 Lite↔3.1 0.933、Flash↔3.1 0.898，
 # 同模型两次生成之间 0.94–0.97），但实听方括号标签里的情绪基本丢了，Flash 能带出来。
 #
-# 运行时切换不用重启：模型名按 环境变量 TTS_MODEL > 文件 ~/.closecrab/tts_model（第一行）
-# > 默认值 的顺序每次调用现读。改那个文件，下一句话就生效；环境变量会把它钉死，别在
-# 进程环境里设。文件路径可用 TTS_MODEL_FILE 覆盖（测试用）。
+# 运行时切换不用重启（2026-12-31 起）：模型存 Firestore，优先级 环境变量 TTS_MODEL
+# > bots/{name}.tts.model > config/global.tts.model > DEFAULT_TTS_MODEL，由 tts_config
+# 用 on_snapshot 实时持有，tts_model() 零 IO。改 Firestore，下一句话就生效；环境变量会把它
+# 钉死，别在进程环境里设。以前的本机文件 ~/.closecrab/tts_model 不再读。
 #
 # 方括号情绪标签照旧留在正文里、整段一次请求（Chris 拍板）。官方文档说 3.8 只认
 # 尖括号的瞬时音效标签；实测带 zh-CN 语言码时方括号不会被念出来，语气照样受影响。
@@ -159,27 +160,15 @@ def _clean_text_for_tts(text: str) -> str:
 # TTS_STYLE（可选，默认空）：整段共用的一条短风格描述，走 speech_metadata.style。
 # 3.8 不接受 systemInstruction（实测 400），风格只能放这里。
 
-DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
+from .tts_config import DEFAULT_TTS_MODEL  # noqa: E402,F401  (对外保持原有导入路径)
+from .tts_config import tts_model as _live_tts_model  # noqa: E402
+
 _LEGACY_TTS_PREFIXES = ("gemini-2.5-", "gemini-3.1-flash-tts")
 
 
-def _tts_model_file() -> str:
-    return os.path.expanduser(os.environ.get("TTS_MODEL_FILE", "~/.closecrab/tts_model"))
-
-
 def tts_model() -> str:
-    """当前 TTS 模型。所有 Gemini TTS 路径（流式 / LiveKit / 缓存键）都从这里取，每次现读。"""
-    env = os.environ.get("TTS_MODEL", "").strip()
-    if env:
-        return env
-    try:
-        with open(_tts_model_file(), encoding="utf-8") as f:
-            name = f.readline().strip()
-        if name:
-            return name
-    except OSError:
-        pass
-    return DEFAULT_TTS_MODEL
+    """当前 TTS 模型。所有 Gemini TTS 路径（流式 / LiveKit / 缓存键）都从这里取，零 IO。"""
+    return _live_tts_model()
 
 
 def is_legacy_tts_model(model: str) -> bool:

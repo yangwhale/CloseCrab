@@ -3,7 +3,7 @@
 
 ## 守的是哪几件事
 
-0. **默认模型 3.8 Flash，TTS_MODEL / ~/.closecrab/tts_model 可切；方括号情绪标签留在正文、整段一次请求**
+0. **代码默认模型 3.8 Flash，TTS_MODEL / Firestore tts.model 可切（不再读 ~/.closecrab/tts_model）；方括号情绪标签留在正文、整段一次请求**
    （Chris 2026-12-04 拍板）。
 1. **PCM 缓存键带模型和风格。** 2026-12-04 发现：键原来只有「音色＋文本」，
    默认模型从 3.1 preview 换到 3.8 后，≤30 字的短句（工具进度提示）一直命中
@@ -43,21 +43,23 @@ from closecrab.voice import gemini_tts as gt  # noqa: E402
 
 M38, M38L, M31 = "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview"
 
-print("\n## 1. 默认模型 = 3.8 Flash；TTS_MODEL > 文件 > 默认，每次现读；方括号标签原样保留")
+print("\n## 1. 默认模型 = 3.8 Flash；TTS_MODEL > Firestore（tts_config 实时持有）> 默认；不再读本机文件")
 import tempfile  # noqa: E402
-_mf = os.path.join(tempfile.mkdtemp(), "tts_model")
-os.environ["TTS_MODEL_FILE"] = _mf
+_home = tempfile.mkdtemp()
+os.makedirs(os.path.join(_home, ".closecrab"))
+pathlib.Path(_home, ".closecrab", "tts_model").write_text(M38L + "\n")
+_old_home = os.environ.get("HOME")
+os.environ["HOME"] = _home
 os.environ.pop("TTS_MODEL", None)
 check("默认 3.8 Flash", gt.tts_model() == M38, gt.tts_model())
-pathlib.Path(_mf).write_text(M38L + "\n")
-check("文件能切到 Lite（不用重启）", gt.tts_model() == M38L)
+check("本机文件 ~/.closecrab/tts_model 不再生效", gt.tts_model() == M38)
 os.environ["TTS_MODEL"] = M31
-check("环境变量优先于文件", gt.tts_model() == M31)
+check("环境变量优先", gt.tts_model() == M31)
 os.environ["TTS_MODEL"] = "  "
-check("TTS_MODEL 空白 → 看文件", gt.tts_model() == M38L)
-os.remove(_mf)
-check("文件删掉 → 默认", gt.tts_model() == M38)
+check("TTS_MODEL 空白 → 默认", gt.tts_model() == M38)
 os.environ.pop("TTS_MODEL", None)
+os.environ["HOME"] = _old_home
+check("gemini_tts.tts_model 走 tts_config", "_live_tts_model()" in pathlib.Path(gt.__file__).read_text())
 src = "[focus] 好，结果出来了。[thinking] 见 [1]。"
 check("_clean_text_for_tts 不动方括号情绪标签", gt._clean_text_for_tts(src) == src)
 check("不再有剥标签的 prepare_tts_text（Chris 定：标签留在正文）", not hasattr(gt, "prepare_tts_text"))
@@ -129,6 +131,20 @@ def load_tg():
     m = importlib.util.module_from_spec(spec2)
     spec2.loader.exec_module(m)
     return m
+# Firestore 换成空的假库：这里只测「什么都没配 → 代码默认值」，不读真库
+import types  # noqa: E402
+_fake_fs = types.ModuleType("google.cloud.firestore")
+class _EmptySnap:
+    exists = False
+    def to_dict(self): return None
+class _EmptyRef:
+    def document(self, _): return self
+    def collection(self, _): return self
+    def get(self, timeout=None): return _EmptySnap()
+_fake_fs.Client = lambda project=None, database=None: _EmptyRef()
+sys.modules["google.cloud.firestore"] = _fake_fs
+import google.cloud  # noqa: E402
+google.cloud.firestore = _fake_fs
 tg = load_tg()
 check("默认模型 3.8 Flash", tg.TTS_MODEL == M38, tg.TTS_MODEL)
 check("默认语言码 zh-CN", tg.TTS_LANG == "zh-CN", tg.TTS_LANG)

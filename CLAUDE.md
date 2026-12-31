@@ -168,12 +168,12 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
 ## Firestore 数据结构
 | Collection | 用途 |
 |-----------|------|
-| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
+| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link、tts）。`tts: {model?, voice?}` 按 bot 覆盖 TTS 模型 / 音色，on_snapshot 实时生效不用重启（`voice/tts_config.py`）；音色兼容读旧字段 `channels.discord.tts_voice`（保留不删）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
 | `bots/{name}/logs/{id}` | 对话日志（timestamp、status、duration_seconds、usage、worker_type、user、source、session_id、title ＝ Haiku 生成的短标题，可能没有）。**完整回复在 `assistant`（截 10K），没有 `reply` 字段**；`steps` 是过程轨迹，**工具行每条截 500 字符、💬 说的话截 2000（流式 worker 的碎片先合并成一段，2026-12-14 起）、头 50 ＋ 尾 150 条**，所以结论要从 `assistant` 读不是从 `steps` 读 |
 | `bots/{name}/app_chat/{room}/lines/{id}` | App 聊天影子（服务端发往 App 的每一行 + App 发来的文字/转写；id/ts/side/source/text/voice_ref/seq），供 `cc.history` 补拉；保留 30 天且最多 2000 条，见 `docs/livekit-cross-end-contract.md` |
 | `messages` | Bot 间收件箱（from、to、instruction、status、result） |
 | `registry` | Bot 运行时状态（hostname、accelerator、last_seen） |
-| `config/global` | 全局常量（cc_pages_url、gcs_bucket） |
+| `config/global` | 全局常量（cc_pages_url、gcs_bucket、tts）。`tts: {model?, voice?}` 是 TTS 全局默认。模型优先级：环境变量 `TTS_MODEL` > `bots/{name}.tts.model` > 这里 > 代码默认；音色：`bots/{name}.tts.voice` > `channels.discord.tts_voice` > 这里 > 抛错。本机文件 `~/.closecrab/tts_model` 已不再读（迁移脚本 `scripts/migrate-tts-config.py`） |
 | `config/secrets` | deploy.sh 拉取的部署期 secrets |
 | `config/zello` | Zello 账号与频道配置（`zello_voice_sidecar.py`） |
 | **库 `livekit`** → `rooms/{room}` | **独立 database**，不在主库里。LiveKit 房间名单（bot、room、enabled、connected、host、last_seen），各 bot 的 `livekit_out` 启动时登记、每分钟心跳（`voice/livekit_registry.py`）；签发服务只读这个库。LiveKit 专机 lk-hk 的服务账号 `sa-livekit` 被 IAM 条件锁死只能读它，**主库对它 403** —— 别把主库的东西挪进来，也别给那台机器加回主库权限。lk-hk **自给自足**（2026-12-30 起）：SFU 和签票服务启动时用 `sa-livekit` 从 Secret Manager 现拉两把密钥到 `/run`（tmpfs），`/etc` 下无明文密钥，不依赖 cc-tw；**新机器复用只需：给服务账号开那两个 secret 的读权限 + 在本机跑 `infra/lk-hk/install.sh`**（见 `infra/lk-hk/README.md`） |

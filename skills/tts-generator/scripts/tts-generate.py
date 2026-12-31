@@ -24,25 +24,65 @@ import wave
 CACHE_DIR = os.path.expanduser("~/.closecrab/tts-cache")
 
 # Default: 3.8 Flash TTS (2026-12-04: Flash-Lite was faster but dropped the emotion carried
-# by square-bracket tags). Resolution order, read per invocation, same as
-# closecrab/voice/gemini_tts.py: env TTS_MODEL > first line of ~/.closecrab/tts_model
-# (override path with TTS_MODEL_FILE) > default. Edit that file to switch without restarts.
+# by square-bracket tags). Resolution order, read once per invocation, same as
+# closecrab/voice/tts_config.py: env TTS_MODEL > Firestore bots/{BOT_NAME}.tts.model
+# > config/global.tts.model > default. Change it in Firestore to switch without restarts.
+# (The old per-machine file ~/.closecrab/tts_model is no longer read.)
 _DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
+
+
+def _firestore_conn() -> tuple[str, str]:
+    """(project, database): env first (bots export them from .env), else ~/CloseCrab/.env."""
+    project = os.environ.get("FIRESTORE_PROJECT", "").strip()
+    database = os.environ.get("FIRESTORE_DATABASE", "").strip()
+    if project and database:
+        return project, database
+    env_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".env")
+    for path in (env_file, os.path.expanduser("~/CloseCrab/.env")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    k, _, v = line.strip().removeprefix("export ").partition("=")
+                    v = v.strip().strip("'\"")
+                    if k.strip() == "FIRESTORE_PROJECT" and not project:
+                        project = v
+                    elif k.strip() == "FIRESTORE_DATABASE" and not database:
+                        database = v
+        except OSError:
+            continue
+        if project and database:
+            break
+    return project, database
+
+
+def _firestore_tts_model() -> tuple[str, str]:
+    """(model, source) from Firestore; ("", "") if unset or unreachable."""
+    project, database = _firestore_conn()
+    if not project or not database:
+        return "", ""
+    try:
+        from google.cloud import firestore
+        db = firestore.Client(project=project, database=database)
+        bot = os.environ.get("BOT_NAME", "").strip()
+        refs = ([(db.collection("bots").document(bot), f"bots/{bot}.tts")] if bot else [])
+        refs.append((db.collection("config").document("global"), "config/global.tts"))
+        for ref, source in refs:
+            snap = ref.get(timeout=5)
+            tts = (snap.to_dict() or {}).get("tts") if snap.exists else None
+            model = str((tts or {}).get("model") or "").strip() if isinstance(tts, dict) else ""
+            if model:
+                return model, source
+    except Exception as e:
+        print(f"[tts] reading TTS model from Firestore failed, using default: {e}", file=sys.stderr)
+    return "", ""
 
 
 def _resolve_tts_model() -> str:
     env = os.environ.get("TTS_MODEL", "").strip()
     if env:
         return env
-    try:
-        with open(os.path.expanduser(os.environ.get("TTS_MODEL_FILE", "~/.closecrab/tts_model")),
-                  encoding="utf-8") as f:
-            name = f.readline().strip()
-        if name:
-            return name
-    except OSError:
-        pass
-    return _DEFAULT_TTS_MODEL
+    model, _ = _firestore_tts_model()
+    return model or _DEFAULT_TTS_MODEL
 
 
 TTS_MODEL = _resolve_tts_model()
