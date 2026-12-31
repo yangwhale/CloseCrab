@@ -26,9 +26,10 @@ LiveKit 的东西单独放进 `livekit` 这个库，签发机器的服务账号�
 | `last_seen` | 心跳，每分钟写一次。将来要判「真在线」看它 |
 | `display_name` | （可缺）App 上显示的名字，抄自主库 `bots/{bot}.display_name`（2026-12-20，见 `bot_profile`） |
 | `avatar` | （可缺）头像，一个 emoji，抄自主库 `bots/{bot}.avatar`；App 改头像（RPC `cc.profile.set`）时重抄 |
-| `profile_rev` | （可缺）上面两项最后一次改的毫秒时间 |
+| `voice` | （可缺）当前生效的 TTS 声音，抄自主库 `bots/{bot}.tts.voice`（没有就退回旧字段 `channels.discord.tts_voice`）；App 换声音（`cc.profile.set`）时重抄（2026-12-31） |
+| `profile_rev` | （可缺）上面几项最后一次改的毫秒时间 |
 
-后三项只有启动登记和 App 改名片时写，心跳不碰。主库里没有的字段这里**删掉**；
+名片这几项只有启动登记和 App 改名片时写，心跳不碰。主库里没有的字段这里**删掉**；
 读主库失败时一个都不写（宁旧勿空）。签发服务在 `/api/rooms` 里把它们原样带给 App。
 
 **不放任何密钥。** LiveKit 的 api_key 在 SFU 机器本地和 `config/livekit`（主库）里，api_secret 在 SFU 机器本地和 Secret Manager 里。

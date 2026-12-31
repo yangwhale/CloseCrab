@@ -49,7 +49,7 @@
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
 | `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 | `cc.attention` | `{}`（**2026-12-19 加**，App 闲置休眠的全局联动，`voice/app_attention.py`）。App 有用户操作时发给当前房间 bot 的嘴：Mac 看本 App 的键鼠事件、iPhone / iPad 前台时，**App 端节流 60 秒一次**。服务端记「用户最后活跃时刻」（服务端钟毫秒），写进属性 `cc.attention`（§2）。只认 App 用户调 | `{ok:true, t}`（t ＝ 记下的毫秒时刻）/ `{ok:false, error:"not_app"}`。老服务端回 1400（方法不存在），App 忽略 | ✅（`CCAttention`，2026-12-19）|
-| `cc.profile.set` | `{v:1, avatar?, display_name?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`voice/bot_profile.py`）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`if_unset:true` ＝ 迁移用，服务端已有头像就不改（先到先得） | `{ok:true, applied, profile:{rev, display_name?, avatar?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值）；`error:"bad_request"` / `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在 | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）|
+| `cc.profile.set` | `{v:1, avatar?, display_name?, voice?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`voice/bot_profile.py`；**`voice` 12-31 加**）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`voice` 必须是 `voice/voices.py` 那 18 个名字之一（区分大小写，女声 Achernar Aoede Despina Erinome Gacrux Kore Leda Sulafat Zephyr，男声 Achird Alnilam Charon Fenrir Orus Rasalgethi Sadachbia Schedar Zubenelgenubi），写主库 `bots/{bot}.tts.voice`（merge，不动 `tts.model`），bot **下一句话**就换声音、不用重启；清掉 ＝ 删 `tts.voice`，退回旧字段 `channels.discord.tts_voice` / 全局 `config/global.tts.voice`；`if_unset:true` ＝ 迁移用，服务端已有头像（显示名、声音同理）就不改（先到先得）。服务端 `cc.caps` 有 `voice` 才发 `voice` | `{ok:true, applied, profile:{rev, display_name?, avatar?, voice?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值；`voice` ＝ **当前生效值**，`tts.voice` 没有就退回旧字段，**可能不在 18 个名单里**，例如 bunny 的 `Puck`）；`error:"bad_request"`（含 `voice` 不在名单 / 不是字符串）/ `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在；没有 `voice` 能力的老 bot 收到 `voice` 键会忽略它（只改其他键；只带 `voice` 时回 `bad_request`） | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）；`voice` ⏳ App 在做（12-31）|
 | `cc.ui.action` | `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?: "wobble"}`（**2026-12-29 加**，A2UI 卡片第一批，见 **§5g**）。`message` 就是官方 Swift 渲染器 `outboundListener` 给的那条 `{"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}` 原样 JSON；也可以是 `{"version":"1.0","error":{…}}`（渲染出错报上来，服务端只记日志）。`gesture` 只在头部手势触发时带，确认卡一律拒。入参上限 8 KB | `{ok, result, sid?, line?, reason?, detail?}`（`line` ＝ 这张卡在影子里的行 id `cck-…`）：`result` ∈ `sent_to_model`（收下，已交给 bot）/ `logged`（error 已记）/ `ignored`（重复点击，见下）/ `rejected`；**防重（12-29 第三轮）**：同一张卡、同一个 `name` ＋ `sourceComponentId`、同样的 `context`，在第一次被收下后 **5 秒内**再来 ⇒ `{ok: true, result: "ignored", reason: "duplicate"}`，不交给 bot、不改卡、不推 `cc.ui`（App 当成功处理即可，别提示失败）；讲课追问每次问题不同，不受影响；`reason` ∈ `duplicate` `bad_request` `bad_version` `unknown_surface` `already_answered` `bad_action` `bad_value` `gesture_not_allowed` `bad_ticket` `unknown_ticket` `wrong_surface` `expired` `already_used` `failed`；`detail` 是给人看的中文原因（`ok:false` 时 App 显示「没成功：detail」）。成功后服务端改影子里卡片那一行（新 seq / trev，oseq 不变）并把新快照经 `cc.ui` 推给**所有** App | ⏳ App 待接（Mac 先做）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
@@ -148,7 +148,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`）、`tasks[].log` ＝该子 agent 的步骤记在哪一轮（2026-12-30，App 本机没有那一轮时用它拉 `cc.turn.steps`）；`title` ＝这一轮的概括式短标题（Haiku 后台生成，晚到 1 秒左右、可能没有；空串 / 缺键 App 用截断兜底，2026-12-14 晚加） |
 | `cc.status` | `<房间名>-speaker` | 客户端（聊天页底部那行小灰字） | 跟飞书进度卡片底部那行同一份信息，JSON `{"busy": bool, "started_at": epoch秒\|null, "ctx_pct": int, "turns": int, "worker": "CC", "model": "Opus 5.5"}`。**谁写什么时候写**：LiveKit 通道挂上时一份空闲的（没连上先记下，连上补发）；BotCore 每一轮开始写 `busy=true` ＋ `started_at`，过程中 ctx / 轮次变了再写（3 秒限频），结束（含异常 / 打断）写 `busy=false`、`started_at=null`。**耗时不发**，客户端拿 `started_at` 本地每秒算。`worker` / `model` 是服务端缩好的简称（`shorten_worker_name` / `shorten_model_name`）。老服务端没有这个键，客户端整行不显示（2026-12-13 加） |
-| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui"]`（`a2ui` 12-29 加：有 `cc.ui` 卡片流和 `cc.ui.action`，卡片是影子里的 `cck-` 行、`cc.history` 带回，见 **§5g**）（`voiceatts` 12-21 加：`cc.voice` 认 attributes `cc.atts` / `cc.text`，新 App 看到它才把输入框里的附件和字随按住说话那段一起带上，见下面 `cc.voice` 那行；没有它就跟原来一样，语音单独发、托盘留在输入框里；`resubmit` 12-17 15 点加：有 `cc.line.resubmit`，App 才给已取消的那条出「重发」（同一个编号原样再交给 bot）；`voiceack` 12-17 下午加：语音流在收 / 在转写、影子里还没那一行时 `cc.line.get ccv-<clip>` 回 `pending`，App 凭它把「服务端在处理」和「根本没收到」分开，过 15 秒还是 `gone` 才标「没有送达」；`cancel` 12-17 加：有 `cc.line.cancel`，App 才给排队中的气泡出「取消发送」；`stop` 12-17 加：有 `cc.turn.stop`，App 长按「处理中」卡片才出「停止这一轮」；`react` 2026-12-16 加：有它 App 才出「表情回应」入口；`pipeline2` 同日晚加：行带 `oseq`/`trev`/`rrev`、`cc.history` latest、`cc.line.get`、`cc.post` 回执带序号、`lk.transcription` 带 `cc.*` 属性，新 App 见不到它就只读）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
+| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | 服务端支持的能力，JSON 数组，现在是 `["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui","voice"]`（`voice` 12-31 加：`cc.profile.set` 收 `voice` 键、`/api/rooms` 每项带 `voice`，App 看到它才出「换声音」入口，见 **§5f**）（`a2ui` 12-29 加：有 `cc.ui` 卡片流和 `cc.ui.action`，卡片是影子里的 `cck-` 行、`cc.history` 带回，见 **§5g**）（`voiceatts` 12-21 加：`cc.voice` 认 attributes `cc.atts` / `cc.text`，新 App 看到它才把输入框里的附件和字随按住说话那段一起带上，见下面 `cc.voice` 那行；没有它就跟原来一样，语音单独发、托盘留在输入框里；`resubmit` 12-17 15 点加：有 `cc.line.resubmit`，App 才给已取消的那条出「重发」（同一个编号原样再交给 bot）；`voiceack` 12-17 下午加：语音流在收 / 在转写、影子里还没那一行时 `cc.line.get ccv-<clip>` 回 `pending`，App 凭它把「服务端在处理」和「根本没收到」分开，过 15 秒还是 `gone` 才标「没有送达」；`cancel` 12-17 加：有 `cc.line.cancel`，App 才给排队中的气泡出「取消发送」；`stop` 12-17 加：有 `cc.turn.stop`，App 长按「处理中」卡片才出「停止这一轮」；`react` 2026-12-16 加：有它 App 才出「表情回应」入口；`pipeline2` 同日晚加：行带 `oseq`/`trev`/`rrev`、`cc.history` latest、`cc.line.get`、`cc.post` 回执带序号、`lk.transcription` 带 `cc.*` 属性，新 App 见不到它就只读）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
 | `cc.boot` | `<房间名>-speaker`（`LiveKitChannel._publish_caps`，跟 `cc.caps` 同一次写） | 客户端（⏳ 待接，12-30 加） | **启动批次号**：bot 进程启动时的毫秒时刻（字符串），进程活着就不变。App 记住上一次看到的值，**变了 ＝ 服务端重启过** → 自己做一次重连会做的事：`cc.history` 补拉 ＋ 重新确认各接收处理器。起因：12-30 服务端重启后新进程以同一 identity 秒进房，App 看不到 bot 离开，「bot 进房间」补拉不触发，Mac 不重连就看不到新消息。缺这个键（老服务端）⇒ 照旧只靠「bot 进房间」 |
 | `cc.attention` | `<房间名>-speaker`（`app_attention`，2026-12-19 加） | 客户端（手机闲置休眠 `CCIdleSleep`，经 `CCBotStatus` → `CCAttention`） | **用户最后活跃时刻**：`{"t": <毫秒，服务端钟>}`。收到 RPC `cc.attention`，以及 `lk.chat` / `cc.voice` / `cc.post` / `cc.react` / `cc.turn.stop` / `cc.playback.*`（这些本身就是用户动作）时更新；**写入限频 20 秒**（窗口内的只抬高值，到点补写最后那份）；每次连上房间补写。手机把闲置计时起点取成 max(本机最后互动, t)（t 晚于本机现在按现在算）。**跨房间不做服务端共享**：手机同时连着全部勾选的房间、计时是全局一份，任何一个房间的 t 都复位它；Mac 上操作的房间手机没连时收不到。**手机已经休眠（房间断开）时收不到，叫不醒它**（没有推送），只能等用户把手机 App 拿回前台。老 App 不读，忽略 |
 | `lk.agent.state` | 语音助手 agent | 客户端 | `listening` / `thinking` / `speaking` |
@@ -479,7 +479,7 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
   `cc.line.react {by:"bot", hint}`）、飞书原消息（`om_…`，`_add_reaction`，表情换成官方 emoji_type `core/reactions.FEISHU_TYPE`）、
   Discord 原消息（`add_reaction`）。钉钉只剥。飞书私聊里说的话同步到 App 的那行（`ccu-`）两边都挂。
 
-## 5f. bot 名片：显示名 ＋ 头像 emoji（服务端 `closecrab/voice/bot_profile.py` ＋ 签发服务 `/api/rooms`，2026-12-20）
+## 5f. bot 名片：显示名 ＋ 头像 emoji ＋ TTS 声音（服务端 `closecrab/voice/bot_profile.py` ＋ 签发服务 `/api/rooms`，2026-12-20；声音 12-31 加）
 
 **问题**：中文显示名是 App 里写死的对照表，头像 emoji 存在每台设备的 UserDefaults —— 加一个 bot 要发版，
 在一台设备上选的头像别的设备看不到（Chris 12-20 20:26「正常这东西应该注册在 Firestore 里」）。
@@ -487,6 +487,7 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 **数据流**（**不做实时广播**，Chris 20:30：「别为这个再做一套通知和接收」）：
 
     主库 bots/{bot}.display_name / .avatar / .profile_rev        ← 真身（人工填 / RPC 写回）
+         bots/{bot}.tts.voice（没有就看旧字段 channels.discord.tts_voice）   ← 声音（tts_config 实时监听，写进去下一句生效）
       → bot 启动登记 LiveKit 库 rooms/{room} 时一起抄过去          （livekit_registry.register(extra=…)）
       → 签发服务 /api/rooms 每项带上                               （lk-hk 只读 livekit 库，不碰主库）
       → App 启动 / 回前台 / 刷新房间列表时拉到，缓存在本机
@@ -495,11 +496,16 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 |---|---|
 | `display_name` | （可缺）显示名。没有 ⇒ App 退回房间名首字母大写 |
 | `avatar` | **总是出现**，一个 emoji 或 `null`。键在不在用来分辨「新签发服务说没设头像」和「老签发服务不知道头像」—— 后者不能拿来清本机缓存 |
-| `profile_rev` | （可缺）名片最后一次改的毫秒时间 |
+| `voice` | （12-31 加）**总是出现**，当前生效的 TTS 声音名或 `null`（`tts.voice`，没有就退回旧字段；不含 `config/global` 的全局默认）。可能不在 App 的 18 个名单里（例如 `Puck`），App 照常显示、只是不能选回它。键在不在同 `avatar`，用来分辨老签发服务 |
+| `profile_rev` | （可缺）名片最后一次改的毫秒时间（改声音也会递增） |
 
 - **改**：App 给这个房间的嘴发 `cc.profile.set`（§1），bot 写回主库和 rooms；App 本机立刻显示新值，**别的设备下次拉名单时更新**。
   没连着的房间 App 先记成「待推」，连上后再发。
 - **迁移**：App 升级后把本机设过的 emoji 用 `if_unset:true` 推一次；几台设备都有本地值时先到先得，之后以服务端为准、本机只做缓存。
+- **声音**：App 发 `cc.profile.set {voice:"Kore"}`，bot 写主库 `tts.voice`（merge，`tts.model` 不动）并抄进 rooms 的 `voice`；
+  `tts_config` 的 on_snapshot 收到后**下一句话**就用新声音，不用重启。可选的 18 个名字、性别、中文特征词在 `closecrab/voice/voices.py`
+  （区分大小写；名单外回 `bad_request`）。`""` / `null` ＝ 删掉按 bot 的覆盖，退回旧字段 / 全局默认。
+  服务端 `cc.caps` 有 `voice` 才发；在主库里直接改 `tts.voice`（不经 RPC）同样立刻生效，但 rooms 里的副本要等 bot 重启（或 App 改一次）才更新。
 - **只有 emoji**：图片头像不同步（Chris 20:30），设过图片的设备上图片照旧盖在 emoji 上面；活脸（`CCFaceSkin`）也仍是每台设备各自的。
 - 主库里没有的名片字段，登记时把 rooms 里的同名字段删掉；读主库失败时一个都不写（宁旧勿空）。改主库后要 bot 重启（或 App 改一次）才会抄到 rooms。
 

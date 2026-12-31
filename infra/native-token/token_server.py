@@ -113,7 +113,8 @@ _rooms_cache: list | None = None
 
 # 名片字段（2026-12-20，Chris 20:26 / 20:30）：bot 登记时从主库 `bots/{bot}` 抄进 `rooms/{room}`
 # （`closecrab/voice/bot_profile.py`），这里原样带给 App。这台机器仍然只读 `livekit` 库。
-PROFILE_FIELDS = ("display_name", "avatar", "profile_rev")
+# 2026-12-31 加 `voice`：当前生效的 TTS 声音（主库 `tts.voice`，没有就退回旧字段），App 换声音用。
+PROFILE_FIELDS = ("display_name", "avatar", "voice", "profile_rev")
 _rooms_meta: dict = {}
 
 
@@ -194,7 +195,8 @@ def room_entry(name: str, live, profile: dict) -> dict:
     """`/api/rooms` 里的一项。老 App 只解码 name / online / ready / participants，多出的键忽略。
 
     `avatar` **总是出现**（没有就是 null）：新 App 靠「键在不在」分辨「新签发服务说没有头像」
-    和「老签发服务根本不知道头像」—— 后者不能拿来清掉本机缓存。`display_name` 没有就不出现。
+    和「老签发服务根本不知道头像」—— 后者不能拿来清掉本机缓存。`voice` 同理总是出现（12-31）。
+    `display_name` 没有就不出现。
     """
     info = live.get(name) if live is not None else None
     entry = {
@@ -204,6 +206,7 @@ def room_entry(name: str, live, profile: dict) -> dict:
         "ready": None if live is None else bool((info or {}).get("speaker")),
         "participants": info["participants"] if info else None,
         "avatar": profile.get("avatar"),
+        "voice": profile.get("voice"),
     }
     if profile.get("display_name"):
         entry["display_name"] = profile["display_name"]

@@ -1,4 +1,5 @@
-"""bot 的「名片」：显示名 ＋ 头像 emoji，存服务端、所有 App 一致（2026-12-20，Chris 20:26 / 20:30）。
+"""bot 的「名片」：显示名 ＋ 头像 emoji ＋ TTS 声音，存服务端、所有 App 一致（2026-12-20，Chris 20:26 / 20:30；
+声音 2026-12-31 Chris 12:34 加）。
 
 Chris 原话：「正常这东西应该注册在 Firestore 里，一个叫 bot ID / 房间 ID，一个叫显示名。
 App 去读它，有显示名就显示显示名，不显示 ID。」头像同理：「在一端选了，另一端都不变化，这不对。」
@@ -6,10 +7,12 @@ App 去读它，有显示名就显示显示名，不显示 ID。」头像同理�
 ## 数据在哪
 
 - 真身：主库 `bots/{name}` 的 `display_name`（字符串）、`avatar`（一个 emoji 字符串）、
-  `profile_rev`（最后一次改的毫秒时间）。
+  `profile_rev`（最后一次改的毫秒时间）；声音是 `tts.voice`（`tts_config` 实时监听的那个字段，写进去
+  bot 下一句话就换声音，不用重启）。
 - 抄一份到 LiveKit 库 `rooms/{room}`（同名字段）：签发服务（lk-hk）只读得到那个库，
   它在 `/api/rooms` 里把这几个字段带给 App。**bot 启动登记时抄一次**（`registry_fields`），
   App 改头像时再抄一次。主库没有这个字段 ＝ rooms 里也删掉（读主库失败时不动，宁旧勿空）。
+  rooms 里的 `voice` 是**当前生效值**：`tts.voice`，没有就退回旧字段 `channels.discord.tts_voice`。
 
 ## App 怎么读、怎么改
 
@@ -18,12 +21,16 @@ App 去读它，有显示名就显示显示名，不显示 ID。」头像同理�
 - **改**：App 给这个房间 bot 的嘴（`<房间>-speaker`）发 RPC `cc.profile.set`，
   这边写回主库和 rooms，回包带改完的名片。App 本机立刻显示新值。
 
-RPC 载荷 `{"v":1, "avatar"?: "🐰" | "" | null, "display_name"?: "铁木" | "" | null, "if_unset"?: bool}`：
+RPC 载荷 `{"v":1, "avatar"?: "🐰" | "" | null, "display_name"?: "铁木" | "" | null,
+"voice"?: "Kore" | "" | null, "if_unset"?: bool}`：
 - 键不出现 ＝ 不改；`""` / `null` ＝ 清掉（App 退回首字母 / 拼音首字母大写）。
+- `voice` 必须是 `voices.VOICES` 里的名字（区分大小写），否则 bad_request。写主库 `bots/{bot}.tts.voice`
+  （merge，不动 `tts.model`）；清掉 ＝ 删 `tts.voice`，退回旧字段 / `config/global.tts.voice`。
 - `display_name` 接口留着，App 现在只改头像（Chris 没要求在 App 里改名）。
-- `if_unset: true` ＝ **迁移用**：服务端已经有头像就不改（App 升级后把本机旧 emoji 推一次，
+- `if_unset: true` ＝ **迁移用**：服务端已经有头像（显示名、声音同理）就不改（App 升级后把本机旧 emoji 推一次，
   几台设备都有本地值时**先到先得**，别来回覆盖）。
-回包 `{"ok":true, "applied":bool, "profile":{"display_name"?, "avatar"?, "rev"}}`；
+回包 `{"ok":true, "applied":bool, "profile":{"display_name"?, "avatar"?, "voice"?, "rev"}}`（`voice` ＝ 当前生效值，
+`tts.voice` 没有就退回旧字段；可能不在 App 的名单里，例如 bunny 的 `Puck`）；
 错误 `{"ok":false, "error":"bad_request"|"not_app"|"not_ready"}`（`not_ready` ＝ 主库读不出来，
 这时不敢判「有没有」，App 下次再推）。
 
@@ -39,6 +46,8 @@ import threading
 import time
 import unicodedata
 from typing import Any, Optional
+
+from . import voices
 
 log = logging.getLogger("closecrab.voice.bot_profile")
 
@@ -72,8 +81,25 @@ def clean_display_name(v: Any) -> tuple[Optional[str], Optional[str]]:
     return _clean_text(v, DISPLAY_NAME_MAX)
 
 
+def clean_voice(v: Any) -> tuple[Optional[str], Optional[str]]:
+    """`None` / `""` → 清掉；必须是名单里的名字（区分大小写，按名单写法存）。"""
+    if v is None:
+        return "", None
+    if not isinstance(v, str):
+        return None, "bad_request"
+    s = v.strip()
+    if s == "":
+        return "", None
+    if not voices.is_valid(s):
+        return None, "bad_request"
+    return s, None
+
+
+_FIELDS = (("avatar", clean_avatar), ("display_name", clean_display_name), ("voice", clean_voice))
+
+
 def parse_request(payload: Any) -> tuple[Optional[dict], Optional[str]]:
-    """RPC 载荷 → `{"avatar"?: str, "display_name"?: str, "if_unset": bool}`。两个字段都没有算 bad_request。"""
+    """RPC 载荷 → `{"avatar"?: str, "display_name"?: str, "voice"?: str, "if_unset": bool}`。一个字段都没有算 bad_request。"""
     try:
         body = _json.loads(payload or "{}")
     except (ValueError, TypeError):
@@ -81,13 +107,13 @@ def parse_request(payload: Any) -> tuple[Optional[dict], Optional[str]]:
     if not isinstance(body, dict):
         return None, "bad_request"
     req: dict = {"if_unset": body.get("if_unset") is True}
-    for key, clean in (("avatar", clean_avatar), ("display_name", clean_display_name)):
+    for key, clean in _FIELDS:
         if key in body:
             val, err = clean(body[key])
             if err:
                 return None, err
             req[key] = val
-    if "avatar" not in req and "display_name" not in req:
+    if not any(key in req for key, _ in _FIELDS):
         return None, "bad_request"
     return req, None
 
@@ -100,12 +126,18 @@ class Profile:
         self.loaded = False
         self.display_name = ""
         self.avatar = ""
+        self.voice = ""          # 主库 tts.voice（按 bot 的覆盖）
+        self.legacy_voice = ""   # 主库 channels.discord.tts_voice（旧字段，只读）
         self.rev = 0
 
     def load_from(self, doc: dict) -> None:
         with self._lock:
             self.display_name = str(doc.get("display_name") or "").strip()
             self.avatar = str(doc.get("avatar") or "").strip()
+            tts = doc.get("tts")
+            self.voice = str((tts.get("voice") if isinstance(tts, dict) else "") or "").strip()
+            legacy = ((doc.get("channels") or {}).get("discord") or {}) if isinstance(doc.get("channels"), dict) else {}
+            self.legacy_voice = str((legacy.get("tts_voice") if isinstance(legacy, dict) else "") or "").strip()
             try:
                 self.rev = int(doc.get("profile_rev") or 0)
             except (TypeError, ValueError):
@@ -127,9 +159,18 @@ class Profile:
                 if not (req.get("if_unset") and self.display_name):
                     self.display_name = req["display_name"]
                     changed = True
+            if "voice" in req and req["voice"] != self.voice:
+                if not (req.get("if_unset") and (self.voice or self.legacy_voice)):
+                    self.voice = req["voice"]
+                    changed = True
             if changed:
                 self.rev = max(now_ms, self.rev + 1)
             return applied, changed
+
+    def effective_voice(self) -> str:
+        """当前生效的声音：`tts.voice`，没有就退回旧字段（不含 `config/global` 的全局默认）。"""
+        with self._lock:
+            return self.voice or self.legacy_voice
 
     def snapshot(self) -> dict:
         """回给 App 的名片。空字段不出现。"""
@@ -139,15 +180,19 @@ class Profile:
                 out["display_name"] = self.display_name
             if self.avatar:
                 out["avatar"] = self.avatar
+            if self.voice or self.legacy_voice:
+                out["voice"] = self.voice or self.legacy_voice
             return out
 
     def stored_fields(self) -> dict:
-        """要写进 Firestore 的字段。空的给 `None`（写的那层换成删除字段）。没加载过 ⇒ `{}`，一个字都不动。"""
+        """要写进 LiveKit 库 rooms 的字段（主库同名，`voice` 除外——主库的声音在 `tts.voice`，见 `_persist`）。
+        空的给 `None`（写的那层换成删除字段）。没加载过 ⇒ `{}`，一个字都不动。"""
         with self._lock:
             if not self.loaded:
                 return {}
             return {"display_name": self.display_name or None,
                     "avatar": self.avatar or None,
+                    "voice": (self.voice or self.legacy_voice) or None,
                     "profile_rev": self.rev or None}
 
 
@@ -186,13 +231,20 @@ def registry_fields() -> dict:
     return STATE.stored_fields()
 
 
-def _persist(fields: dict) -> None:
-    """【executor】写回主库 ＋ LiveKit 库。`None` 值 ＝ 删除字段。失败只 warning（内存里已经是新值，下次重启以主库为准）。"""
+def _persist(fields: dict, tts_voice: Any = _UNSET) -> None:
+    """【executor】写回主库 ＋ LiveKit 库。`None` 值 ＝ 删除字段。失败只 warning（内存里已经是新值，下次重启以主库为准）。
+
+    `fields` 是 `stored_fields()`：原样抄进 rooms；主库不收 `voice`（那是生效值的副本）。
+    `tts_voice` 给了（`str` 或 `None` ＝ 删除）才写主库 `tts.voice` —— 嵌套 merge，`tts.model` 不动。
+    只在这次 RPC 改了声音时给，免得把别处（控制台 / 脚本）刚改的 `tts.voice` 用内存旧值盖回去。
+    """
     if not fields:
         return
     try:
         from google.cloud import firestore
-        doc = {k: (firestore.DELETE_FIELD if v is None else v) for k, v in fields.items()}
+        doc = {k: (firestore.DELETE_FIELD if v is None else v) for k, v in fields.items() if k != "voice"}
+        if tts_voice is not _UNSET:
+            doc["tts"] = {"voice": firestore.DELETE_FIELD if not tts_voice else tts_voice}
         _main_db().collection("bots").document(_bot).set(doc, merge=True)
     except Exception as e:  # noqa: BLE001
         log.warning("写 bot 名片到主库失败 (bot=%s): %s", _bot, e)
@@ -212,9 +264,13 @@ async def handle_rpc(data) -> str:  # noqa: ANN001
     loop = asyncio.get_running_loop()
     if not STATE.loaded and not await loop.run_in_executor(None, _load):
         return _json.dumps({"ok": False, "error": "not_ready"})
+    voice_before = STATE.voice
     applied, changed = STATE.apply(req, int(time.time() * 1000))
     if changed:
-        await loop.run_in_executor(None, _persist, STATE.stored_fields())
+        if STATE.voice != voice_before:
+            await loop.run_in_executor(None, _persist, STATE.stored_fields(), STATE.voice or None)
+        else:
+            await loop.run_in_executor(None, _persist, STATE.stored_fields())
     log.info("cc.profile.set (from=…%s) %s → applied=%s changed=%s", caller[-8:],
              {k: v for k, v in req.items() if k != "if_unset"} | ({"if_unset": True} if req["if_unset"] else {}),
              applied, changed)

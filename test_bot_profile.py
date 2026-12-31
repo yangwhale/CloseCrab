@@ -9,6 +9,7 @@
   5. 登记 rooms 时带上名片字段；None → DELETE_FIELD；心跳不碰名片
   6. 签发服务：Firestore REST 页解析出名片；`/api/rooms` 每项 avatar 键总在、display_name 有才在
   7. 契约表登记
+  8. 声音（12-31）：名单校验、tts.voice 嵌套 merge 写主库、生效值退回旧字段、rooms 抄生效值、cc.caps 带 voice
 
 跑法：`python3 -m pytest -q test_bot_profile.py`。不起 LiveKit、不连 Firestore。
 """
@@ -86,7 +87,7 @@ def test_clear_avatar():
     s = _loaded(avatar="🐰", profile_rev=5)
     assert s.apply({"avatar": "", "if_unset": False}, 1000) == (True, True)
     assert s.snapshot() == {"rev": 1000}
-    assert s.stored_fields() == {"display_name": None, "avatar": None, "profile_rev": 1000}
+    assert s.stored_fields() == {"display_name": None, "avatar": None, "voice": None, "profile_rev": 1000}
 
 
 # ── 3. 存库字段 ───────────────────────────────────────────────────────────────
@@ -97,8 +98,8 @@ def test_stored_fields_unloaded_writes_nothing():
 
 def test_stored_fields_loaded():
     s = _loaded(display_name=" 小爱同学 ", avatar="🎀", profile_rev="123")
-    assert s.stored_fields() == {"display_name": "小爱同学", "avatar": "🎀", "profile_rev": 123}
-    assert _loaded().stored_fields() == {"display_name": None, "avatar": None, "profile_rev": None}
+    assert s.stored_fields() == {"display_name": "小爱同学", "avatar": "🎀", "voice": None, "profile_rev": 123}
+    assert _loaded().stored_fields() == {"display_name": None, "avatar": None, "voice": None, "profile_rev": None}
 
 
 # ── 4. RPC ───────────────────────────────────────────────────────────────────
@@ -225,7 +226,8 @@ def test_parse_rooms_page():
     page = {"documents": [
         {"name": "projects/p/databases/livekit/documents/rooms/tiemu",
          "fields": {"enabled": {"booleanValue": True}, "display_name": {"stringValue": "铁木"},
-                    "avatar": {"stringValue": "🪵"}, "profile_rev": {"integerValue": "1766234000000"}}},
+                    "avatar": {"stringValue": "🪵"}, "voice": {"stringValue": "Orus"},
+                    "profile_rev": {"integerValue": "1766234000000"}}},
         {"name": "projects/p/databases/livekit/documents/rooms/hulk",
          "fields": {"enabled": {"booleanValue": True}, "display_name": {"stringValue": "  "}}},
         {"name": "projects/p/databases/livekit/documents/rooms/off",
@@ -233,7 +235,8 @@ def test_parse_rooms_page():
     ]}
     names, meta = T.parse_rooms_page(page)
     assert names == ["tiemu", "hulk"]
-    assert meta == {"tiemu": {"display_name": "铁木", "avatar": "🪵", "profile_rev": 1766234000000}, "hulk": {}}
+    assert meta == {"tiemu": {"display_name": "铁木", "avatar": "🪵", "voice": "Orus",
+                              "profile_rev": 1766234000000}, "hulk": {}}
 
 
 def test_room_entry_shape():
@@ -241,10 +244,13 @@ def test_room_entry_shape():
     live = {"tiemu": {"participants": 2, "agents": 0, "speaker": True}}
     e = T.room_entry("tiemu", live, {"display_name": "铁木", "avatar": "🪵", "profile_rev": 5})
     assert e == {"name": "tiemu", "online": True, "ready": True, "participants": 2,
-                 "avatar": "🪵", "display_name": "铁木", "profile_rev": 5}
+                 "avatar": "🪵", "voice": None, "display_name": "铁木", "profile_rev": 5}
     e = T.room_entry("hulk", live, {})
-    # avatar 键总在（null），display_name / profile_rev 没有就不出现
-    assert e == {"name": "hulk", "online": False, "ready": False, "participants": None, "avatar": None}
+    # avatar / voice 键总在（null），display_name / profile_rev 没有就不出现
+    assert e == {"name": "hulk", "online": False, "ready": False, "participants": None,
+                 "avatar": None, "voice": None}
+    e = T.room_entry("tiemu", live, {"voice": "Kore"})
+    assert e["voice"] == "Kore"
     e = T.room_entry("hulk", None, {})
     assert e["online"] is None and e["ready"] is None
 
@@ -254,3 +260,105 @@ def test_room_entry_shape():
 def test_contract_registered():
     doc = pathlib.Path("docs/livekit-cross-end-contract.md").read_text()
     assert "cc.profile.set" in doc and "display_name" in doc and "/api/rooms" in doc
+    assert "voice?" in doc and "tts.voice" in doc and '"voice"]' in doc
+
+
+# ── 8. 声音（2026-12-31）──────────────────────────────────────────────────────
+
+from closecrab.voice import voices as V  # noqa: E402
+from closecrab.voice import app_quote  # noqa: E402
+
+
+def test_voice_list():
+    assert len(V.VOICES) == 18 and len(V.FEMALE) == 9 and len(V.MALE) == 9
+    assert V.VOICES["Kore"] == ("female", "坚定") and V.VOICES["Zubenelgenubi"] == ("male", "随意")
+    assert V.is_valid("Orus") and not V.is_valid("orus") and not V.is_valid("Puck")
+
+
+def test_parse_voice():
+    assert P.parse_request('{"voice":"Kore"}') == ({"if_unset": False, "voice": "Kore"}, None)
+    assert P.parse_request('{"voice":" Kore "}')[0]["voice"] == "Kore"
+    assert P.parse_request('{"voice":""}')[0]["voice"] == ""
+    assert P.parse_request('{"voice":null}')[0]["voice"] == ""
+    for bad in ('{"voice":"kore"}', '{"voice":"Puck"}', '{"voice":1}', '{"voice":["Kore"]}'):
+        assert P.parse_request(bad) == (None, "bad_request"), bad
+
+
+def test_voice_effective_and_legacy():
+    s = _loaded(channels={"discord": {"tts_voice": "Puck"}})
+    assert s.effective_voice() == "Puck" and s.snapshot()["voice"] == "Puck"
+    assert s.stored_fields()["voice"] == "Puck"
+    s = _loaded(tts={"voice": "Orus", "model": "m"}, channels={"discord": {"tts_voice": "Puck"}})
+    assert s.effective_voice() == "Orus"
+    assert "voice" not in _loaded().snapshot()
+
+
+def test_voice_apply_and_clear():
+    s = _loaded(tts={"voice": "Orus"}, channels={"discord": {"tts_voice": "Leda"}})
+    assert s.apply({"voice": "Kore", "if_unset": False}, 1000) == (True, True)
+    assert s.voice == "Kore" and s.rev == 1000 and s.snapshot()["voice"] == "Kore"
+    assert s.apply({"voice": "Kore", "if_unset": False}, 2000) == (True, False)
+    # 清掉 ⇒ 退回旧字段
+    assert s.apply({"voice": "", "if_unset": False}, 3000) == (True, True)
+    assert s.voice == "" and s.snapshot()["voice"] == "Leda" and s.stored_fields()["voice"] == "Leda"
+    # if_unset：已有生效值（哪怕只是旧字段）就不改
+    assert s.apply({"voice": "Kore", "if_unset": True}, 4000) == (True, False)
+    assert _loaded().apply({"voice": "Kore", "if_unset": True}, 1) == (True, True)
+
+
+def test_rpc_voice_persists_tts(monkeypatch):
+    calls = []
+    monkeypatch.setattr(P, "STATE", _loaded(avatar="🐰", tts={"voice": "Orus"}))
+    monkeypatch.setattr(livekit_out, "_app_sender_ok", lambda i: i == "app")
+    monkeypatch.setattr(P, "_persist", lambda *a: calls.append(a))
+    out = json.loads(asyncio.run(P.handle_rpc(_Data('{"v":1,"voice":"Kore"}'))))
+    assert out["ok"] and out["applied"] and out["profile"]["voice"] == "Kore" and out["profile"]["avatar"] == "🐰"
+    (fields, tts_voice), = calls
+    assert tts_voice == "Kore" and fields["voice"] == "Kore"
+    # 只改头像：不碰 tts.voice
+    calls.clear()
+    asyncio.run(P.handle_rpc(_Data('{"avatar":"🐶"}')))
+    assert len(calls) == 1 and len(calls[0]) == 1
+    # 清掉 ⇒ tts_voice None（删除字段）
+    calls.clear()
+    asyncio.run(P.handle_rpc(_Data('{"voice":null}')))
+    assert calls[0][1] is None
+    # 名单外
+    calls.clear()
+    out = json.loads(asyncio.run(P.handle_rpc(_Data('{"voice":"Puck"}'))))
+    assert out == {"ok": False, "error": "bad_request"} and calls == []
+
+
+class _FakeBots:
+    def __init__(self):
+        self.writes = []
+
+    def collection(self, name):
+        assert name == "bots"
+        return types.SimpleNamespace(document=lambda d: types.SimpleNamespace(
+            set=lambda doc, merge=False: self.writes.append((d, doc, merge))))
+
+
+def test_persist_main_db_nested_merge(monkeypatch):
+    from google.cloud import firestore
+    fake = _FakeBots()
+    monkeypatch.setattr(P, "_main_db", lambda: fake)
+    monkeypatch.setattr(P, "_bot", "bunny")
+    monkeypatch.setattr(P, "_room", "bunny")
+    rooms = []
+    monkeypatch.setattr(R, "update", lambda room, f: rooms.append((room, f)))
+    fields = {"display_name": None, "avatar": "🐰", "voice": "Kore", "profile_rev": 7}
+    P._persist(fields, "Kore")
+    bot, doc, merge = fake.writes[0]
+    assert bot == "bunny" and merge
+    assert doc["tts"] == {"voice": "Kore"} and "voice" not in doc      # 主库不收扁平的 voice
+    assert doc["display_name"] is firestore.DELETE_FIELD and doc["avatar"] == "🐰"
+    assert rooms == [("bunny", fields)]                                # rooms 抄生效值
+    P._persist(fields, None)
+    assert fake.writes[1][1]["tts"] == {"voice": firestore.DELETE_FIELD}
+    P._persist(fields)
+    assert "tts" not in fake.writes[2][1]
+
+
+def test_caps_has_voice():
+    assert "voice" in json.loads(app_quote.caps_value())
