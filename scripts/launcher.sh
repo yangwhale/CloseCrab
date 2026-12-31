@@ -170,6 +170,114 @@ _local_stop() {
 # launcher / boot-autostart 各自的环境跟 run.sh 不同，在这里起会让 daemon
 # 的 PATH 跟 bot 分叉（2026-08-09 探针找不到 gcloud 就是这么来的）。
 
+_SD_RUN_PREFIX=()
+_SD_UNSET_ARGS=()
+_SD_UNIT=""
+
+# Linux 下探测 user systemd 是否可安全创建 transient scope。
+# 1. 不依赖 `systemctl --user is-system-running`：degraded 时退出码为 1，
+#    但 `systemd-run --user --scope` 仍可正常工作。
+# 2. 仅当 user 启用 linger 或当前进程已在 user@UID.service 内时才切入 scope：
+#    否则在未开 linger 的机器上，最后一个 SSH 会话退出时 systemd 会停掉 user@UID.service
+#    并连带杀掉里面的 bot，回退 setsid 可避免引入该风险。
+# 3. 兼容非交互 SSH / cron / service 内未设 XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS 的情况；
+#    仅对本次补齐的变量记录 _SD_UNSET_ARGS，在 `--` 后用 `env -u` 去掉，避免改变子进程环境。
+# 4. 优先加 `-p OOMPolicy=continue`（scope 默认 stop，子进程 OOM 会带走整个监管进程）；
+#    若旧版 systemd 不支持该属性，则去掉它再探测一次。
+_can_use_user_systemd() {
+    _SD_RUN_PREFIX=()
+    _SD_UNSET_ARGS=()
+    if [[ "$(uname -s)" != "Linux" ]]; then
+        return 1
+    fi
+    command -v systemd-run >/dev/null 2>&1 || return 1
+
+    local uid rt xdg dbus cg_file linger=""
+    uid="$(id -u 2>/dev/null || true)"
+    [[ -n "$uid" ]] || return 1
+
+    cg_file="${CLOSECRAB_SELF_CGROUP_FILE:-/proc/self/cgroup}"
+    local in_user_service=0
+    if [[ -r "$cg_file" ]] && grep -qF "user@${uid}.service" "$cg_file" 2>/dev/null; then
+        in_user_service=1
+    fi
+    if (( in_user_service == 0 )); then
+        if command -v loginctl >/dev/null 2>&1; then
+            if command -v timeout >/dev/null 2>&1; then
+                linger="$(timeout 5 loginctl show-user "$uid" -p Linger --value 2>/dev/null < /dev/null || true)"
+            else
+                linger="$(loginctl show-user "$uid" -p Linger --value 2>/dev/null < /dev/null || true)"
+            fi
+        fi
+        if [[ "$linger" != "yes" ]]; then
+            return 1
+        fi
+    fi
+
+    rt="/run/user/${uid}"
+    xdg="${XDG_RUNTIME_DIR:-}"
+    if [[ -z "$xdg" && -d "$rt" ]]; then
+        xdg="$rt"
+    fi
+    dbus="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ -z "$dbus" && -n "$xdg" && -S "$xdg/bus" ]]; then
+        dbus="unix:path=$xdg/bus"
+    fi
+
+    local prefix=()
+    if [[ -n "$xdg" && "$xdg" != "${XDG_RUNTIME_DIR:-}" ]]; then
+        prefix+=(env "XDG_RUNTIME_DIR=$xdg")
+        _SD_UNSET_ARGS+=(-u XDG_RUNTIME_DIR)
+    fi
+    if [[ -n "$dbus" && "$dbus" != "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+        if [[ ${#prefix[@]} -eq 0 ]]; then
+            prefix+=(env)
+        fi
+        prefix+=("DBUS_SESSION_BUS_ADDRESS=$dbus")
+        _SD_UNSET_ARGS+=(-u DBUS_SESSION_BUS_ADDRESS)
+    fi
+    prefix+=(systemd-run --user --scope --quiet --collect)
+
+    local probe_with_oom=("${prefix[@]}" -p OOMPolicy=continue -- true)
+    local probe_plain=("${prefix[@]}" -- true)
+    if command -v timeout >/dev/null 2>&1; then
+        if timeout 5 "${probe_with_oom[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}" -p OOMPolicy=continue)
+            return 0
+        fi
+        if timeout 5 "${probe_plain[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}")
+            return 0
+        fi
+    else
+        if "${probe_with_oom[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}" -p OOMPolicy=continue)
+            return 0
+        fi
+        if "${probe_plain[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}")
+            return 0
+        fi
+    fi
+
+    _SD_UNSET_ARGS=()
+    return 1
+}
+
+_CLOSECRAB_SCOPE_SEQ=0
+
+# 生成独立的 transient scope unit 名：贴近 closecrab-<name>-<epoch>，
+# 附加当前 PID（以及同进程同秒多次调用时的自增序号）避免同秒冲突。
+_next_scope_unit() {
+    local prefix="$1"
+    local safe="${prefix//[^A-Za-z0-9_.:@-]/-}"
+    _CLOSECRAB_SCOPE_SEQ=$((_CLOSECRAB_SCOPE_SEQ + 1))
+    _SD_UNIT="${safe}-$(date +%s)-$$"
+    if (( _CLOSECRAB_SCOPE_SEQ > 1 )); then
+        _SD_UNIT="${_SD_UNIT}-${_CLOSECRAB_SCOPE_SEQ}"
+    fi
+}
+
 _local_start() {
     local bot_name="$1"
 
@@ -190,8 +298,28 @@ _local_start() {
     # 于是 kilo worker 的 bot（hulk / tommy）从 launcher 起来就连不上自己的
     # kilo serve。两份循环还会各自漂移（run.sh 处理 exit 0 和 143，副本不处理）。
     cd "$PROJECT_DIR"
-    # macOS 没有 setsid(1)，用 perl 的 POSIX::setsid 兜底（exec 后 PID 不变）
-    if command -v setsid >/dev/null 2>&1; then
+    # 关掉 job control，保证后台子进程不是进程组长，setsid 原地 exec 不 fork（$! == run.sh PID）。
+    set +m 2>/dev/null || true
+    # Linux + user systemd 可用时用独立 transient scope 脱离父 service 的 cgroup
+    # （防止 KillMode=control-group 的父服务如 jetski-hub.service 重启时连坐 SIGTERM）。
+    # setsid + nohup + systemd-run --scope 均原地 exec：保留 $! 作为 run.sh 监管 PID，
+    # 且 pgid == sid == $!，确保 _local_stop 的 `kill -INT -- -$pid` 仍命中整组。
+    # macOS 或无 user systemd 时保持原有 setsid / perl -MPOSIX 回退。
+    if _can_use_user_systemd; then
+        _next_scope_unit "closecrab-${bot_name}"
+        local target_cmd=(./run.sh "$bot_name")
+        if (( ${#_SD_UNSET_ARGS[@]} > 0 )); then
+            target_cmd=(env "${_SD_UNSET_ARGS[@]}" "${target_cmd[@]}")
+        fi
+        if command -v setsid >/dev/null 2>&1; then
+            setsid nohup "${_SD_RUN_PREFIX[@]}" --unit="$_SD_UNIT" -- \
+                "${target_cmd[@]}" >> "$state_dir/nohup.out" 2>&1 < /dev/null &
+        else
+            perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' \
+                nohup "${_SD_RUN_PREFIX[@]}" --unit="$_SD_UNIT" -- \
+                "${target_cmd[@]}" >> "$state_dir/nohup.out" 2>&1 < /dev/null &
+        fi
+    elif command -v setsid >/dev/null 2>&1; then
         setsid nohup ./run.sh "$bot_name" >> "$state_dir/nohup.out" 2>&1 < /dev/null &
     else
         perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' \

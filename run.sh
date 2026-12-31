@@ -157,8 +157,104 @@ fi
 # (2026-08-09 探针因此找不到 gcloud，而同机 bot 好好的)。放在 run.sh 里，
 # daemon 与 bot 同源同环境；机器上没 bot 时也就不会有 daemon。
 # 放在重启循环里每轮都查一次：daemon 中途死了，bot 下次重启会把它带回来。
+_SD_RUN_PREFIX=()
+_SD_UNSET_ARGS=()
+_SD_UNIT=""
+
+# Linux 下探测 user systemd 是否可安全创建 transient scope。
+# 1. 不依赖 `systemctl --user is-system-running`：degraded 时退出码为 1，
+#    但 `systemd-run --user --scope` 仍可正常工作。
+# 2. 仅当 user 启用 linger 或当前进程已在 user@UID.service 内时才切入 scope：
+#    否则在未开 linger 的机器上，最后一个 SSH 会话退出时 systemd 会停掉 user@UID.service
+#    并连带杀掉里面的 bot，回退 setsid 可避免引入该风险。
+# 3. 兼容非交互 SSH / cron / service 内未设 XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS 的情况；
+#    仅对本次补齐的变量记录 _SD_UNSET_ARGS，在 `--` 后用 `env -u` 去掉，避免改变子进程环境。
+# 4. 优先加 `-p OOMPolicy=continue`（scope 默认 stop，子进程 OOM 会带走整个监管进程）；
+#    若旧版 systemd 不支持该属性，则去掉它再探测一次。
+_can_use_user_systemd() {
+    _SD_RUN_PREFIX=()
+    _SD_UNSET_ARGS=()
+    if [[ "$(uname -s)" != "Linux" ]]; then
+        return 1
+    fi
+    command -v systemd-run >/dev/null 2>&1 || return 1
+
+    local uid rt xdg dbus cg_file linger=""
+    uid="$(id -u 2>/dev/null || true)"
+    [[ -n "$uid" ]] || return 1
+
+    cg_file="${CLOSECRAB_SELF_CGROUP_FILE:-/proc/self/cgroup}"
+    local in_user_service=0
+    if [[ -r "$cg_file" ]] && grep -qF "user@${uid}.service" "$cg_file" 2>/dev/null; then
+        in_user_service=1
+    fi
+    if (( in_user_service == 0 )); then
+        if command -v loginctl >/dev/null 2>&1; then
+            if command -v timeout >/dev/null 2>&1; then
+                linger="$(timeout 5 loginctl show-user "$uid" -p Linger --value 2>/dev/null < /dev/null || true)"
+            else
+                linger="$(loginctl show-user "$uid" -p Linger --value 2>/dev/null < /dev/null || true)"
+            fi
+        fi
+        if [[ "$linger" != "yes" ]]; then
+            return 1
+        fi
+    fi
+
+    rt="/run/user/${uid}"
+    xdg="${XDG_RUNTIME_DIR:-}"
+    if [[ -z "$xdg" && -d "$rt" ]]; then
+        xdg="$rt"
+    fi
+    dbus="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ -z "$dbus" && -n "$xdg" && -S "$xdg/bus" ]]; then
+        dbus="unix:path=$xdg/bus"
+    fi
+
+    local prefix=()
+    if [[ -n "$xdg" && "$xdg" != "${XDG_RUNTIME_DIR:-}" ]]; then
+        prefix+=(env "XDG_RUNTIME_DIR=$xdg")
+        _SD_UNSET_ARGS+=(-u XDG_RUNTIME_DIR)
+    fi
+    if [[ -n "$dbus" && "$dbus" != "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+        if [[ ${#prefix[@]} -eq 0 ]]; then
+            prefix+=(env)
+        fi
+        prefix+=("DBUS_SESSION_BUS_ADDRESS=$dbus")
+        _SD_UNSET_ARGS+=(-u DBUS_SESSION_BUS_ADDRESS)
+    fi
+    prefix+=(systemd-run --user --scope --quiet --collect)
+
+    local probe_with_oom=("${prefix[@]}" -p OOMPolicy=continue -- true)
+    local probe_plain=("${prefix[@]}" -- true)
+    if command -v timeout >/dev/null 2>&1; then
+        if timeout 5 "${probe_with_oom[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}" -p OOMPolicy=continue)
+            return 0
+        fi
+        if timeout 5 "${probe_plain[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}")
+            return 0
+        fi
+    else
+        if "${probe_with_oom[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}" -p OOMPolicy=continue)
+            return 0
+        fi
+        if "${probe_plain[@]}" >/dev/null 2>&1 < /dev/null; then
+            _SD_RUN_PREFIX=("${prefix[@]}")
+            return 0
+        fi
+    fi
+
+    _SD_UNSET_ARGS=()
+    return 1
+}
+
+_CLOSECRAB_CRON_SCOPE_SEQ=0
+
 _ensure_cron_daemon() {
-    local pid_file="/tmp/closecrab-cron-daemon.pid"
+    local pid_file="${CLOSECRAB_CRON_PID_FILE:-/tmp/closecrab-cron-daemon.pid}"
     local script="$SCRIPT_DIR/scripts/cron-daemon.py"
     [ -f "$script" ] || return 0
     if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null; then
@@ -166,10 +262,29 @@ _ensure_cron_daemon() {
     fi
     rm -f "$pid_file"
     echo "[$(date)] cron-daemon 不在，拉起 (随 $BOT_NAME 同环境)"
-    # macOS 没有 setsid（util-linux 的东西）。缺了不会报错中断 —— 函数里 `&` 起的
-    # 后台任务，set -e 管不到，于是 "command not found" 静默吞掉，cron-daemon
-    # 永远拉不起来而 bot 主循环一切正常。nohup 是等价兜底：同样脱离终端、忽略 SIGHUP。
-    if command -v setsid >/dev/null 2>&1; then
+    # cron-daemon.py 前台常驻且是整机单例：在 Linux + user systemd 可用时放进独立
+    # transient scope（--scope 保留当前进程全部环境），避免随拉起它的父 service
+    # 或单个 bot scope（KillMode=control-group）一起被 SIGTERM 连坐杀掉。
+    # macOS 或无 user systemd 时回退 setsid / nohup。
+    set +m 2>/dev/null || true
+    if _can_use_user_systemd; then
+        _CLOSECRAB_CRON_SCOPE_SEQ=$((_CLOSECRAB_CRON_SCOPE_SEQ + 1))
+        _SD_UNIT="closecrab-cron-daemon-$(date +%s)-$$"
+        if (( _CLOSECRAB_CRON_SCOPE_SEQ > 1 )); then
+            _SD_UNIT="${_SD_UNIT}-${_CLOSECRAB_CRON_SCOPE_SEQ}"
+        fi
+        local target_cmd=(python3 "$script" start)
+        if (( ${#_SD_UNSET_ARGS[@]} > 0 )); then
+            target_cmd=(env "${_SD_UNSET_ARGS[@]}" "${target_cmd[@]}")
+        fi
+        if command -v setsid >/dev/null 2>&1; then
+            setsid nohup "${_SD_RUN_PREFIX[@]}" --unit="$_SD_UNIT" -- \
+                "${target_cmd[@]}" </dev/null >/dev/null 2>&1 &
+        else
+            nohup "${_SD_RUN_PREFIX[@]}" --unit="$_SD_UNIT" -- \
+                "${target_cmd[@]}" </dev/null >/dev/null 2>&1 &
+        fi
+    elif command -v setsid >/dev/null 2>&1; then
         setsid python3 "$script" start </dev/null >/dev/null 2>&1 &
     else
         nohup python3 "$script" start </dev/null >/dev/null 2>&1 &
