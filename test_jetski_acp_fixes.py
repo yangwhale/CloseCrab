@@ -131,7 +131,7 @@ for line in sys.stdin:
         continue
     if k == "initialize":
         out({"jsonrpc": "2.0", "id": i, "result": {"agentInfo": {"name": "fake", "version": "1"}}})
-    elif k == "session/new":
+    elif k in ("session/new", "session/load"):
         if PRE_CONFIG:
             upd(
                 sessionUpdate="config_option_update",
@@ -146,11 +146,12 @@ for line in sys.stdin:
         if AUTO_NAME:
             auto_entry["name"] = AUTO_NAME
         avail.append(auto_entry)
+        sid = (m.get("params") or {}).get("sessionId") or os.environ.get("FAKE_SESSION_ID", "s")
         out({
             "jsonrpc": "2.0",
             "id": i,
             "result": {
-                "sessionId": "s",
+                "sessionId": sid,
                 "models": {"currentModelId": INIT_MODEL, "availableModels": avail},
             },
         })
@@ -162,6 +163,7 @@ for line in sys.stdin:
             out({"jsonrpc": "2.0", "id": i, "error": {"code": -1, "message": "waiting for a permission or question answer"}})
             continue
         text = m["params"]["prompt"][0]["text"]
+        record("prompt", text)
         end()
         state["open"] = i
         if text.startswith("bg:"):
@@ -226,7 +228,7 @@ def make_worker(tmp_path, monkeypatch):
     counter = [0]
 
     def _make(bot="hulk", model="", init_model="model-alpha", auto_name="Smart Default",
-              sub_s=3.5, pre_config=""):
+              sub_s=3.5, pre_config="", session_id=None, fake_session_id="s"):
         counter[0] += 1
         log_path = str(tmp_path / f"events_{counter[0]}.jsonl")
         trigger_path = tmp_path / f"trigger_{counter[0]}"
@@ -236,8 +238,9 @@ def make_worker(tmp_path, monkeypatch):
         monkeypatch.setenv("FAKE_INIT_MODEL", init_model)
         monkeypatch.setenv("FAKE_AUTO_NAME", auto_name)
         monkeypatch.setenv("FAKE_PRE_CONFIG", pre_config)
+        monkeypatch.setenv("FAKE_SESSION_ID", fake_session_id)
         w = J.JetskiACPWorker(jetski_bin=str(exe), work_dir=str(tmp_path),
-                              bot_name=bot, model=model)
+                              bot_name=bot, model=model, session_id=session_id)
         w.bg = []
 
         async def cb(t):
@@ -433,6 +436,7 @@ def test_server_model_switch_not_reverted_on_next_send(make_worker):
     asyncio.run(go())
 
 
+
 def test_pending_set_model_live_preserved_across_server_config_update(make_worker):
     async def go():
         w, log_path = make_worker(model="model-alpha", init_model="model-alpha", sub_s=4.5)
@@ -520,6 +524,311 @@ def test_background_switch_to_auto_updates_display_name(make_worker):
             assert await w.send("after") == "ok:after"
             set_models = [e["val"] for e in _read_events(log_path) if e["kind"] == "set_model"]
             assert set_models == []
+        finally:
+            await w.stop()
+
+    asyncio.run(go())
+
+
+# ── Transcript 增量模型同步 ───────────────────────────────────────
+
+def _append_transcript(tmp_path, conv_id, row):
+    from closecrab.workers.jetski_subagents import transcript_path
+    p = transcript_path(tmp_path / ".gemini" / "jetski" / "brain", conv_id)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+    return p
+
+
+def test_transcript_model_incremental_and_auto_display(tmp_path, monkeypatch):
+    """按偏移增量读取主会话 transcript（不重读旧行），auto 仍显示服务端名，子/swarm 会话不混入。"""
+    import time as _time
+    import uuid
+    monkeypatch.setenv("HOME", str(tmp_path))
+    main_id = str(uuid.UUID(int=101))
+    child_id = str(uuid.UUID(int=102))
+
+    w = J.JetskiACPWorker(jetski_bin="/x/fake", bot_name="hulk", model="")
+    w._available_models = ["model-alpha", "model-beta-high", "model-gamma", "auto"]
+    w._model_names = {"auto": "Smart Default"}
+    w._current_model = "auto"
+    w._acp_session_id = main_id
+    w._reset_model_watch(main_id, from_end=True)
+
+    # 读不到 transcript 时行为不变
+    assert w.get_context_usage()["session_model"] == "Smart Default"
+
+    offsets = []
+    orig_read_new = J.read_new
+
+    def spy_read_new(sources):
+        for _, _, off in sources:
+            offsets.append(off)
+        return orig_read_new(sources)
+
+    monkeypatch.setattr(J, "read_new", spy_read_new)
+
+    # 子 agent / swarm 成员的 transcript 写入不影响主会话
+    _append_transcript(tmp_path, child_id, {
+        "step_index": 1, "type": "PLANNER_RESPONSE", "model": "model-gamma",
+    })
+    assert w.get_context_usage()["session_model"] == "Smart Default"
+
+    # 主会话非 PLANNER_RESPONSE 行（如工具调用记录）忽略
+    p = _append_transcript(tmp_path, main_id, {
+        "step_index": 1, "type": "GENERIC", "model": "model-gamma",
+    })
+    off1 = p.stat().st_size
+    assert w.get_context_usage()["session_model"] == "Smart Default"
+    assert w._model_offset == off1
+
+    # 写入新模型（如 swarm 切模型）
+    p = _append_transcript(tmp_path, main_id, {
+        "step_index": 2, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+        "created_at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(_time.time())),
+    })
+    off2 = p.stat().st_size
+    u = w.get_context_usage()
+    assert u["model"] == "model-beta-high" and u["session_model"] == "model-beta-high"
+    assert w._model == "model-beta-high"
+    assert w._current_model == "auto"  # 尚未发 session/set_model 固定到服务端
+
+    # 再读一次无新数据时直接从 off2 stat 返回，不回退到 0
+    offsets.clear()
+    assert w.get_context_usage()["session_model"] == "model-beta-high"
+    assert offsets == [off2]
+
+    # 切回 auto：仍显示服务端给的显示名
+    _append_transcript(tmp_path, main_id, {
+        "step_index": 3, "type": "PLANNER_RESPONSE", "model": "auto",
+    })
+    u2 = w.get_context_usage()
+    assert u2["model"] == "Smart Default" and u2["session_model"] == "Smart Default"
+    assert w._model == "auto"
+
+
+def test_transcript_switch_pinned_before_next_prompt_and_survives_old_model(make_worker, tmp_path):
+    """会话内切模型后，下一次 send() 先发 session/set_model 固定，再发 session/prompt（含提前放行与非空旧 _model）。"""
+    import uuid
+    main_id = str(uuid.UUID(int=201))
+
+    async def go():
+        # 情况 A：model=""，初始 auto，提前放行期间主会话 transcript 切到 model-beta-high
+        w, log_path = make_worker(
+            bot="hulk", model="", init_model="auto", sub_s=4.5, fake_session_id=main_id
+        )
+        try:
+            assert await w.send("bg:none") == "started"
+            assert w.get_context_usage()["session_model"] == "Smart Default"
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 2, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+            })
+            assert w.get_context_usage()["session_model"] == "model-beta-high"
+            # 切后马上发下一条消息：必须先 set_model 再 prompt
+            assert await w.send("followup") == "ok:followup"
+            ev = [(e["kind"], e["val"]) for e in _read_events(log_path)
+                  if e["kind"] in ("set_model", "prompt")]
+            assert ev == [
+                ("prompt", "bg:none"),
+                ("set_model", "model-beta-high"),
+                ("prompt", "followup"),
+            ]
+            assert w._current_model == "model-beta-high"
+        finally:
+            await w.stop()
+
+        # 情况 B：初始有显式 _model="model-alpha"，未调用 get_context_usage 直接 send() 也能读到并固定
+        main_id2 = str(uuid.UUID(int=202))
+        w2, log_path2 = make_worker(
+            bot="other", model="model-alpha", init_model="auto", fake_session_id=main_id2
+        )
+        try:
+            assert await w2.send("first") == "ok:first"
+            _append_transcript(tmp_path, main_id2, {
+                "step_index": 2, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+            })
+            assert await w2.send("second") == "ok:second"
+            set_models = [e["val"] for e in _read_events(log_path2) if e["kind"] == "set_model"]
+            assert set_models == ["model-alpha", "model-beta-high"]
+        finally:
+            await w2.stop()
+
+    asyncio.run(go())
+
+
+def test_user_set_model_live_beats_older_and_inflight_transcript(make_worker, tmp_path):
+    """用户 set_model_live 优先：更早偏移与晚刷盘的旧时间戳记录不能改回去，挂起期间的在途记录也不能覆盖。"""
+    import uuid
+    main_id = str(uuid.UUID(int=301))
+
+    async def go():
+        w, log_path = make_worker(
+            bot="other", model="", init_model="auto", fake_session_id=main_id
+        )
+        try:
+            assert await w.send("hi") == "ok:hi"
+            # 写入一条尚未读取的旧记录
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 2, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+            })
+            # 用户手动切到 model-gamma（空闲立即生效）
+            await w.set_model_live("model-gamma")
+            assert w.get_context_usage()["session_model"] == "model-gamma"
+            assert w._model == "model-gamma"
+
+            # 晚刷盘但 created_at 更早的旧记录不能改回去
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 3, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+                "created_at": "2020-01-01T00:00:00Z",
+            })
+            assert w.get_context_usage()["session_model"] == "model-gamma"
+            assert w._model == "model-gamma"
+
+            # 1b: 同一秒内开始的旧步骤晚刷盘（created_at == int(floor)）不能改回 _model
+            import time as _time
+            same_sec = _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(w._model_floor_ts))
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 31, "type": "PLANNER_RESPONSE", "model": "model-alpha",
+                "created_at": same_sec,
+            })
+            assert w.get_context_usage()["session_model"] == "model-alpha"
+            assert w._model == "model-gamma" and w._user_model_pending is True
+            assert await w.send("after-same-sec") == "ok:after-same-sec"
+            assert w.get_context_usage()["session_model"] == "model-gamma"
+
+            # 1a: 空闲 set_model_live 后，后台唤醒仍用旧模型且时间戳更晚，不能改回 _model
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 32, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+                "created_at": "2099-01-01T00:00:00Z",
+            })
+            assert w.get_context_usage()["session_model"] == "model-beta-high"
+            assert w._model == "model-gamma" and w._user_model_pending is True
+            assert await w.send("after-later-bg") == "ok:after-later-bg"
+            assert w.get_context_usage()["session_model"] == "model-gamma"
+            assert [e["val"] for e in _read_events(log_path) if e["kind"] == "set_model"] == ["model-gamma"]
+
+            # 收到 model-gamma 确认后清除 pending，同一批后续切到 auto 能正常接管；再切回 model-gamma 清空旧显示
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 4, "type": "PLANNER_RESPONSE", "model": "model-gamma",
+            })
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 5, "type": "PLANNER_RESPONSE", "model": "auto",
+            })
+            assert w.get_context_usage()["session_model"] == "Smart Default"
+            assert w._model == "auto" and w._user_model_pending is False
+            await w.set_model_live("model-gamma")
+            assert w.get_context_usage()["session_model"] == "model-gamma"
+        finally:
+            await w.stop()
+
+        # 挂起（_held_id 非空）期间调用 set_model_live：在途旧模型 transcript 不能覆盖用户指定
+        main_id2 = str(uuid.UUID(int=302))
+        w2, log_path2 = make_worker(
+            bot="hulk", model="", init_model="auto", sub_s=4.5, fake_session_id=main_id2
+        )
+        try:
+            assert await w2.send("bg:none") == "started"
+            await w2.set_model_live("model-gamma")
+            _append_transcript(tmp_path, main_id2, {
+                "step_index": 2, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+            })
+            w2.get_context_usage()
+            assert w2._model == "model-gamma"
+            assert await w2.send("after") == "ok:after"
+            set_models = [e["val"] for e in _read_events(log_path2) if e["kind"] == "set_model"]
+            assert set_models == ["model-gamma"]
+        finally:
+            await w2.stop()
+
+    asyncio.run(go())
+
+
+def test_transcript_resume_and_unreadable_fallback(make_worker, tmp_path):
+    """session/load 且未配置 model 时恢复 transcript 最新模型；transcript 不可读时不报错、保持原行为。"""
+    import uuid
+    main_id = str(uuid.UUID(int=401))
+    _append_transcript(tmp_path, main_id, {
+        "step_index": 1, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+    })
+
+    async def go():
+        w, log_path = make_worker(
+            bot="other", model="", init_model="auto", session_id=main_id
+        )
+        try:
+            assert (await w.send("resume-hi")).endswith("resume-hi")
+            assert w._current_model == "model-beta-high"
+            set_models = [e["val"] for e in _read_events(log_path) if e["kind"] == "set_model"]
+            assert set_models == ["model-beta-high"]
+        finally:
+            await w.stop()
+
+        # 配置了显式 model 时，session/load 不被历史 transcript 覆盖
+        w2, log_path2 = make_worker(
+            bot="other", model="model-alpha", init_model="auto", session_id=main_id
+        )
+        try:
+            assert (await w2.send("resume-pin")).endswith("resume-pin")
+            assert w2._current_model == "model-alpha"
+            set_models = [e["val"] for e in _read_events(log_path2) if e["kind"] == "set_model"]
+            assert set_models == ["model-alpha"]
+        finally:
+            await w2.stop()
+
+        # transcript 不可读（替换成目录触发 OSError）时保持原行为
+        from closecrab.workers.jetski_subagents import transcript_path
+        bad_id = str(uuid.UUID(int=402))
+        bad_p = transcript_path(tmp_path / ".gemini" / "jetski" / "brain", bad_id)
+        bad_p.mkdir(parents=True, exist_ok=True)
+        w3, _ = make_worker(bot="other", model="", init_model="auto", fake_session_id=bad_id)
+        try:
+            assert await w3.send("ok") == "ok:ok"
+            assert w3.get_context_usage()["session_model"] == "Smart Default"
+        finally:
+            await w3.stop()
+
+    asyncio.run(go())
+
+
+def test_unchanged_config_update_keeps_transcript_switched_model(make_worker, tmp_path):
+    """服务端推来 model 未变（chosen == prev）的 config_option_update 时，不能冲掉 swarm 切过去的 _model。"""
+    import uuid
+    main_id = str(uuid.UUID(int=501))
+
+    async def go():
+        w, log_path = make_worker(
+            bot="other", model="", init_model="auto", fake_session_id=main_id
+        )
+        try:
+            assert await w.send("hi") == "ok:hi"
+            # _model 为空且无 transcript 切换时，沿用旧行为同步为 chosen
+            w._apply_config_update({
+                "configOptions": [{"id": "model", "currentValue": "auto"}],
+            })
+            assert w._model == "auto"
+
+            # transcript 观察到切换到 model-beta-high
+            _append_transcript(tmp_path, main_id, {
+                "step_index": 2, "type": "PLANNER_RESPONSE", "model": "model-beta-high",
+            })
+            assert w.get_context_usage()["session_model"] == "model-beta-high"
+            assert w._model == "model-beta-high"
+
+            # 无关配置更新（model 仍是 auto）不能把 _model 冲回 auto
+            w._apply_config_update({
+                "configOptions": [
+                    {"id": "model", "currentValue": "auto"},
+                    {"id": "mode", "currentValue": "plan"},
+                ],
+            })
+            assert w._model == "model-beta-high"
+            assert w._transcript_model == "model-beta-high"
+            assert w.get_context_usage()["session_model"] == "model-beta-high"
+
+            # 下一次 send() 仍把 model-beta-high 固定到服务端
+            assert await w.send("next") == "ok:next"
+            assert [e["val"] for e in _read_events(log_path) if e["kind"] == "set_model"] == ["model-beta-high"]
         finally:
             await w.stop()
 

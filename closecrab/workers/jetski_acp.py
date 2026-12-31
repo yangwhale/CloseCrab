@@ -41,12 +41,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from .acp_subagent import ACPSubagentTracker, is_subagent_call, subagent_args
 from .gemini_acp import GeminiACPWorker
-from .jetski_subagents import SubagentWatch, read_new, read_roster
+from .jetski_subagents import SubagentWatch, read_new, read_roster, transcript_path
 
 log = logging.getLogger("closecrab.workers.jetski_acp")
 
@@ -162,6 +163,18 @@ def _prompt_hashes(prompt: str) -> tuple[str, str]:
     return h(rules), h(memory)
 
 
+def _parse_iso_ts(raw) -> Optional[float]:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
 class JetskiACPWorker(GeminiACPWorker):
 
     def __init__(
@@ -190,6 +203,12 @@ class JetskiACPWorker(GeminiACPWorker):
         self._available_models: list[str] = []
         self._model_names: dict[str, str] = {}
         self._current_model: str = ""
+        self._brain: Path = self._brain_dir()
+        self._model_conv: str = ""
+        self._model_offset: int = 0
+        self._transcript_model: str = ""
+        self._user_model_pending: bool = False
+        self._model_floor_ts: float = 0.0
         self._ctx_used = 0
         self._ctx_size = 1_048_576
         self._stdin_seen: dict[int, float] = {}               # pid -> first seen in read(0)
@@ -373,6 +392,88 @@ class JetskiACPWorker(GeminiACPWorker):
                 self._model_names[mid] = name.strip()
         self._current_model = models.get("currentModelId") or self._current_model
 
+    @staticmethod
+    def _valid_conv(conv: str) -> bool:
+        return bool(conv) and "/" not in conv and "\\" not in conv and conv not in (".", "..")
+
+    def _transcript_size(self, conv: str) -> int:
+        if not self._valid_conv(conv):
+            return 0
+        try:
+            return os.stat(transcript_path(self._brain, conv)).st_size
+        except OSError:
+            return 0
+
+    def _reset_model_watch(self, conv: str, *, from_end: bool):
+        self._model_conv = conv
+        self._transcript_model = ""
+        self._model_floor_ts = 0.0
+        self._model_offset = self._transcript_size(conv) if from_end else 0
+
+    def _pin_transcript_to_now(self):
+        """跳过当前主会话 transcript 中已有的与更早时间戳的记录，避免盖掉刚指定的模型。"""
+        conv = self._acp_session_id or ""
+        self._model_conv = conv
+        self._transcript_model = ""
+        self._model_floor_ts = time.time()
+        self._model_offset = self._transcript_size(conv)
+
+    def _sync_model_from_transcript(self):
+        """增量读取主会话 transcript.jsonl 中最新的 PLANNER_RESPONSE.model。
+
+        仅读主会话自身的文件（不读子 agent / swarm 成员），复用 `jetski_subagents.read_new`
+        按字节偏移读取。文件不存在或读不到时静默跳过，保持现有行为。
+        """
+        conv = self._acp_session_id or ""
+        if not self._valid_conv(conv):
+            return
+        if conv != self._model_conv:
+            self._reset_model_watch(conv, from_end=False)
+        path = transcript_path(self._brain, conv)
+        latest = ""
+        while True:
+            chunks = read_new([(conv, path, self._model_offset)])
+            if not chunks:
+                break
+            _, old, new, rows = chunks[0]
+            self._model_offset = new
+            for d in rows:
+                if d.get("type") != "PLANNER_RESPONSE":
+                    continue
+                m = d.get("model")
+                if not isinstance(m, str) or not m.strip():
+                    continue
+                if self._model_floor_ts:
+                    raw_ts = d.get("created_at")
+                    ts = _parse_iso_ts(raw_ts)
+                    if ts is not None:
+                        # created_at 通常精确到整秒；无小数部分时按整秒比，避免误伤同秒写入的新记录。
+                        floor = self._model_floor_ts if "." in str(raw_ts) else int(self._model_floor_ts)
+                        if ts < floor:
+                            continue
+                m = m.strip()
+                if self._user_model_pending and m == self._model:
+                    self._user_model_pending = False
+                latest = m
+            if new <= old:
+                break
+        if not latest:
+            return
+        prev_seen = self._transcript_model
+        prev_eff = prev_seen or self._current_model
+        self._transcript_model = latest
+        # 会话内被外部路径（如 swarm 换模型）切走且用户 /model / set_model_live 已确认（或无待生效指定）时，
+        # 同步 self._model，让下一次 send() 发 session/set_model 固定到服务端。
+        # 注：若服务端因额度等原因临时切模型并写入 PLANNER_RESPONSE，同样会被视为会话内换模型并固定。
+        model_ignored = bool(self._model and self._available_models and self._model not in self._available_models)
+        if (not self._user_model_pending
+                and (not self._available_models or latest in self._available_models)
+                and (self._model in ("", self._current_model, prev_seen) or model_ignored)):
+            if latest != self._current_model or (prev_seen and self._model == prev_seen):
+                self._model = latest
+        if latest != prev_eff:
+            log.info(f"Jetski model observed in transcript: {prev_eff!r} -> {latest!r}")
+
     def _apply_config_update(self, upd: dict):
         opts = upd.get("configOptions")
         if not isinstance(opts, list):
@@ -402,13 +503,23 @@ class JetskiACPWorker(GeminiACPWorker):
         combined = f"{model_val}-{thought_val}" if thought_val else ""
         chosen = combined if (combined and combined in self._available_models) else model_val
         prev = self._current_model
+        prev_seen = self._transcript_model
         self._current_model = chosen
-        # 服务端主动切模型时同步 self._model，避免下一轮 send() 又切回旧模型；
-        # 若用户已通过 set_model_live 排队或初始 model 尚未应用，则不覆盖。
-        if self._model == prev or (not self._model and self._acp_session_id):
-            self._model = chosen
+        # 只有服务端模型真变了（chosen != prev）才同步 self._model 并重置 transcript 游标；
+        # chosen == prev（例如只改了别的配置项）时不能把 swarm 切过去、待固定的 self._model 冲回旧值。
+        # 若用户已通过 set_model_live 排队或初始 model 尚未应用，也不覆盖；_user_model_pending
+        # 需等 transcript 真正出现目标模型后再清。
         if chosen != prev:
+            if not self._user_model_pending and (
+                self._model == prev
+                or (prev_seen and self._model == prev_seen)
+                or (not self._model and self._acp_session_id)
+            ):
+                self._model = chosen
+            self._pin_transcript_to_now()
             log.info(f"Jetski model updated by server: {prev!r} -> {chosen!r}")
+        elif not self._model and self._acp_session_id and not prev_seen and not self._user_model_pending:
+            self._model = chosen
 
     async def _try_load_session(self, target_id: str, mcp_servers: list) -> bool:
         if not self._prompt_allows_load(target_id):
@@ -425,6 +536,9 @@ class JetskiACPWorker(GeminiACPWorker):
             self._acp_session_id = result.get("sessionId", target_id)
             self._session_id = self._acp_session_id
             self._session_resumed = True
+            self._reset_model_watch(self._acp_session_id, from_end=bool(self._model))
+            if not self._model:
+                self._sync_model_from_transcript()
             log.info(f"Jetski session resumed: {self._acp_session_id}")
             return True
         err = resp.get("error", {}).get("message", "?") if resp else "no response"
@@ -448,6 +562,7 @@ class JetskiACPWorker(GeminiACPWorker):
         self._acp_session_id = result["sessionId"]
         self._session_id = self._acp_session_id
         self._ctx_used = 0
+        self._reset_model_watch(self._acp_session_id, from_end=True)
         self._record_session_prompt(self._acp_session_id)
         log.info(f"Jetski session created: {self._acp_session_id} model={self._current_model}")
         return True
@@ -455,6 +570,8 @@ class JetskiACPWorker(GeminiACPWorker):
     async def _apply_model(self):
         want = self._model
         if not want or want == self._current_model:
+            if want and want == self._current_model and self._user_model_pending:
+                self._pin_transcript_to_now()
             return
         if self._available_models and want not in self._available_models:
             log.warning(f"Model {want!r} not offered by Jetski, keeping {self._current_model!r}. "
@@ -464,6 +581,7 @@ class JetskiACPWorker(GeminiACPWorker):
             "sessionId": self._acp_session_id, "modelId": want}, timeout=30)
         if resp and "error" not in resp:
             self._current_model = want
+            self._pin_transcript_to_now()
             log.info(f"Jetski model set: {want}")
         else:
             log.warning(f"Jetski session/set_model {want} failed: {resp}")
@@ -472,6 +590,8 @@ class JetskiACPWorker(GeminiACPWorker):
         if self._available_models and model not in self._available_models:
             raise ValueError(f"Jetski 没有这个模型。可选: {', '.join(self._available_models)}")
         self._model = model
+        self._user_model_pending = True
+        self._pin_transcript_to_now()
         # 有请求挂着时 `_bg_loop` 在读 stdout，不能再插一个 RPC；下一次 send() 会补上。
         if self._acp_session_id and not self.is_busy and self._held_id is None:
             async with self._lock:
@@ -488,9 +608,11 @@ class JetskiACPWorker(GeminiACPWorker):
 
     async def _send_turn(self, text: str, *args, **kwargs) -> str:
         await self._stop_bg_loop()
-        if self._acp_session_id and self._model != self._current_model and not self.is_busy:
-            async with self._lock:
-                await self._apply_model()
+        if self._acp_session_id:
+            self._sync_model_from_transcript()
+            if (self._model != self._current_model or self._user_model_pending) and not self.is_busy:
+                async with self._lock:
+                    await self._apply_model()
         self._stdin_seen.clear()
         self._watch_notes = []
         self._prompt_done = False
@@ -944,7 +1066,8 @@ class JetskiACPWorker(GeminiACPWorker):
         u["session_duration_s"] = int(time.monotonic() - self._start_time) if self._start_time else 0
         if self._start_wall:
             u["session_start_ts"] = self._start_wall
-        model = self._current_model
+        self._sync_model_from_transcript()
+        model = self._transcript_model or self._current_model
         if model == "auto":
             model = self._model_names.get("auto") or model
         u["model"] = model
