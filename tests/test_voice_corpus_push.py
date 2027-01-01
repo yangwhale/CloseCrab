@@ -7,10 +7,14 @@
 import importlib.util
 import os
 import pathlib
+import pytest
+
+# 测的是已停用、待归档的功能（discord-voice），归档时随功能一起处理；见 docs/testing.md「已归档功能的测试」
+pytestmark = pytest.mark.archived_feature("discord-voice")
 
 _spec = importlib.util.spec_from_file_location(
     "voice_corpus_push",
-    pathlib.Path(__file__).parent / "scripts" / "voice-corpus-push.py")
+    pathlib.Path(__file__).parent.parent / "scripts" / "voice-corpus-push.py")
 push = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(push)
 

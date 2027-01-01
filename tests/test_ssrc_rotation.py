@@ -17,6 +17,9 @@ from discord.voice import VoiceClient
 
 import closecrab.voice.discord_voice_sidecar as sc
 
+# 测的是已停用、待归档的功能（discord-voice），归档时随功能一起处理；见 docs/testing.md「已归档功能的测试」
+pytestmark = pytest.mark.archived_feature("discord-voice")
+
 
 class _Router:
     def __init__(self, boom: bool = False):

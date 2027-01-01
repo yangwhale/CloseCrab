@@ -12,6 +12,9 @@ import pytest
 
 import closecrab.voice.discord_voice_sidecar as s
 
+# 测的是已停用、待归档的功能（discord-voice），归档时随功能一起处理；见 docs/testing.md「已归档功能的测试」
+pytestmark = pytest.mark.archived_feature("discord-voice")
+
 
 class _Boom:
     """任何属性访问都炸。用它冒充 VoiceClient，把异常注进循环体第一行。"""

@@ -19,6 +19,9 @@ import pytest
 
 from closecrab.voice import gemini_live_bridge as glb
 
+# 测的是已停用、待归档的功能（gemini-live），归档时随功能一起处理；见 docs/testing.md「已归档功能的测试」
+pytestmark = pytest.mark.archived_feature("gemini-live")
+
 
 class _FakeSession:
     """只记下发了什么，不真连 WebSocket。"""

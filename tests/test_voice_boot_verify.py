@@ -28,6 +28,9 @@ import pytest
 
 import closecrab.voice.discord_voice_sidecar as s
 
+# 测的是已停用、待归档的功能（discord-voice），归档时随功能一起处理；见 docs/testing.md「已归档功能的测试」
+pytestmark = pytest.mark.archived_feature("discord-voice")
+
 
 def _run_verify(monkeypatch, connected_after: float, timeout: float = 0.4):
     """跑一次 maybe_start_discord_voice_sidecar 的验证线程，返回 (是否写过配置, 写入值)。

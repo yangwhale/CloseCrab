@@ -12,6 +12,9 @@ import pytest
 
 import closecrab.voice.discord_voice_sidecar as s
 
+# 测的是已停用、待归档的功能（discord-voice），归档时随功能一起处理；见 docs/testing.md「已归档功能的测试」
+pytestmark = pytest.mark.archived_feature("discord-voice")
+
 
 def _burst(sec: float) -> bytes:
     """sec 秒的 48kHz mono s16 PCM（内容无所谓，测的是切分不是识别）。"""
