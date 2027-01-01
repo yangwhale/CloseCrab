@@ -19,7 +19,9 @@ import sys
 import time
 import types
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 FRAME = 3840
 SILENCE = b"\x00" * FRAME
@@ -103,9 +105,49 @@ def fake_modules():
     return dvs, zsv, lko
 
 
-DVS, ZSV, LKO = fake_modules()
+DVS = ZSV = LKO = playback = None
+_FAKED = ("discord_voice_sidecar", "zello_voice_sidecar", "livekit_out")
+_MISSING = object()
 
-from closecrab.voice import playback  # noqa: E402
+
+def _install():
+    """装假模块并导入 playback。pytest 下由 fixture 调、用完 _uninstall；脚本跑法在 main() 里调。
+    （以前在模块顶层装：pytest 收集阶段就把三个假模块塞进 sys.modules，整轮后面的测试全拿到假货。）"""
+    global DVS, ZSV, LKO, playback
+    import closecrab.voice as pkg
+    saved = {n: (sys.modules.get(f"closecrab.voice.{n}", _MISSING), getattr(pkg, n, _MISSING))
+             for n in _FAKED}
+    DVS, ZSV, LKO = fake_modules()
+    from closecrab.voice import playback as _pb
+    playback = _pb
+    return saved
+
+
+def _uninstall(saved):
+    import shutil
+    import closecrab.voice as pkg
+    try:
+        playback.get_player().close()
+    finally:
+        playback._player = None          # 关掉的单例别留给后面的人；下次 get_player() 重新建
+        shutil.rmtree(BUF, ignore_errors=True)
+        for n, (mod, attr) in saved.items():
+            if mod is _MISSING:
+                sys.modules.pop(f"closecrab.voice.{n}", None)
+            else:
+                sys.modules[f"closecrab.voice.{n}"] = mod
+            if attr is _MISSING:
+                if hasattr(pkg, n):
+                    delattr(pkg, n)
+            else:
+                setattr(pkg, n, attr)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _fake_outlets():
+    saved = _install()
+    yield
+    _uninstall(saved)
 
 BUF = "/tmp/playback-wiring-test"
 
@@ -281,16 +323,48 @@ def t_interrupt():
           f"discord={src.cleared} livekit={LKO.cleared}")
 
 
+# ── pytest 入口：每个 t_ 一个用例（`python3 <本文件>` 的脚本跑法照旧走 main()）──
+
+def _run(fn):
+    start = len(results)
+    fn()
+    bad = [n for n, ok, _ in results[start:] if not ok]
+    assert not bad, f"失败: {bad}"
+
+
+def test_outlets():
+    _run(t_outlets)
+
+
+def test_lead():
+    _run(t_lead)
+
+
+def test_pause_keeps_discord_alive():
+    _run(t_pause_keeps_discord_alive)
+
+
+def test_progress_bridge():
+    _run(t_progress_bridge)
+
+
+def test_zello_done_edge():
+    _run(t_zello_done_edge)
+
+
+def test_interrupt():
+    _run(t_interrupt)
+
+
 def main():
-    import shutil
+    saved = _install()
     try:
         for fn in (t_outlets, t_lead, t_pause_keeps_discord_alive,
                    t_progress_bridge, t_zello_done_edge, t_interrupt):
             print(f"\n── {fn.__name__} ──")
             fn()
     finally:
-        playback.get_player().close()
-        shutil.rmtree(BUF, ignore_errors=True)
+        _uninstall(saved)
     bad = [n for n, ok, _ in results if not ok]
     print(f"\n{len(results) - len(bad)}/{len(results)} 通过"
           + ("" if not bad else f" —— 失败: {bad}"))

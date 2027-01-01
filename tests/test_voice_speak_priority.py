@@ -15,7 +15,9 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 results = []
 
@@ -217,6 +219,46 @@ def t_broadcast_path_gate():
     dvs._reply_in_flight = False
     dvs.set_broadcast_reply(False)
     dvs._speak_queue = None
+
+
+# ── pytest 入口：每个 t_ 一个用例，结束时把 sidecar / playback 的模块状态放回去 ──
+
+@pytest.fixture(autouse=True)
+def _restore_sidecar_state(monkeypatch):
+    from closecrab.voice import discord_voice_sidecar as dvs
+    from closecrab.voice import playback
+    had_player = playback._player is not None
+    for mod, names in ((dvs, ("_speak_queue", "_reply_in_flight")),
+                       (playback, ("_STALL_LIMIT",))):
+        for n in names:
+            if hasattr(mod, n):
+                monkeypatch.setattr(mod, n, getattr(mod, n))
+    yield
+    dvs.set_broadcast_reply(False)
+    # t_wait_playout 自己换 / 还原 playback._player；要是途中建出了真单例，原来没有就收掉
+    if not had_player and playback._player is not None:
+        if hasattr(playback._player, "close"):
+            playback._player.close()
+        playback._player = None
+
+
+def _run(fn):
+    start = len(results)
+    fn()
+    bad = [n for n, ok, _ in results[start:] if not ok]
+    assert not bad, f"失败: {bad}"
+
+
+def test_hint_priority():
+    _run(t_hint_priority)
+
+
+def test_wait_playout():
+    _run(t_wait_playout)
+
+
+def test_broadcast_path_gate():
+    _run(t_broadcast_path_gate)
 
 
 def main():

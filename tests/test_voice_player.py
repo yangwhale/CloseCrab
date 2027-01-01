@@ -14,7 +14,9 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from closecrab.voice.player import (  # noqa: E402
     _FRAME_BYTES, IDLE, PAUSED, PLAYING, Sink, UnifiedPlayer,
@@ -412,6 +414,61 @@ def t_coalesced_timer_keeps_realtime_pace():
     check("定时器合并：输出字节一字不差",
           lk.data == src,
           f"收到 {len(lk.data)}B / 源 {len(src)}B")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cleanup_buf():
+    yield
+    shutil.rmtree(BUF, ignore_errors=True)
+
+
+# ── pytest 入口：每个 t_ 一个用例（`python3 <本文件>` 的脚本跑法照旧走 main()）──
+
+def _run(fn):
+    start = len(results)
+    fn()
+    bad = [n for n, ok, _ in results[start:] if not ok]
+    assert not bad, f"失败: {bad}"
+
+
+def test_live_fanout():
+    _run(t_live_fanout)
+
+
+def test_pause_resume():
+    _run(t_pause_resume)
+
+
+def test_replay():
+    _run(t_replay)
+
+
+def test_seek():
+    _run(t_seek)
+
+
+def test_underrun():
+    _run(t_underrun)
+
+
+def test_negative():
+    _run(t_negative)
+
+
+def test_hot_join():
+    _run(t_hot_join)
+
+
+def test_transient():
+    _run(t_transient)
+
+
+def test_wait_playout_waits_for_transient():
+    _run(t_wait_playout_waits_for_transient)
+
+
+def test_coalesced_timer_keeps_realtime_pace():
+    _run(t_coalesced_timer_keeps_realtime_pace)
 
 
 def main():

@@ -6,8 +6,9 @@ fast-path returns "\n"-joined per-question option labels; workers must
 route 1:1 when line count == question count, otherwise broadcast.
 
 Usage:
-    python3 ~/CloseCrab/scripts/test-multi-q-routing.py
-    python3 ~/CloseCrab/scripts/test-multi-q-routing.py --json
+    python3 ~/CloseCrab/tests/test_multi_q_routing.py          (原 scripts/test-multi-q-routing.py)
+    python3 -m pytest tests/test_multi_q_routing.py
+    python3 ~/CloseCrab/tests/test_multi_q_routing.py --json
 
 Exit codes:
     0 = all workers pass
@@ -23,7 +24,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 
-def test_claude_code() -> dict:
+def check_claude_code() -> dict:
     """Mock claude_code._build_control_response for multi-Q AskUserQuestion."""
     from closecrab.workers.claude_code import ClaudeCodeWorker
 
@@ -63,7 +64,7 @@ def test_claude_code() -> dict:
     }
 
 
-def test_kilo_logic() -> dict:
+def check_kilo_logic() -> dict:
     """Pure-logic test of kilo's split-then-route (no aiohttp dependency)."""
     questions = [{"question": "Q1?"}, {"question": "Q2?"}]
 
@@ -95,12 +96,28 @@ def test_kilo_logic() -> dict:
     }
 
 
+# ── pytest 入口（命令行 `python3 tests/test_multi_q_routing.py [--json]` 照旧走 main()，退出码 0/1 不变）──
+
+def _assert_cases(r: dict) -> None:
+    bad = {k: r[k]["got"] for k in ("case_a_per_q_routing", "case_b_broadcast", "case_c_single_q")
+           if not r[k]["pass"]}
+    assert not bad, f"{r['worker']} 多问题路由回归: {bad}"
+
+
+def test_claude_code_multi_q_routing():
+    _assert_cases(check_claude_code())
+
+
+def test_kilo_multi_q_routing_logic():
+    _assert_cases(check_kilo_logic())
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
-    results = [test_claude_code(), test_kilo_logic()]
+    results = [check_claude_code(), check_kilo_logic()]
     overall_pass = all(r["overall_pass"] for r in results)
 
     if args.json:

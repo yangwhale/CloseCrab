@@ -10,10 +10,15 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# sidecar 导入时要有个 key；只为导入垫一下，导完放回去，不漏给同进程后面的测试
+_had_key = "GEMINI_API_KEY" in os.environ
 os.environ.setdefault("GEMINI_API_KEY", "x")
 
 import closecrab.voice.discord_voice_sidecar as D  # noqa: E402
+
+if not _had_key:
+    os.environ.pop("GEMINI_API_KEY", None)
 
 results = []
 
@@ -94,6 +99,11 @@ def run():
     print(f"\n{len(results) - len(bad)}/{len(results)} 通过"
           + ("" if not bad else f" —— 失败: {bad}"))
     return 1 if bad else 0
+
+
+def test_tts_cache_gc():
+    results.clear()
+    assert run() == 0, [n for n, ok, _ in results if not ok]
 
 
 if __name__ == "__main__":

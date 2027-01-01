@@ -5,14 +5,15 @@
   T1. 只 _execute_task 调用 1 次 (即只触发 1 次 Claude turn)
   T2. _execute_task 的 summary 参数 (= 组装的 done prompt) 包含全部 5 阶段
   T3. progress 阶段 _send_long 调用 5 次 (用户看得到进度)
-  T4. kickoff 阶段 _send_long 调用 1 次 (任务开启卡)
+  T4. progress 阶段 patch 聚合卡 5 次，done 撤掉主卡 (V19)
   T5. inbox mark_done 对 kickoff + 5 progress + 1 done 共 7 条都调用
   T6. progress 乱序到达 (seq 3, 1, 4, 2, 5) 仍按 1-5 顺序出现在 done prompt
   T7. 老 inbox handler (无 phase) 走 fallback 路径
   T8. 孤立 progress (没收到 kickoff) 走 fallback
 
 跑法:
-    python3 ~/CloseCrab/scripts/test-inbox-protocol.py
+    python3 -m pytest tests/test_inbox_protocol.py     (原 scripts/test-inbox-protocol.py)
+    python3 tests/test_inbox_protocol.py               脚本跑法照旧，逐条打印
 """
 
 import asyncio
@@ -24,6 +25,7 @@ from unittest.mock import AsyncMock, MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from closecrab.channels.host import HostChannel, _TaskState  # noqa: E402
+from closecrab.utils.inbound_debouncer import InboundDebouncer  # noqa: E402
 
 
 # ---------------------------------------------------------------------
@@ -40,13 +42,23 @@ def make_channel() -> HostChannel:
     ch._task_registry = {}
     ch._restart_requested = False
     ch._loop = None
+    ch._core = None  # inbox 回合的 `_fanout`（扇给 App 等其他通道）：没有 BotCore 就不扇
     # 这些方法我们 mock 掉, 不真连飞书
     ch._send_long = AsyncMock(return_value=None)  # 老 fallback / 兜底
     ch._execute_task = AsyncMock(return_value=None)
     # V1.1: 聚合卡片 API
     ch._async_send_card_with_id = AsyncMock(return_value="msg_fake_card_id")
     ch._async_update_card = AsyncMock(return_value=True)
+    ch._async_delete_message = AsyncMock(return_value=True)  # V19: done 到了撤主卡
     ch._build_reply_card = MagicMock(return_value={"fake": "card_json"})
+    # 2026-08-08 起 `_on_inbox_message` 先过防抖（`__init__` 里建的 `_inbox_debouncer`），
+    # 真正的协议处理在 `_on_inbox_message_impl`。这里走同一条入口，但窗口设 0：
+    # 每条立即 flush，协议顺序不受计时影响。合并本身由 test_inbox_debounce.py 测。
+    ch._inbox_debouncer = InboundDebouncer(
+        debounce_s=0,
+        build_key=ch._inbox_debounce_key,
+        on_flush=ch._on_inbox_debounced_flush,
+    )
     return ch
 
 
@@ -100,6 +112,7 @@ async def scenario_happy_path(out_of_order: bool = False) -> dict:
         "send_long_calls": ch._send_long.call_args_list,
         "send_card_calls": ch._async_send_card_with_id.call_args_list,
         "update_card_calls": ch._async_update_card.call_args_list,
+        "delete_calls": ch._async_delete_message.call_args_list,
         "execute_task_calls": ch._execute_task.call_args_list,
         "mark_done_calls": ch._inbox.mark_done.call_args_list,
     }
@@ -176,8 +189,10 @@ async def run_all() -> int:
     ):
         fail += 1
 
-    # T3+T4: V1.1 聚合卡片 — kickoff 1 次 send_card, 5 progress + 1 done = 6 次 update_card
-    # 共 1 send + 6 patch = 7 个卡片 API 调用. _send_long 应该 0 次 (兜底没触发).
+    # T3+T4: V1.1 聚合卡片 — kickoff 1 次 send_card, 5 progress = 5 次 update_card。
+    # V19（2026-05-23 c3fba26，Chris 拍板）起 done 不再 patch「✅ 完成」区域，而是直接撤掉主卡
+    # （_handle_task_done → _async_delete_message）。原来这里写的是 6 次 patch，V19 之后没跟上。
+    # _send_long 应该 0 次 (兜底没触发).
     send_card_count = len(res["send_card_calls"])
     update_card_count = len(res["update_card_calls"])
     send_long_count = len(res["send_long_calls"])
@@ -188,9 +203,16 @@ async def run_all() -> int:
     ):
         fail += 1
     if not _check(
-        "T4. _async_update_card 调用 6 次 (5 progress patch + 1 done patch)",
-        update_card_count == 6,
+        "T4. _async_update_card 调用 5 次 (5 progress patch；done 不 patch)",
+        update_card_count == 5,
         f"实际 {update_card_count} 次",
+    ):
+        fail += 1
+    delete_count = len(res["delete_calls"])
+    if not _check(
+        "T4a. done 撤掉主聚合卡 1 次 (V19)",
+        delete_count == 1 and res["delete_calls"][0].args[0] == "msg_fake_card_id",
+        f"实际 {delete_count} 次",
     ):
         fail += 1
     if not _check(
@@ -296,6 +318,10 @@ async def run_all() -> int:
         return 0
     print(f"❌ {fail} test(s) FAILED")
     return 1
+
+
+def test_inbox_protocol_v1():
+    assert asyncio.run(run_all()) == 0, "有断言失败，见上面 ✗ 行"
 
 
 if __name__ == "__main__":

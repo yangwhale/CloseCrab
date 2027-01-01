@@ -28,14 +28,30 @@ Chris 2026-09-19：「开了 Avatar 以后没有任何的图像和音频。」
 worker 日志那句「音视频轨已发布」只花 1 ms —— 是 `_lazy_publish`
 把发布跳过去了，不是真发了（那句话已经改掉）。**别再拿轨当判据。**
 
-跑法：`python3 test_avatar_ready_gate.py`（不起 LiveKit、不发 HTTP）。
+跑法：`python3 -m pytest tests/test_avatar_ready_gate.py`（不起 LiveKit、不发 HTTP）。
 """
 import asyncio
 import sys
 import types
 
-from closecrab.voice import avatar_link as L
-from livekit import rtc  # noqa: F401
+import pytest
+
+pytest.importorskip("closecrab.voice.avatar_policy",
+                    reason="没有 closecrab-avatar 仓库（CC_AVATAR_REPO），数字人契约不可用")
+
+from closecrab.voice import avatar_link as L  # noqa: E402
+from livekit import rtc  # noqa: E402
+
+pytestmark = pytest.mark.slow   # 真等进房 / 超时，约 10 秒
+
+
+@pytest.fixture(autouse=True)
+def _restore_avatar_link(monkeypatch):
+    """drive() 直接改 avatar_link 的模块全局（_set_sink / _SETTLE_S / _JOIN_TIMEOUT_S）；用完放回去。"""
+    for name in ("_set_sink", "_SETTLE_S", "_JOIN_TIMEOUT_S", "_avatar", "_stop_avatar"):
+        if hasattr(L, name):
+            monkeypatch.setattr(L, name, getattr(L, name))
+    yield
 
 ok = fail = 0
 
@@ -48,6 +64,17 @@ def check(name, cond, detail=""):
     else:
         fail += 1
         print("  ❌", name, f"— {detail}" if detail else "")
+        _failed.append(f"{name} — {detail}" if detail else name)
+
+
+_failed: list = []
+
+
+def _done():
+    """一个 test_ 里所有 check 跑完再判：失败的条目一起列出来。"""
+    bad = list(_failed)
+    _failed.clear()
+    assert not bad, "失败：\n" + "\n".join(bad)
 
 
 class Pub:
@@ -69,8 +96,6 @@ class Room:
 AUDIO = Pub(rtc.TrackKind.KIND_AUDIO)
 ID = L._AVATAR_IDENTITY
 
-
-print("\n── 切换时机 ──")
 
 
 class FakeSink:
@@ -128,30 +153,51 @@ def drive(room, *, ready_after: float, timeout: float = 1.0,
     return switched, bool(stopped), sink
 
 
-# ⭐ 进房之前一次都不许切 —— 那正是「第一句话掉进黑洞」的成因。
-sw, stopped, sink = drive(Room(), ready_after=0.6, timeout=3.0)
-check("⭐ 人进房之后才改道", len(sw) == 1 and sw[0] is sink, f"{sw}")
-check("进房路径不收会话", not stopped)
 
-# ⭐ **一条轨都不发也要切** —— 轨是 _lazy_publish 等第一帧才发的，
-#    而第一帧要有音频、音频要等这次改道。拿轨当条件就是自己等自己。
-sw, stopped, sink = drive(Room(**{ID: Participant()}), ready_after=99, timeout=0.6)
-check("⭐ 人在房里、一条轨都没有 → 照样改道（否则死锁）",
-      len(sw) == 1 and sw[0] is sink, f"{sw}")
-check("⭐ 人在房里 → **绝不收掉这一路**", not stopped)
 
-# ⭐ 连人都没进来，那才是真起不来。
-sw2, stopped2, sink2 = drive(Room(), ready_after=99, timeout=0.6, join_timeout=0.6)
-check("⭐ 连房都没进 → 不改道", sw2 == [], f"{sw2}")
-check("⭐ 连房都没进 → 收掉这一路（还槽位）", stopped2)
-check("⭐ 没用上的那条出口要自己关（_stop_avatar 收的不是它）", sink2.closed == 1,
-      f"closed={sink2.closed}")
+def test_switch_only_after_join():
+    _failed.clear()
+    print("\n── 切换时机 ──")
+    # ⭐ 进房之前一次都不许切 —— 那正是「第一句话掉进黑洞」的成因。
+    sw, stopped, sink = drive(Room(), ready_after=0.6, timeout=3.0)
+    check("⭐ 人进房之后才改道", len(sw) == 1 and sw[0] is sink, f"{sw}")
+    check("进房路径不收会话", not stopped)
+    _done()
 
-sw, stopped, sink = drive(Room(), ready_after=0.3, timeout=3.0,
-                          cancel_after=0.5, settle=2.0)
-# 等的过程中用户可能已经把开关关了 —— 再切就是把音频送给一个拆掉的会话。
-check("⭐ 等待期间被取消 → 不改道", sw == [], f"{sw}")
-check("被取消时也不去收（那是取消方的事）", not stopped)
 
-print(f"\n{'=' * 52}\n通过 {ok} 条，失败 {fail} 条")
-sys.exit(1 if fail else 0)
+def test_switch_without_tracks_no_deadlock():
+    _failed.clear()
+    # ⭐ **一条轨都不发也要切** —— 轨是 _lazy_publish 等第一帧才发的，
+    #    而第一帧要有音频、音频要等这次改道。拿轨当条件就是自己等自己。
+    sw, stopped, sink = drive(Room(**{ID: Participant()}), ready_after=99, timeout=0.6)
+    check("⭐ 人在房里、一条轨都没有 → 照样改道（否则死锁）",
+          len(sw) == 1 and sw[0] is sink, f"{sw}")
+    check("⭐ 人在房里 → **绝不收掉这一路**", not stopped)
+    _done()
+
+
+def test_no_join_no_switch_and_stop():
+    _failed.clear()
+    # ⭐ 连人都没进来，那才是真起不来。
+    sw2, stopped2, sink2 = drive(Room(), ready_after=99, timeout=0.6, join_timeout=0.6)
+    check("⭐ 连房都没进 → 不改道", sw2 == [], f"{sw2}")
+    check("⭐ 连房都没进 → 收掉这一路（还槽位）", stopped2)
+    check("⭐ 没用上的那条出口要自己关（_stop_avatar 收的不是它）", sink2.closed == 1,
+          f"closed={sink2.closed}")
+    _done()
+
+
+def test_cancelled_while_waiting():
+    _failed.clear()
+    sw, stopped, sink = drive(Room(), ready_after=0.3, timeout=3.0,
+                              cancel_after=0.5, settle=2.0)
+    # 等的过程中用户可能已经把开关关了 —— 再切就是把音频送给一个拆掉的会话。
+    check("⭐ 等待期间被取消 → 不改道", sw == [], f"{sw}")
+    check("被取消时也不去收（那是取消方的事）", not stopped)
+    _done()
+
+
+if __name__ == "__main__":
+    import pytest
+
+    sys.exit(pytest.main([__file__, "-q", "-s"]))

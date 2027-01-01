@@ -12,10 +12,14 @@
   6/7. TTS 句间停顿、播放器还在播 → 不许关；播完才关（09-24 的事故）
   5. 数字人接管出口时 → 本地轨**不许**被打开（打开了就是两路声音 + 白发包）
 
-跑法：`python3 test_livekit_out_gate.py`（不起 LiveKit、不发网络）。
+跑法：`python3 -m pytest tests/test_livekit_out_gate.py`（或 `python3 tests/test_livekit_out_gate.py`）（不起 LiveKit、不发网络）。
 """
 import asyncio
 import sys
+
+import pytest
+
+pytestmark = pytest.mark.slow   # 真等 _pump 的 1 秒空闲判定，三个场景约 5 秒
 
 sys.path.insert(0, ".")
 from closecrab.voice import livekit_out as M  # noqa: E402
@@ -27,6 +31,18 @@ def check(name, cond, detail=""):
     global ok, fail
     ok, fail = (ok + 1, fail) if cond else (ok, fail + 1)
     print("  ✅" if cond else "  ❌", name, "" if cond else f"— {detail}")
+    if not cond:
+        _failed.append(f"{name} — {detail}" if detail else name)
+
+
+_failed: list = []
+
+
+def _done():
+    """一个 test_ 里所有 check 跑完再判：失败的条目一起列出来。"""
+    bad = list(_failed)
+    _failed.clear()
+    assert not bad, "失败：\n" + "\n".join(bad)
 
 
 class FakeTrack:
@@ -138,8 +154,41 @@ async def scenario_tts_gap():
         M._still_playing = orig
 
 
-asyncio.run(scenario_main())
-asyncio.run(scenario_tts_gap())
-asyncio.run(scenario_avatar())
-print(f"\n{ok} ✅  {fail} ❌")
-sys.exit(1 if fail else 0)
+@pytest.fixture(autouse=True)
+def _restore_livekit_out():
+    """_reset() 直接改 livekit_out 的模块全局；用完放回去，别漏给同进程后面的测试。"""
+    names = ("_track", "_source", "_sink", "_pending", "_has_data", "_stopping")
+    saved = {n: getattr(M, n) for n in names if hasattr(M, n)}
+    from closecrab.voice import playback
+    had_player = playback._player is not None
+    yield
+    for n, v in saved.items():
+        setattr(M, n, v)
+    # _pump 每秒问一次 `_still_playing()` → playback.player_progress() → get_player()，
+    # 会顺手建出进程级的统一播放器单例（带一条 voice-player 线程）。原来没有就收掉，
+    # 不然后面的测试（播放口令、三端对称那几份）会撞上一个本不该存在的播放器。
+    if not had_player and playback._player is not None:
+        playback._player.close()
+        playback._player = None
+
+
+def test_gate_main():
+    _failed.clear()
+    asyncio.run(scenario_main())
+    _done()
+
+
+def test_gate_tts_gap():
+    _failed.clear()
+    asyncio.run(scenario_tts_gap())
+    _done()
+
+
+def test_gate_avatar():
+    _failed.clear()
+    asyncio.run(scenario_avatar())
+    _done()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", "-s"]))
