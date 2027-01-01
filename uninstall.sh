@@ -30,9 +30,10 @@ echo "=== CloseCrab Uninstall ==="
 echo "[1/8] 停止 Bot 进程..."
 # 跟 run.sh 的启动命令对齐：run.sh 起的是 `python3 -m closecrab --bot <name>`（经 __main__.py）。
 # 以前写的是 `python3 -m closecrab\.main`，跟真实命令行对不上，一个都找不到。
-# 锚在行首：只认 run.sh 起的那个 python（argv[0] 就是 python3），不误伤命令行里恰好带这串字的 shell。
+# 锚在 argv[0]：只认 python 本身（Linux 上是 python3；macOS 上 python3 是 framework shim，
+# 命令行变成 …/Python.app/Contents/MacOS/Python -m closecrab …，见 launcher.sh），不误伤命令行里恰好带这串字的 shell。
 # 只停 python：SIGTERM → main.py 优雅关闭、exit 143，外面的 run.sh 见 143 不重启、自己退出。
-BOT_PROC_PATTERN='^python3 -m closecrab --bot '
+BOT_PROC_PATTERN='(^|/)[Pp]ython[0-9.]* -m closecrab --bot '
 pids=$(pgrep -f "$BOT_PROC_PATTERN" 2>/dev/null || true)
 if [[ -z "$pids" ]]; then
     echo "  无运行中的 Bot 进程"

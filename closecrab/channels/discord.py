@@ -295,7 +295,7 @@ class DiscordChannel(Channel):
             except asyncio.CancelledError:
                 # 等的 future 被取消（/stop、新消息顶掉）＝ 没有回答，返回 None；
                 # 当前任务自己被取消（worker 关停）必须往上抛，不能吞成「没回答」接着跑
-                if asyncio.current_task().cancelling():
+                if getattr(asyncio.current_task(), "cancelling", lambda: 0)():
                     raise
                 return None
             finally:
@@ -1206,7 +1206,7 @@ class DiscordChannel(Channel):
             except asyncio.CancelledError:
                 # 等的 future 被取消（/stop、新消息顶掉）＝ 没有回答，返回 None；
                 # 当前任务自己被取消（worker 关停）必须往上抛，不能吞成「没回答」接着跑
-                if asyncio.current_task().cancelling():
+                if getattr(asyncio.current_task(), "cancelling", lambda: 0)():
                     raise
                 return None
             finally:

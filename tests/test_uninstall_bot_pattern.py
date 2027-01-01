@@ -38,6 +38,13 @@ def test_pattern_matches_run_sh_launch_command():
     assert not re.search(r"python3 -m closecrab\.main", cmdline)   # 旧模式确实对不上
 
 
+def test_pattern_matches_macos_framework_python():
+    # macOS：python3 是 framework shim，真进程的 argv[0] 是 …/Python
+    mac = "/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python -m closecrab --bot jarvis"
+    assert re.search(_pattern(), mac)
+    assert not re.search(_pattern(), "sh -c : python3 -m closecrab --bot jarvis")   # 旁边的 shell 不算
+
+
 @pytest.mark.skipif(not shutil.which("pgrep"), reason="没有 pgrep")
 def test_pgrep_finds_process_with_run_sh_cmdline(tmp_path):
     # 假包 closecrab：`python3 -m closecrab --bot <name>` 只是睡着，命令行跟真 bot 一模一样
