@@ -48,10 +48,21 @@ def test_common_chinese_words_not_boosted():
 
 
 def test_misheard_terms_present():
-    values = {v for v, _ in P.default_phrases()}
-    for w in ("视觉塔", "[REDACTED]", "Exos", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]",
-              "[REDACTED]", "[REDACTED]", "MaxText", "[REDACTED]", "千问", "Pallas", "subagent"):
+    values = {v for v, _ in P.default_phrases(include_private=False)}
+    for w in ("视觉塔", "CloseCrab", "MaxText", "千问", "Pallas", "subagent"):
         assert w in values, w
+
+
+def test_private_file_appended(tmp_path, monkeypatch):
+    f = tmp_path / "private.json"
+    monkeypatch.setenv("CLOSECRAB_STT_PRIVATE", str(f))
+    base = P.default_phrases(include_private=False)
+    assert P.default_phrases() == base                       # 没有私有文件 → 只有内置
+    f.write_text(json.dumps({"phrases": [
+        {"value": "张三", "boost": 18}, {"value": "视觉塔", "boost": 19}, {"value": "高", "boost": 99}]}))
+    got = P.default_phrases()
+    assert got[:len(base)] == base                           # 内置在前，且内置那份的 boost 不被改
+    assert got[len(base):] == [("张三", 18.0), ("高", 20.0)]  # 私有词上限 20，不是学习词表的 16
 
 
 # --- 学习词表 ----------------------------------------------------------------
@@ -149,12 +160,12 @@ def test_learn_rollback(tmp_path):
 
 
 def test_learn_rejects_composite_rights():
-    items = _items("看那个 Tylox 厂库", "摸清卫壳奶酒")
+    items = _items("看那个 Max Tax 厂库", "摸清张散爱丽丝")
     errors = [
-        {"idx": 0, "wrong": "Tylox 厂库", "right": "[REDACTED] 仓库", "kind": "proper_noun", "confidence": 1.0},
-        {"idx": 1, "wrong": "卫壳奶酒", "right": "[REDACTED]、[REDACTED]", "kind": "proper_noun", "confidence": 1.0},
+        {"idx": 0, "wrong": "Max Tax 厂库", "right": "MaxText 仓库", "kind": "proper_noun", "confidence": 1.0},
+        {"idx": 1, "wrong": "张散爱丽丝", "right": "张三、Alice", "kind": "proper_noun", "confidence": 1.0},
     ]
     state = {}
-    ch = L.merge(state, errors, items, {"[REDACTED]", "仓库"}, 2, "2026-12-17", 10)
+    ch = L.merge(state, errors, items, {"MaxText", "仓库"}, 2, "2026-12-17", 10)
     assert ch["added"] == [] and state["candidates"] == []
-    assert [m["right"] for m in ch["builtin_misses"]] in (["[REDACTED]"], ["仓库"])
+    assert [m["right"] for m in ch["builtin_misses"]] in (["MaxText"], ["仓库"])

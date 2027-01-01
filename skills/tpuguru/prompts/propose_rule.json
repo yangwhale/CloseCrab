@@ -22,7 +22,7 @@
                    "env":  {"type": "string", "description": "什么模型、什么硬件、什么日期"}
                  }},
     "confidence": {"enum": ["mechanism", "pattern", "number"],
-                   "description": "🟢机制 / 🟡规律 / 🔴数字，见 knowledge/00-scope.md"},
+                   "description": "🟢机制 / 🟡规律 / 🔴数字，见 $TPUGURU_PRIVATE_KNOWLEDGE_DIR/00-scope.md"},
     "supersedes": {"type": "string", "description": "若推翻了已有规则，写它的 id"}
   }
 }

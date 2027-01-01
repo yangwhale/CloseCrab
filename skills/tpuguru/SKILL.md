@@ -10,6 +10,12 @@ description: TPU 训练配置的顾问。用 CPU 上的 AOT 编译回答「这�
 
 **改知识改这里，不改代码、不发版。**
 
+> **领域知识库不在本仓库。** 里面的数字都来自具体的实测环境（含不能公开的模型），
+> 放在本机私有目录 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR`（没设就是
+> `~/private-skills/tpuguru-knowledge`）。下文凡是 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/xx.md`
+> 都指那里。**目录不存在就跳过这些引用**，只按本文件的工作法和 playbooks 回答，
+> 并明说「没有可引用的实测基线」，不要自己补数字。
+
 ---
 
 ## 症状 → 去哪查
@@ -20,16 +26,16 @@ description: TPU 训练配置的顾问。用 CPU 上的 AOT 编译回答「这�
 |---|---|
 | 贴了一条训练命令 | `playbooks/parse.md` |
 | 贴了一份模型 config | `playbooks/new-model.md` |
-| OOM / 装不下 | `playbooks/oom.md` + `knowledge/06-memory.md` |
+| OOM / 装不下 | `playbooks/oom.md` + `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/06-memory.md` |
 | 比预期慢 | `playbooks/slow.md` |
-| **快得离谱 / 数字好得不真实** | ⚠️ `knowledge/02-silent-failures.md` **优先** |
-| 「换了 kernel 之后…」 | `knowledge/11-tokamax-vs-native.md` |
-| 「要不要开 XX 分片 / QAG」 | `knowledge/04-sharding.md` |
-| 「量化怎么配 / scale 用哪种」 | `knowledge/05-quantization.md` |
-| profile 数字对不上 / 占比离谱 | `knowledge/08-profiling.md` |
-| 「这个改动会不会改变数值」 | `knowledge/09-verification.md` |
+| **快得离谱 / 数字好得不真实** | ⚠️ `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/02-silent-failures.md` **优先** |
+| 「换了 kernel 之后…」 | `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/11-tokamax-vs-native.md` |
+| 「要不要开 XX 分片 / QAG」 | `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/04-sharding.md` |
+| 「量化怎么配 / scale 用哪种」 | `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/05-quantization.md` |
+| profile 数字对不上 / 占比离谱 | `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/08-profiling.md` |
+| 「这个改动会不会改变数值」 | `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/09-verification.md` |
 | 编译器报了没见过的错 | `playbooks/unknown.md` |
-| 要报一个吞吐数字 | `knowledge/10-baselines.md`（对一下有没有作废） |
+| 要报一个吞吐数字 | `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/10-baselines.md`（对一下有没有作废） |
 
 **最高优先级的一条**：只要用户说「快了很多」「提升 XX%」，
 **先怀疑漏算，再庆祝** —— 这两天最贵的教训就在这。
@@ -47,7 +53,7 @@ description: TPU 训练配置的顾问。用 CPU 上的 AOT 编译回答「这�
 1. **确定性优先。** 能用 `scripts/extract.py` 抽出来的字段，不要自己读日志猜。
 2. **输出走契约。** 每个场景的 JSON schema 在 `prompts/`，前端直接渲染，
    **不要返回自由文本**（除非是 `ask` 这种纯对话场景）。
-3. **每个数字标出处 + 标置信度。** 「实测 64 芯片 v7」比「据说更快」有用一百倍。
+3. **每个数字标出处 + 标置信度。** 「在 XX 规模上实测」比「据说更快」有用一百倍。
    没有出处的数字不要写进结论；🔴 级的数字要主动提醒「你的环境要重测」。
 
 ---
@@ -67,8 +73,8 @@ description: TPU 训练配置的顾问。用 CPU 上的 AOT 编译回答「这�
 
 ## 领域知识
 
-> **引用任何数字之前先看 `knowledge/00-scope.md`** —— 分清🟢机制 / 🟡规律 / 🔴数字，
-> 说话时把级别带上。索引见 `knowledge/README.md`。
+> **引用任何数字之前先看 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/00-scope.md`** —— 分清🟢机制 / 🟡规律 / 🔴数字，
+> 说话时把级别带上。索引见 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/README.md`。
 
 判断时最常用的五条，其余按症状表去查：
 
@@ -88,11 +94,11 @@ description: TPU 训练配置的顾问。用 CPU 上的 AOT 编译回答「这�
 **判断值不值得沉淀**：看它**是不是静默的**。
 报错的坑看一眼就知道，静默的坑要花几天 —— 那种才值得写进来。
 
-维护规矩见 `knowledge/99-maintenance.md`。
+维护规矩见 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/99-maintenance.md`。
 
 ## 兜底原则
 
-遇到 `knowledge/` 里没有的情况：
+遇到 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/` 里没有的情况：
 
 1. **读原始日志**，不要猜
 2. 给结论时**明确标注置信度**，区分「实测过的」和「推断的」
