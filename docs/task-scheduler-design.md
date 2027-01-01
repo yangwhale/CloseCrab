@@ -94,7 +94,7 @@ messages 集合（inbox）
 每次触发 = 一次完整 LLM turn。「每 3 分钟查一次」= 一天 480 次。详见 §7。
 
 **G6 — 多 daemon 并发无锁（2026-08-08 实施 P0 时发现，已修）。**
-`cron-daemon` 同时跑在 **cc-tw / glinux / [REDACTED] 三台**，扫同一张 `scheduled_jobs`，既无 leader 选举也无锁。旧的「读 `fire_at` → 判断到期 → 写新 `fire_at`」在两个 daemon 同秒 tick 时会双双命中同一条 job：一次到期，两条 inbox，两个完整 LLM turn。
+`cron-daemon` 同时跑在 **三台机器**，扫同一张 `scheduled_jobs`，既无 leader 选举也无锁。旧的「读 `fire_at` → 判断到期 → 写新 `fire_at`」在两个 daemon 同秒 tick 时会双双命中同一条 job：一次到期，两条 inbox，两个完整 LLM turn。
 
 翻了 118 条历史 inbox 消息**没有观测到真实重复**——竞态窗口约是 30 秒周期里的 1 秒，样本太小还没撞上。**但那是运气不是设计。**
 

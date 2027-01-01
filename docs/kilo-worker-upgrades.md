@@ -186,7 +186,7 @@ python3 ~/CloseCrab/scripts/session-status.py [bot_name] [--days N] [--json]
   • channel: `feishu` · team: `teammate`
 
 **Runtime**:
-  • status: **online** · host: `[REDACTED]...`
+  • status: **online** · host: `cc-tw...`
   • last_seen: 2026-05-17 02:52 UTC
 
 **Last 1d usage** (62 turns, 0 errors):

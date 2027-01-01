@@ -431,7 +431,7 @@ Control Board 显示 Bunny context usage 220%（2.2M / 1M）。调查发现两�
 |------|------|----------|--------|
 | 2026-05-09 | O1 | 新增 `_ensure_kilo_config()` 生成 `.kilo/kilo.jsonc`（permission auto-allow）；permission.asked 降级为 fallback + debug 日志 | d86fff4 |
 | 2026-05-09 | O2 | `_find_memory_md()` 查找 Claude auto-memory；kilo.jsonc 加 `instructions` 注入 MEMORY.md | d86fff4 |
-| 2026-05-09 | O2-fix | **Bug fix**: `work_dir` 带尾部斜杠（`[REDACTED]/`）导致 `project_hash` 多了尾部横杠（`-home-chrisya-`），路径不匹配。修复：`.rstrip("/")` 去掉尾部斜杠 | e7c94b5 |
+| 2026-05-09 | O2-fix | **Bug fix**: `work_dir` 带尾部斜杠（`/home/<user>/`）导致 `project_hash` 多了尾部横杠（`-home-chrisya-`），路径不匹配。修复：`.rstrip("/")` 去掉尾部斜杠 | e7c94b5 |
 | 2026-05-09 | O3 | SSE 解析 `line[6:]` → `line[len("event:"):]`；JSON decode 失败改 log.warning | d86fff4 |
 | 2026-05-09 | O4 | `_seen_tool_starts: set` → `_tool_states: dict`；新增 `_is_new_tool_state()` 状态机方法；去重逻辑从 ~35 行简化到 ~15 行 | d86fff4 |
 | 2026-05-09 | O5 | `_on_message_updated()` 加 `if self._turn_event.is_set(): return`，避免覆盖 turn.close 信号 | d86fff4 |

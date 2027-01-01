@@ -319,7 +319,7 @@ GCSFUSE_EOF
 | shared/architecture.md | CC session 机制、auto memory 架构 |
 | shared/debugging.md | 踩坑记录、调试经验、常见问题解法 |
 | shared/team-management.md | Agent Teams 管理哲学、派活规则 |
-| shared/tpu-training.md | [REDACTED]/MaxText 训练经验 |
+| shared/tpu-training.md | MaxText 训练经验 |
 
 ## Team Rules
 - Reply directly to messages — the bot framework routes replies automatically

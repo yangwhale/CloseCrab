@@ -13,7 +13,7 @@
 2. **模型不直接写 A2UI JSON。** Claude 在回复里写紧凑的 `<visual>` 块：表格写 markdown，结构图写受限 Mermaid。服务端编译成 A2UI，并用官方 Python SDK 校验。
 3. **触发放在客户端。** App 在本地播放和直播两种模式下都拿得到「当前在放哪段、放到第几秒」，但**没有「这一句开始播」的事件**。所以服务端算出每个 cue 在该段音频里的秒数，App 按播放位置触发。
 4. **「TTS 按句生成」不准确，是按批生成。** 开头逐句，之后一批 40～300 字、含多句（`discord_voice_sidecar._plan_tts_batches`）。句级同步要在 cue 处强制切批，见 §6。
-5. **SwiftUI 渲染器先做技术验证再定。** 官方渲染器存在且许可合适。但它带一个构建期插件，在受 [REDACTED] 管控的 Mac 上能不能编过没验证。验证不过就自写同一子集的渲染器，协议不变。
+5. **SwiftUI 渲染器先做技术验证再定。** 官方渲染器存在且许可合适。但它带一个构建期插件，在受 应用白名单 管控的 Mac 上能不能编过没验证。验证不过就自写同一子集的渲染器，协议不变。
 
 ## 1. 目标与非目标
 
@@ -136,7 +136,7 @@ App：CCVisualFeed（nonisolated 处理器 → MainActor）
 
 **为什么渲染器是有条件采用**
 - 好处：Card / Column / Text 的布局、无障碍、动态类型都现成。
-- 风险 1：构建期插件要在本机编译并运行一个可执行文件。受管控的 Mac 上 [REDACTED] 会不会拦，**没验证**。已知 [REDACTED] 连模拟器都杀，真机构建靠的是哈希被批过。
+- 风险 1：构建期插件要在本机编译并运行一个可执行文件。受管控的 Mac 上 应用白名单 会不会拦，**没验证**。已知 应用白名单 连模拟器都杀，真机构建靠的是哈希被批过。
 - 风险 2：0.x 版本每版都有破坏性改动，必须钉死版本。
 - 风险 3：`ObservableObject` 和 App 现在用的 Observation 混用，要在 Swift 6 严格并发下编过。
 - ⇒ 第一阶段第一步就是技术验证（§9 阶段 0），过了就用官方渲染器加两个自定义组件；不过就自写一个只认 Card / Column / Row / Text / Divider / Table / Diagram 的小渲染器（估计几百行），**协议和服务端都不变**。
@@ -407,13 +407,13 @@ AI 编码时间单独列。编译装机和人测试是另一回事，单独列�
 
 - App：分支上加 A2UI 包（钉 `exact: 0.14.0`），一个调试页渲染附录里的示例 JSON（卡片 ＋ 自定义 `Table`）。
 - 验收（任一不过 → 改用自写渲染器，阶段 1 App 部分多约 1 小时）：
-  1. Mac 和 iPhone 真机都能编过，[REDACTED] 不拦构建期插件；
+  1. Mac 和 iPhone 真机都能编过，应用白名单 不拦构建期插件；
   2. Swift 6 target 没有新的并发报错；
   3. App 体积增量 ＜ 5 MB【推断阈值】；
   4. 没注册 topic 的文本流不会让老代码出错。
 
 **阶段 0 中途结果（2026-12-26，tommy 核实；Chris 10:54 指示暂缓，有空再继续）：**
-- 验收 1 不过：官方 A2UI Swift 包（0.14.0）的构建期程序 `a2ui-manifest` 和传递依赖 `swift-json-schema-manifest` 都被 [REDACTED] 拦了，后面还排着 Yams 和构建插件 `A2UISchemaGenerator`。按 §10 第 1 条，**倾向改走 B：自写小渲染器**，协议不变。
+- 验收 1 不过：官方 A2UI Swift 包（0.14.0）的构建期程序 `a2ui-manifest` 和传递依赖 `swift-json-schema-manifest` 都被 应用白名单 拦了，后面还排着 Yams 和构建插件 `A2UISchemaGenerator`。按 §10 第 1 条，**倾向改走 B：自写小渲染器**，协议不变。
 - 验收 4 通过：LiveKit Swift SDK 收到没注册 topic 的文本流会安全丢弃，只在第一次记一条 warning，不抛错、不断连（`IncomingStreamManager.swift:157-164/258/289`）。老 App 收到 `cc.visual` 不会出问题。
 - 验收 2、3 没测。App 仓库已恢复干净，切回 `feat/head-gesture-proto`。
 

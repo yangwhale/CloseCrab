@@ -70,7 +70,7 @@
 
 #### Case 2: tool_use 后再 streaming text
 ```
-请先用 ls -la [REDACTED]/CloseCrab 看一下目录结构，然后告诉我 closecrab/workers/ 下有几个 worker 文件，分别叫什么。
+请先用 ls -la /home/<user>/CloseCrab 看一下目录结构，然后告诉我 closecrab/workers/ 下有几个 worker 文件，分别叫什么。
 ```
 - **期望**：先 tool_use (Bash) → tool_result → 然后 streaming text 出现且不丢
 - **评估维度**：

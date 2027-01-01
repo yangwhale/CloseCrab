@@ -142,9 +142,9 @@ After=network.target
 [Service]
 Type=simple
 User=chrisya
-WorkingDirectory=[REDACTED]/pipecat-mcp-server
+WorkingDirectory=/home/<user>/pipecat-mcp-server
 Environment=GOOGLE_CLOUD_PROJECT=YOUR_PROJECT
-ExecStart=[REDACTED]/.local/bin/uv run pipecat-mcp-server --transport webrtc
+ExecStart=/home/<user>/.local/bin/uv run pipecat-mcp-server --transport webrtc
 Restart=on-failure
 RestartSec=5
 
@@ -186,7 +186,7 @@ sudo journalctl -u pipecat-mcp -f --no-pager
 sudo systemctl restart pipecat-mcp
 
 # 更新代码
-cd [REDACTED]/pipecat-mcp-server
+cd /home/<user>/pipecat-mcp-server
 git pull
 uv sync
 sudo systemctl restart pipecat-mcp

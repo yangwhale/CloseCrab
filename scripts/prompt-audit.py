@@ -344,7 +344,7 @@ def to_markdown(report: dict) -> str:
 
     lines.append("## 优化建议 (按 token / 可控性)")
     lines.append("")
-    lines.append("- **MCP 砍 server** 立刻减 ~3.5K/server (R4 已实操 context7/workspace/[REDACTED] 又恢复)")
+    lines.append("- **MCP 砍 server** 立刻减 ~3.5K/server (R4 已实操 context7/workspace 等 又恢复)")
     lines.append("- **Plugin disable** 立刻减 ~2K/plugin (R5 已实操 5 个 cold plugin disable)")
     lines.append("- **Skills 物理 move** 减 ~350/skill, 但 CC 没暴露 selective enable")
     lines.append("- **MEMORY.md GC** 减 ~50-100 tokens/index 行, weekly cron 慢慢清")

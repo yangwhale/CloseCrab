@@ -590,10 +590,10 @@ AYAV = [                                             # 那一轮实际记下的 
 ]
 # 一轮结束之后后台助手接着干的（原来全丢）
 AFTER = [
-    _a(_tool("Read", {"file_path": "[REDACTED]/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift"}, "s2"),
+    _a(_tool("Read", {"file_path": "/home/alice/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift"}, "s2"),
        parent=BG),
     _res("1\timport Foundation", parent=BG),
-    _a(_tool("Write", {"file_path": "[REDACTED]/agent-starter-swift/VoiceAgent/CloseCrab/CCTermLines.swift"}, "s3"),
+    _a(_tool("Write", {"file_path": "/home/alice/agent-starter-swift/VoiceAgent/CloseCrab/CCTermLines.swift"}, "s3"),
        parent=BG),
     _res("File created successfully", parent=BG),
 ]
@@ -630,9 +630,9 @@ def test_bg_sub_steps_after_turn_end_go_to_spawning_turn():
         expect += len(p["lines"])
     flat = _flat(vc, log_id)
     late = [ln for ln, s in flat[-4:] if s == sub]
-    assert late == ["📖 Read: `[REDACTED]/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift`",
+    assert late == ["📖 Read: `/home/alice/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift`",
                     "   ↳ 1\timport Foundation",
-                    "✏️ Write: `[REDACTED]/agent-starter-swift/VoiceAgent/CloseCrab/CCTermLines.swift`",
+                    "✏️ Write: `/home/alice/agent-starter-swift/VoiceAgent/CloseCrab/CCTermLines.swift`",
                     "   ↳ File created successfully"], flat
     # RPC 拉那一轮（App 一轮结束、或者点进历史轮次时拉的）：后来的步骤在里面、记在那个子 agent 名下
     p = TS.get_store().page(log_id)
@@ -696,7 +696,7 @@ def test_bg_sub_steps_in_later_turn_go_back_to_spawning_turn():
     # 新一轮里只有主 agent 自己的两行；后台助手那两行记回派它的那一轮
     assert _flat(vc, new) == [("⚡ Bash: `date`", ""), ("   ↳ Mon Dec 14", "")]
     assert [ln for ln, s in _flat(vc, first) if s == sub][-2:] == [
-        "📖 Read: `[REDACTED]/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift`",
+        "📖 Read: `/home/alice/agent-starter-swift/VoiceAgent/CloseCrab/CCTurnSteps.swift`",
         "   ↳ 1\timport Foundation"]
     # 两轮各自的序号都连续
     for lg in (first, new):

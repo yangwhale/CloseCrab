@@ -12,7 +12,7 @@ description: TPU 训练配置的顾问。用 CPU 上的 AOT 编译回答「这�
 
 > **领域知识库不在本仓库。** 里面的数字都来自具体的实测环境（含不能公开的模型），
 > 放在本机私有目录 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR`（没设就是
-> `~/private-skills/tpuguru-knowledge`）。下文凡是 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/xx.md`
+> `~/private-skills/tpuguru-knowledge`）。下文凡是 `$TPUGURU_PRIVATE_KNOWLEDGE_DIR/xx.md` <!-- # precommit: allow -->
 > 都指那里。**目录不存在就跳过这些引用**，只按本文件的工作法和 playbooks 回答，
 > 并明说「没有可引用的实测基线」，不要自己补数字。
 

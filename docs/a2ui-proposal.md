@@ -15,7 +15,7 @@
 > 5. **（12-29 11:36）卡片是聊天影子里的一行**（`cck-`，带 `ui` 字段），跟普通消息同一套 `seq` / `oseq` 排序、`cc.history` 带回；**不设 `cc.ui.sync`**，也没有 `cck-` 文字版行。
 >
 > 服务端第一批已按上面几条落地，实际接口以 [`livekit-cross-end-contract.md`](livekit-cross-end-contract.md) §5g 和 [`a2ui-app-handoff.md`](a2ui-app-handoff.md) 为准（正文 §4.3–§4.5 里的 `cc.ui.sync`、`cck-` 文字行、`cc.ui.caps`、`ConfirmPanel` 等自定义组件都不做了）。
-> 5. **引入方式（11:23）**：受管控 Mac 上的 [REDACTED] 会拦 SwiftPM 为每个包编出来的 `*-manifest` 可执行文件，所以官方 Swift 渲染器和它的依赖**原样 vendor 进 App 工程**（独立目录、保留 LICENSE、写明版本与同步步骤），不走 SwiftPM 解析。默认不改官方代码；真要改，在源码层改并记录。
+> 5. **引入方式（11:23）**：受管控 Mac 上的 应用白名单 会拦 SwiftPM 为每个包编出来的 `*-manifest` 可执行文件，所以官方 Swift 渲染器和它的依赖**原样 vendor 进 App 工程**（独立目录、保留 LICENSE、写明版本与同步步骤），不走 SwiftPM 解析。默认不改官方代码；真要改，在源码层改并记录。
 
 ## 0. 一页纸
 

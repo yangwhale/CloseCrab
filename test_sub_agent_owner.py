@@ -167,7 +167,7 @@ def _turn_1623(with_resume):
         ev.append(_started(AGENT, SEND_1623, DESC))
     ev += [_res('{"success":true}'),
            _bash("cd ~/.claude/closecrab/jarvis && grep -n Live bot.log", "toolu_s5", parent=ORIG),
-           _a(_tool("Write", {"file_path": "[REDACTED]/agent-starter-swift/VoiceAgent/CloseCrab/CCTypography.swift",
+           _a(_tool("Write", {"file_path": "/home/alice/agent-starter-swift/VoiceAgent/CloseCrab/CCTypography.swift",
                               "content": "x"}, "toolu_f1"), parent=FONT),
            _a({"type": "text", "text": "[seriously] 对，这个问题还没修好。"})]
     return ev
