@@ -53,56 +53,38 @@ def _no_real_understand_ack(monkeypatch):
     yield
 
 
-@pytest.fixture(autouse=True)
-def _restore_voice_client_hook():
-    """`bot_voice_client.get_client` 是全进程一份的钩子，好几处会换成假的：`_livekit_harness.Env`
-    自己换、自己在 close() 还原，用例里又常 `monkeypatch.setattr` 再换一次。两边的拆除顺序是
-    「fixture 先 close 还原成真的 → monkeypatch 再撤销成 Env 的假货」，结果钩子永远停在假客户端，
-    后面的文件（讲课舞台、播放状态、自重启……）拿到一个早就没人管的假 Voice Client。
-    autouse 最先建、最后拆：不管中间谁怎么换，用例结束一律还原成进来时的那个。"""
+def _voice_client_module():
     try:
         from closecrab.bot import voice_client as B
     except Exception:  # noqa: BLE001
-        yield
-        return
-    orig = B.get_client
+        return None
+    return B
+
+
+_VC_HOOK_KEY = pytest.StashKey()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    """`bot_voice_client.get_client` 是全进程一份的钩子，好几处会换成假的（`_livekit_harness.Env`
+    自己换、close() 还原；用例里又常 `monkeypatch.setattr` 再换一次）。
+
+    还原**不能**放在 autouse fixture 里：fixture 的拆除顺序是建立顺序的逆序，而 `monkeypatch`
+    早被前面的 autouse fixture（`_no_real_title_model`）建好了，所以它总是**最后**拆。于是
+    「Env 装假货 L1 → 用例 monkeypatch 换成 L2（记下旧值 L1）」之后，拆除是
+    「Env.close 还原成真的 → 还原 fixture 还原成真的 → monkeypatch 撤销成 L1」，钩子停在一个
+    没人管的 FakeVoiceClient 上，后面的文件（讲课舞台、播放状态、自重启……）全被它污染。
+    这里挂在 runtest 钩子上：进 setup 之前记下、所有 fixture 拆完之后还原，跟 fixture 顺序无关。"""
+    B = _voice_client_module()
+    if B is not None:
+        item.stash[_VC_HOOK_KEY] = B.get_client
     yield
-    B.get_client = orig
 
 
-# ── 已知的跨文件污染（单独跑都绿，全量跑时挂）────────────────────────────────
-# 二分结果：元凶是 tests/test_card_timing.py（只跑它 + 下面任一文件就能复现），症状是后面的用例
-# 拿到 `_livekit_harness.FakeVoiceClient`（'FakeVoiceClient' object has no attribute 'rpc' /
-# 'intent'，出在 livekit_out._playback_rpc 的 get_client().rpc 和 host 的 vc.intent）。
-# 上面的 _restore_voice_client_hook 已经把 bot_voice_client.get_client 每个用例还原，仍然复现，
-# 说明假客户端还从别的进程级状态漏出去（还没查到是哪一份）。非 strict：单独跑时会显示 XPASS。
-# 修好隔离后删掉这张表。详见 docs/testing.md「已知的跨文件污染」。
-_POLLUTED_BY_CARD_TIMING = {
-    "tests/test_live_lecture_stage.py::test_skip_scope_section_does_not_silence_remaining_sections",
-    "tests/test_live_lecture_stage.py::test_replay_with_queue_plays_history_sections_continuously",
-    "tests/test_self_restart_all_turns.py::test_后台汇报轮写的marker会触发重启并续接到主人私聊",
-    "tests/test_voice_pause_queue.py::test_user_message_calls_user_returned_since_1222",
-    "tests/test_voice_playback_entrypoints.py::test_feishu_pause_bumps_version_broadcasts_and_app_sees_same_state",
-    "tests/test_voice_playback_entrypoints.py::test_feishu_old_cards_pause_resume_buttons_still_work",
-    "tests/test_voice_playback_entrypoints.py::test_feishu_seek_on_live_segment_with_unknown_length_same_as_app",
-    "tests/test_voice_playback_entrypoints.py::test_feishu_replay_old_segment_same_effect_as_app_replay",
-    "tests/test_voice_playback_entrypoints.py::test_feishu_card_follows_state_changes_from_app",
-    "tests/test_voice_playback_state.py::test_seek_rpc_accepts_seconds",
-    "tests/test_voice_playback_symmetry.py::test_same_script_from_any_device_gives_same_states_and_broadcasts[phone]",
-    "tests/test_voice_playback_symmetry.py::test_same_script_from_any_device_gives_same_states_and_broadcasts[alternate]",
-    "tests/test_voice_playback_symmetry.py::test_same_script_from_any_device_gives_same_states_and_broadcasts[alternate_phone_first]",
-    "tests/test_voice_playback_symmetry.py::test_script_from_mac_baseline_is_sane",
-    "tests/test_voice_playback_symmetry.py::test_pause_on_one_device_resume_on_other_clears_pause_book",
-    "tests/test_voice_playback_symmetry.py::test_every_rpc_logs_caller_and_version",
-    "tests/test_voice_playback_symmetry.py::test_feishu_and_app_resume_clear_the_same_way",
-}
-
-
-def pytest_collection_modifyitems(config, items):
-    mark = pytest.mark.xfail(
-        strict=False,
-        reason="测试隔离问题（不是源码 bug）：全量跑时被 tests/test_card_timing.py 漏出的 FakeVoiceClient 污染，单独跑是绿的",
-    )
-    for item in items:
-        if item.nodeid in _POLLUTED_BY_CARD_TIMING:
-            item.add_marker(mark)
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    yield
+    B = _voice_client_module()
+    orig = item.stash.get(_VC_HOOK_KEY, None)
+    if B is not None and orig is not None:
+        B.get_client = orig

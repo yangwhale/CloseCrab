@@ -60,18 +60,15 @@ python3 -m pytest -q tests/test_stop_commands.py   # 单个文件
 |---|---|---|
 | `tests/test_launcher_cgroup.py::test_launcher_stop_sigint_reaches_run_sh` | `launcher.sh stop` 发 SIGINT 想让 bot 优雅退出，但 `_local_start` 用 `setsid nohup ./run.sh … &` 起 run.sh，非交互 bash 的后台任务继承 `SIGINT=SIG_IGN`（线上 run.sh 的 `SigIgn` 是 `0x7`），bash trap 和 python 都接不住；stop 实际总是 5 秒后 `kill -9` 整组，`main.py` 的 graceful shutdown 不会跑 | `scripts/launcher.sh` `_local_stop` 的 `kill -INT`（约 111 行）＋ `_local_start` 的 `setsid nohup … &`（约 315–326 行） |
 
-### 已知的跨文件污染（不是源码 bug）
+### 进程级钩子的还原（`bot_voice_client.get_client`）
 
-全量跑时有 17 个用例被 `tests/test_card_timing.py` 污染：后面的用例拿到 `_livekit_harness.FakeVoiceClient`
-（`'FakeVoiceClient' object has no attribute 'rpc' / 'intent'`），单独跑都是绿的。涉及
-`test_live_lecture_stage` / `test_self_restart_all_turns` / `test_voice_pause_queue` /
-`test_voice_playback_entrypoints` / `test_voice_playback_state` / `test_voice_playback_symmetry`。
-`tests/conftest.py` 的 `_POLLUTED_BY_CARD_TIMING` 把它们挂成非 strict 的 xfail（单独跑显示 XPASS）。
-
-已查到的：`lk_env` fixture 里 `Env` 先换 `bot_voice_client.get_client`，用例里 `monkeypatch` 再换一次，
-拆除顺序让钩子停在假客户端 —— `conftest.py` 的 `_restore_voice_client_hook` 已经每个用例还原它，
-但仍能复现，说明假客户端还从别的进程级状态漏出去。复现：
-`python3 -m pytest -q tests/test_card_timing.py tests/test_voice_playback_symmetry.py`。修好后删掉那张表。
+`get_client` 是全进程一份的钩子，`_livekit_harness.Env` 和不少用例会把它换成假客户端。还原挂在
+`tests/conftest.py` 的 `pytest_runtest_setup` / `pytest_runtest_teardown` 钩子上（进 setup 前记下、
+所有 fixture 拆完后还原），**不要改回 autouse fixture**：`monkeypatch` 被更早的 autouse fixture 建好、
+总是最后拆，「`Env` 换一次 + 用例 `monkeypatch` 再换一次」时它会把钩子撤销回 `Env` 的假货。
+以前就是这样漏到后面的文件，全量跑挂 17 个用例（2027-01-02 修好，回归测试
+`tests/test_voice_client_hook_isolation.py`）。别的进程级钩子要换就用 `monkeypatch.setattr`，
+不要自己手动换了再手动还原。
 
 ## 直接 `python3 tests/test_x.py` 的坑
 
