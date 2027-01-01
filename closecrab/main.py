@@ -195,6 +195,11 @@ def build_system_prompt(
         from .channels.web import load_web_style
         channel_style = load_web_style()
         platform = "Web"
+    elif channel_type == "livekit":
+        # 只开 LiveKit（App）的 bot：没有 IM 平台，风格沿用 web 那份
+        from .channels.web import load_web_style
+        channel_style = load_web_style()
+        platform = "CloseCrab App"
     else:
         from .channels.discord import load_discord_style
         channel_style = load_discord_style()
@@ -859,6 +864,12 @@ def main():
             port=cfg.get("web_port", 8800),
             state_dir=cfg["state_dir"],
         )
+    elif channel_type == "livekit":
+        # 只开 LiveKit：主通道不监听任何端口、不要平台凭据（channels/headless.py）。
+        # App 那一路由下面无条件挂的 LiveKitChannel 负责。
+        from .channels.headless import HeadlessChannel
+
+        channel = HeadlessChannel(core=core, bot_name=bot_name)
     else:
         from .channels.discord import DiscordChannel
 

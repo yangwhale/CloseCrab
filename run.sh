@@ -68,6 +68,24 @@ export BOT_NAME
 # bash 不加载 .zshenv，需要显式 source（内容全是 export，bash 兼容）
 [ -f "$HOME/.zshenv" ] && source "$HOME/.zshenv"
 
+# 本地一键版（scripts/local-stack.sh）：CLOSECRAB_LOCAL_ENV_FILE 指向那套的环境文件，
+# **每次 source .zshenv 之后都再 source 它一遍** —— .zshenv 里常有真实的 FIRESTORE_PROJECT，
+# 不盖回来 bot 就会拿着线上 project 启动（closecrab/constants.py 的本地模式检查会拒绝，但别靠它）。
+_source_local_env() {
+    if [ -n "${CLOSECRAB_LOCAL_ENV_FILE:-}" ]; then
+        if [ -f "$CLOSECRAB_LOCAL_ENV_FILE" ]; then
+            set -a
+            # shellcheck disable=SC1090
+            . "$CLOSECRAB_LOCAL_ENV_FILE"
+            set +a
+        else
+            echo "[$(date)] FATAL: CLOSECRAB_LOCAL_ENV_FILE=$CLOSECRAB_LOCAL_ENV_FILE 不存在"
+            exit 1
+        fi
+    fi
+}
+_source_local_env
+
 # Discord 语音 TTS 后端: 强制 Gemini 3.1 Flash TTS (走 Vertex AI, 因 GOOGLE_CLOUD_PROJECT
 # 已设)。显式 export 覆盖启动 shell 可能继承的旧值 (如手动 export 的 qwen3)。
 # ⛔ 2026-09-21 19:40 HKT 临时切到自建千问。原因：Gemini TTS 实测挂了 ——
@@ -299,6 +317,7 @@ while true; do
     # 每轮都重读 .zshenv：secrets 轮换（如 GEMINI_API_KEY）后，exit-42 只重启
     # python 子进程，run.sh 自己的 env 不会更新，子进程继承的还是轮换前的旧值。
     [ -f "$HOME/.zshenv" ] && source "$HOME/.zshenv"
+    _source_local_env
     _ensure_cron_daemon
     python3 -m closecrab --bot "$BOT_NAME" "$@"
     EXIT_CODE=$?

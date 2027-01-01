@@ -46,7 +46,9 @@ from typing import Callable
 
 log = logging.getLogger("closecrab.voice.livekit_registry")
 
-DATABASE = "livekit"
+# 库名可用 `LIVEKIT_ROOMS_DATABASE` 覆盖（签票服务认同一个变量）。本地一键版设成 `(default)`：
+# Firestore 模拟器的官方导出只导 (default) 库，命名库存不下来；`rooms` 跟主库集合名不冲突。
+DEFAULT_DATABASE = "livekit"
 COLLECTION = "rooms"
 HEARTBEAT_SECONDS = 60
 
@@ -61,8 +63,13 @@ def _db():
     if _client is None:
         from google.cloud import firestore
         from ..constants import FIRESTORE_PROJECT
-        _client = firestore.Client(project=FIRESTORE_PROJECT, database=DATABASE)
+        _client = firestore.Client(project=FIRESTORE_PROJECT, database=database())
     return _client
+
+
+def database() -> str:
+    import os
+    return os.environ.get("LIVEKIT_ROOMS_DATABASE", "").strip() or DEFAULT_DATABASE
 
 
 def _write(room: str, fields: dict) -> None:
@@ -95,7 +102,7 @@ def register(bot: str, room: str, is_connected: Callable[[], bool], extra: dict 
 
         _hb_thread = threading.Thread(target=_beat, daemon=True, name="livekit-registry-hb")
         _hb_thread.start()
-    log.info("LiveKit 名单已登记 room=%s（库 %s）", room, DATABASE)
+    log.info("LiveKit 名单已登记 room=%s（库 %s）", room, database())
 
 
 def update(room: str, fields: dict) -> None:

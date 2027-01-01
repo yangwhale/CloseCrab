@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """cron-daemon.py — Tick scheduled_jobs every 30s. Lightweight singleton.
 
-Pidfile: /tmp/closecrab-cron-daemon.pid
+Pidfile: /tmp/closecrab-cron-daemon.pid（CLOSECRAB_CRON_PID_FILE 可改）
 Usage:
   python3 cron-daemon.py start    # foreground
   python3 cron-daemon.py status
@@ -10,7 +10,9 @@ Usage:
 import os, sys, time, signal, subprocess
 from pathlib import Path
 
-PID = Path("/tmp/closecrab-cron-daemon.pid")
+# 单例 pid 文件跟 run.sh 认同一个变量（CLOSECRAB_CRON_PID_FILE）。本地一键版把它和日志
+# 都指到自己的数据目录，于是同一台机器上线上的 daemon 和本地的 daemon 互不当成对方。
+PID = Path(os.environ.get("CLOSECRAB_CRON_PID_FILE") or "/tmp/closecrab-cron-daemon.pid")
 _HERE = Path(__file__).resolve().parent
 # 两个调度器共用一个心跳，不各起一份 daemon：省一个进程，也保证两者的
 # tick 节奏一致。cron-tool 管定时提醒，watch-task 管盯长跑任务。
@@ -20,7 +22,7 @@ INTERVAL = 30
 # watch-task 的探针要跑 sub-agent（十几秒到数分钟），不能跟 cron tick
 # 共用 60s 超时，否则会被腰斩在半路。
 TIMEOUTS = {"cron-tool.py": 60, "watch-task.py": 600}
-LOG = Path.home() / ".claude" / "closecrab" / "cron-daemon.log"
+LOG = Path(os.environ.get("CLOSECRAB_CRON_LOG") or Path.home() / ".claude" / "closecrab" / "cron-daemon.log")
 
 
 def alive(pid: int) -> bool:

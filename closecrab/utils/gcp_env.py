@@ -127,9 +127,30 @@ def vertex_project() -> str:
     return val
 
 
+def local_mode() -> bool:
+    """本地一键版（``scripts/local-stack.sh``）起的进程：``CLOSECRAB_LOCAL_MODE=1``。"""
+    return os.environ.get("CLOSECRAB_LOCAL_MODE", "").strip() == "1"
+
+
+def assert_local_mode_safe(project: str) -> None:
+    """本地模式下，Firestore 必须指向模拟器、project 必须是 ``demo-`` 前缀，否则拒绝启动。
+
+    防的是「本地进程误写线上」：``run.sh`` 每轮都 source ``~/.zshenv``，那里常有真实的
+    ``FIRESTORE_PROJECT``；只要有一处没被本地配置盖住，这里就直接抛，而不是悄悄连上云端。
+    ``demo-`` 前缀的 project 在 Google 侧不存在，即使哪条路没走模拟器也写不进任何真实资源。
+    """
+    if not local_mode():
+        return
+    if not os.environ.get("FIRESTORE_EMULATOR_HOST", "").strip():
+        raise RuntimeError("CLOSECRAB_LOCAL_MODE=1 但 FIRESTORE_EMULATOR_HOST 没设：拒绝连云端 Firestore")
+    if not project.startswith("demo-"):
+        raise RuntimeError(f"CLOSECRAB_LOCAL_MODE=1 但 FIRESTORE_PROJECT={project!r} 不是 demo- 前缀：拒绝启动")
+
+
 def firestore_client(database: str | None = None):
     """Firestore client for the main (or a named) database."""
     from google.cloud import firestore
+    assert_local_mode_safe(firestore_project())
     return firestore.Client(project=firestore_project(),
                             database=database or firestore_database())
 

@@ -693,6 +693,20 @@ App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得�
 工具输出的图注（12-29 晚修）：表格图注只取一句（有 `<caption>` 用它的第一句，没有就取表格前紧挨着的那一句），≤ 60 字，去掉 `[I…]` / `[P…]` 引用编号；
 标题里的节名去掉 `h2` / `h3` 里的徽章 span（`badge` / `tag` / `num` …），不再出现「为什么为什么要投机解码」。
 
+## 5h. 本地一键版：签票服务的发现接口（`infra/native-token/token_server.py` 本地模式，2027-01-01）
+
+`scripts/local-stack.sh` 在用户自己的 Mac 上起一整套（SFU ＋ Firestore 模拟器 ＋ 签票服务 ＋ 一个 bot）。
+房间里的 RPC / 属性 / 数据流跟线上**完全一样**，差别只在 App 怎么找到它、怎么取票：
+
+| 接口 | 鉴权 | 用途 |
+|---|---|---|
+| `GET http://127.0.0.1:17880/api/local/info` | 无（只回不敏感字段） | App 探测本机有没有一套在跑；回 `name` / `room` / `display_name` / `avatar` / `registered` / `online` / `ready` / `wsUrl` / `tokenBaseUrl` / `secretFile` |
+| `GET /api/rooms`、`POST /api/token?room=` | HMAC，同线上（`X-CC-Ts` ＋ `X-CC-Sig`）；**不要** `X-CC-Entry` | 跟线上同一份代码、同样的返回 |
+
+共享密钥是 `local-stack.sh` 随机生成的，存在 `secretFile`（`~/.closecrab-local/<名字>/native_secret`，0600）。
+完整对接说明（含 Mac 沙箱读文件的做法）见 [`docs/local-mac-stack.md`](local-mac-stack.md)「给 App 的接口」。
+客户端：⏳ 待接（Mac 版 App，tommy）。
+
 ## 怎么选：RPC / 属性 / 数据消息
 
 | | 用它当 | 判据 |

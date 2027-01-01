@@ -23,6 +23,20 @@ Next.js 看到没有 ``X-CC-Entry: native`` 就当成 IAP 那条路、直接放�
 而不是放行：本服务只听 127.0.0.1，但「哪天有人把它换到别的入口后面」
 不该让它变成一个免签发 token 的接口。
 
+## 本地一键版（``CLOSECRAB_LOCAL_MODE=1``，``scripts/local-stack.sh`` 起）
+
+同一份代码跑在用户自己的电脑上，指向本机 SFU 和 Firestore 模拟器。差别只有这几条：
+
+- **只准监听回环地址**（127.0.0.1 / ::1 / localhost），配成别的直接拒绝启动；
+- 房间名单从模拟器读（``FIRESTORE_EMULATOR_HOST``，REST，``Authorization: Bearer owner``），
+  不找元数据服务器要令牌；库名照旧由 ``LIVEKIT_ROOMS_DATABASE`` 决定（本地是 ``(default)``）；
+- 不要求 ``X-CC-Entry: native``：本地没有 Caddy 来打这个头，App 是直连的。
+  **HMAC 验签照旧**，native secret 是 ``local-stack.sh`` 随机生成、写在只有本人能读的文件里；
+- 校验 ``Host`` 头只能是回环地址 —— 挡 DNS rebinding（恶意网页把自己的域名解析到 127.0.0.1
+  再来读本服务）；
+- 多一个不鉴权的发现接口 ``GET /api/local/info``，只回名字、房间、信令地址这些不敏感的东西，
+  App 靠它判断「本机有没有一套在跑」。
+
 ## 实现约束
 
 只用标准库（lk-hk 是 Debian 系统 Python，不往里 pip 装东西）。
@@ -59,6 +73,14 @@ LIVEKIT_NATIVE_URL = os.environ.get("LIVEKIT_NATIVE_URL", "")
 ADMIN_URL = os.environ.get("LIVEKIT_ADMIN_URL", "http://127.0.0.1:7880")
 ALLOWED_ROOMS_RAW = os.environ.get("ALLOWED_ROOMS", "")
 LISTEN = os.environ.get("LISTEN", "127.0.0.1:3001")
+
+# 本地一键版（见文件头）。LOCAL_NAME / LOCAL_ROOM 由 local-stack.sh 写进环境。
+LOCAL_MODE = os.environ.get("CLOSECRAB_LOCAL_MODE", "").strip() == "1"
+LOCAL_NAME = os.environ.get("LOCAL_NAME", "").strip()
+LOCAL_ROOM = os.environ.get("LOCAL_ROOM", "").strip() or LOCAL_NAME
+LOCAL_SECRET_FILE = os.environ.get("LOCAL_SECRET_FILE", "").strip()
+FIRESTORE_EMULATOR_HOST = os.environ.get("FIRESTORE_EMULATOR_HOST", "").strip()
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 SKEW_SECONDS = 300
 TOKEN_TTL = 15 * 60
@@ -159,11 +181,17 @@ def parse_rooms_page(d: dict) -> tuple[list, dict]:
 def _fetch_livekit_bots() -> tuple[list, dict]:
     if not FIRESTORE_PROJECT:
         raise RuntimeError("FIRESTORE_PROJECT 没设（token.env 里缺这一行），只能用 ALLOWED_ROOMS 兜底")
-    req = urllib.request.Request(_META, headers={"Metadata-Flavor": "Google"})
-    with urllib.request.urlopen(req, timeout=5) as r:
-        token = json.load(r)["access_token"]
+    if FIRESTORE_EMULATOR_HOST:
+        # 模拟器：明文 HTTP，不要真令牌；`Bearer owner` 是模拟器约定的「管理员」身份（绕过安全规则）。
+        token = "owner"
+        base = f"http://{FIRESTORE_EMULATOR_HOST}"
+    else:
+        req = urllib.request.Request(_META, headers={"Metadata-Flavor": "Google"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            token = json.load(r)["access_token"]
+        base = "https://firestore.googleapis.com"
     mask = "".join(f"mask.fieldPaths={k}&" for k in ("enabled",) + PROFILE_FIELDS)
-    url = (f"https://firestore.googleapis.com/v1/projects/{FIRESTORE_PROJECT}/databases/"
+    url = (f"{base}/v1/projects/{FIRESTORE_PROJECT}/databases/"
            f"{LIVEKIT_ROOMS_DATABASE}/documents/rooms?{mask}pageSize=300")
     names, meta = [], {}
     while url:
@@ -311,7 +339,8 @@ def participant_token(identity: str, name: str, room: str, room_config: dict) ->
 
 def check_native_auth(headers, scope: str):
     """None = 通过；否则 (status, message)。文案与 native-auth.ts 一致，App 会原样显示。"""
-    if headers.get("X-CC-Entry") != "native":
+    # 本地模式没有 Caddy 打这个头（App 直连 127.0.0.1），只靠下面的 HMAC。
+    if not LOCAL_MODE and headers.get("X-CC-Entry") != "native":
         return 403, "只接受 native 入口（X-CC-Entry: native）"
     if not NATIVE_SECRETS:
         return 503, "CC_NATIVE_SECRET 未配置，native 入口关闭"
@@ -404,11 +433,32 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(min(n, MAX_BODY)) if n > 0 else b""
 
+    def _host_ok(self) -> bool:
+        """本地模式：Host 头只能是回环地址（挡 DNS rebinding）。线上不查（前面有 Caddy）。"""
+        if not LOCAL_MODE:
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):
+            name = host.split("]", 1)[0] + "]"
+        else:
+            name = host.rsplit(":", 1)[0] if ":" in host else host
+        return name in _LOOPBACK_HOSTS
+
     def _dispatch(self):
         path, q = self._route()
         method = self.command
+        if not self._host_ok():
+            self._read_body()
+            return self._send(403, "本地模式只接受回环地址的 Host")
         if path == "/healthz" and method in ("GET", "HEAD"):
             return self._send(200, "ok")
+        if path == "/api/local/info":
+            self._read_body()
+            if not LOCAL_MODE:
+                return self._send(404, "not found")
+            if method not in ("GET", "HEAD"):
+                return self._send(405)
+            return self._local_info()
         if path == "/api/token":
             body = self._read_body()
             if method != "POST":
@@ -470,6 +520,30 @@ class Handler(BaseHTTPRequestHandler):
             "participantToken": token,
         }, extra={"Cache-Control": "no-store"})
 
+    # ── /api/local/info（只在本地模式）──────────────────────────────
+    def _local_info(self):
+        """App 探测本机有没有一套在跑。不鉴权，所以**只放不敏感的东西**（没有任何密钥）。"""
+        live = live_rooms([LOCAL_ROOM]) if LOCAL_ROOM else None
+        profile = room_profile(LOCAL_ROOM) if LOCAL_ROOM else {}
+        host, port = LISTEN.rsplit(":", 1)
+        return self._send(200, json_body={
+            "local": True,
+            "version": 1,
+            "name": LOCAL_NAME,
+            "room": LOCAL_ROOM,
+            "display_name": profile.get("display_name") or LOCAL_NAME,
+            "avatar": profile.get("avatar"),
+            # 房间名单里有没有它（bot 的语音客户端登记过、enabled=true）
+            "registered": LOCAL_ROOM in allowed_rooms(),
+            "online": None if live is None else LOCAL_ROOM in live,
+            "ready": None if live is None else bool((live.get(LOCAL_ROOM) or {}).get("speaker")),
+            "wsUrl": LIVEKIT_NATIVE_URL,
+            "tokenBaseUrl": f"http://{host}:{port}",
+            # 共享密钥所在的文件（~ 开头，App 用真实 home 展开）。文件 0600，只有本人能读。
+            "secretFile": LOCAL_SECRET_FILE,
+            "at": int(time.time() * 1000),
+        }, extra={"Cache-Control": "no-store"})
+
     # ── /api/rooms ────────────────────────────────────────────────
     def _rooms(self):
         err = check_native_auth(self.headers, "rooms")
@@ -488,10 +562,12 @@ def main():
     _refresh_rooms_once()
     threading.Thread(target=_rooms_refresher, daemon=True, name="rooms-refresher").start()
     host, port = LISTEN.rsplit(":", 1)
+    if LOCAL_MODE and host.strip("[]") not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(f"本地模式只准监听回环地址，LISTEN={LISTEN} 拒绝启动")
     log.info("listening on %s rooms=%s serverUrl=%s admin=%s native_secret=%s",
              LISTEN, allowed_rooms(), LIVEKIT_NATIVE_URL, ADMIN_URL,
              f"{len(NATIVE_SECRETS)} key(s)" if NATIVE_SECRETS else "MISSING")
-    ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
+    ThreadingHTTPServer((host.strip("[]"), int(port)), Handler).serve_forever()
 
 
 if __name__ == "__main__":

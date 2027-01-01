@@ -25,6 +25,10 @@ secret 单独授权。`config/livekit` 里只留 url / api_key / allowed_rooms �
   CLOSECRAB_SECRETS_PROJECT             默认 = FIRESTORE_PROJECT
   CLOSECRAB_LIVEKIT_API_SECRET_NAME     默认 livekit-api-secret
   CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME  默认 livekit-native-secret
+
+**本地一键版**（`CLOSECRAB_LOCAL_MODE=1`，`scripts/local-stack.sh` 设）：两把密钥直接取环境变量
+`LIVEKIT_API_SECRET` / `CC_NATIVE_SECRET`（跟签票服务同名），设了就不碰 Secret Manager。
+只在本地模式下认 —— 线上机器的环境里哪天多出一个同名变量，也不会悄悄顶掉 Secret Manager。
 """
 
 from __future__ import annotations
@@ -84,11 +88,24 @@ def clear_cache() -> None:
         _cache.clear()
 
 
+def _local_override(env_name: str) -> str:
+    """本地模式下的环境变量覆盖；非本地模式或没设返回 ''。"""
+    if os.environ.get("CLOSECRAB_LOCAL_MODE", "").strip() != "1":
+        return ""
+    return os.environ.get(env_name, "").strip()
+
+
 def livekit_api_secret() -> str:
+    val = _local_override("LIVEKIT_API_SECRET")
+    if val:
+        return val
     from ..constants import LIVEKIT_API_SECRET_NAME_DEFAULT
     return get_secret(os.environ.get("CLOSECRAB_LIVEKIT_API_SECRET_NAME") or LIVEKIT_API_SECRET_NAME_DEFAULT)
 
 
 def livekit_native_secret() -> str:
+    val = _local_override("CC_NATIVE_SECRET")
+    if val:
+        return val
     from ..constants import LIVEKIT_NATIVE_SECRET_NAME_DEFAULT
     return get_secret(os.environ.get("CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME") or LIVEKIT_NATIVE_SECRET_NAME_DEFAULT)
