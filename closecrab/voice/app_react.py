@@ -28,8 +28,11 @@
 from __future__ import annotations
 
 import json as _json
+import logging
 import re
 from typing import Optional
+
+log = logging.getLogger("closecrab.voice.app_react")
 
 RPC = "cc.react"
 LINE_TOPIC = "cc.line.react"
@@ -61,6 +64,7 @@ def parse_request(payload) -> tuple[Optional[dict], str]:  # noqa: ANN001
     try:
         req = _json.loads(payload or "{}")
     except Exception:  # noqa: BLE001
+        log.debug("App 表情请求 JSON 解析失败，按坏请求处理", exc_info=True)
         return None, "bad_request"
     if not isinstance(req, dict) or req.get("v", 1) != 1:
         return None, "bad_request"

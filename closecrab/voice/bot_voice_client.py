@@ -405,6 +405,7 @@ class BotVoiceClient:
         try:
             return self._snap().get("ver")
         except Exception:  # noqa: BLE001  只为记日志
+            log.debug("读播放状态版本号失败（只影响日志）", exc_info=True)
             return None
 
     def _rpc(self, method: str, body: dict, who: str) -> bool:

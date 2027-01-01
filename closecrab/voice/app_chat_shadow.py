@@ -509,6 +509,7 @@ class AppChatShadow:
             from google.cloud import firestore as _fs
             desc = _fs.Query.DESCENDING
         except Exception:   # noqa: BLE001 —— 测试里没有 google-cloud 也能跑
+            log.debug("导入 google.cloud.firestore 失败，排序用字符串常量", exc_info=True)
             desc = "DESCENDING"
         try:
             docs = self._coll().order_by("seq", direction=desc).limit(KEEP_MAX).stream()
@@ -594,6 +595,7 @@ class AppChatShadow:
             from google.cloud import firestore as _fs
             desc = _fs.Query.DESCENDING
         except Exception:   # noqa: BLE001
+            log.debug("导入 google.cloud.firestore 失败，排序用字符串常量", exc_info=True)
             desc = "DESCENDING"
         n = 0
         try:
@@ -648,7 +650,7 @@ class AppChatShadow:
             try:
                 self.flush()
             except Exception:   # noqa: BLE001
-                pass
+                log.warning("聊天影子停止前最后一次刷盘失败，未写的行会丢", exc_info=True)
 
 
 def _dumps(obj) -> str:  # noqa: ANN001
@@ -911,6 +913,7 @@ def register_history_rpc(room) -> None:  # noqa: ANN001
         try:
             req = _json.loads(getattr(data, "payload", "") or "{}") or {}
         except Exception:   # noqa: BLE001
+            log.debug("cc.history 请求 JSON 解析失败，按空请求处理", exc_info=True)
             req = {}
         if not isinstance(req, dict):
             req = {}

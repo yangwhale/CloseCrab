@@ -408,13 +408,15 @@ class SynthPipeline:
                 fut.cancel()
                 try:
                     await fut
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+                except asyncio.CancelledError:
+                    pass                  # 刚 cancel 的就是它，正常
+                except Exception:  # noqa: BLE001
+                    log.debug("收尾等合成分块任务出错（忽略）", exc_info=True)
             if agen is not None:
                 try:
                     await agen.aclose()
                 except Exception:  # noqa: BLE001
-                    pass
+                    log.debug("关闭合成生成器失败（忽略）", exc_info=True)
         self._settle(job, cut)
 
     def _settle(self, job: SynthJob, cut: str) -> None:

@@ -224,6 +224,7 @@ class LiveTTSConfig:
             try:
                 alive = w is not None and bool(w.is_active)
             except Exception:
+                log.debug("读 Firestore 监听状态失败，按已断开重挂", exc_info=True)
                 alive = False
             if not alive:
                 log.warning("TTS 配置监听已断开 [%s]，重新挂上", key)
@@ -271,7 +272,7 @@ class LiveTTSConfig:
             try:
                 w.unsubscribe()
             except Exception:
-                pass
+                log.debug("退订 TTS 配置监听失败（忽略）", exc_info=True)
         self._watches.clear()
 
 

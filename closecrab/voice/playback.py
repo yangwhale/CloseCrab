@@ -77,6 +77,7 @@ def _zsv():
         from . import zello_voice_sidecar as m
         return m
     except Exception:
+        log.debug("导入 zello_voice_sidecar 失败，Zello 出口不可用", exc_info=True)
         return None
 
 
@@ -85,6 +86,7 @@ def _lko():
         from . import livekit_out as m
         return m
     except Exception:
+        log.debug("导入 livekit_out 失败，LiveKit 出口不可用", exc_info=True)
         return None
 
 
@@ -151,6 +153,7 @@ def _zello_online() -> bool:
     try:
         return bool(z.is_connected())
     except Exception:
+        log.debug("读 Zello 连接状态失败，按离线算", exc_info=True)
         return False
 
 
@@ -181,6 +184,7 @@ def _livekit_online() -> bool:
     try:
         return bool(k.is_connected())
     except Exception:
+        log.debug("读 LiveKit 连接状态失败，按离线算", exc_info=True)
         return False
 
 
