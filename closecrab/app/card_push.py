@@ -42,8 +42,9 @@ import threading
 import time
 from typing import Any
 
-from . import app_chat_shadow, livekit_out
-from .livekit_out import _app_identities
+from . import chat_shadow as app_chat_shadow
+from ..voice import livekit_out
+from ..voice.livekit_out import _app_identities
 
 log = logging.getLogger("closecrab.voice.app_ui")
 

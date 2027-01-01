@@ -27,8 +27,8 @@ import pytest  # noqa: E402
 
 from closecrab.voice import discord_voice_sidecar as dvs  # noqa: E402
 from closecrab.voice import livekit_out  # noqa: E402
-from closecrab.voice import playback  # noqa: E402
-from closecrab.voice.bot_voice_client import BotVoiceClient  # noqa: E402
+from closecrab.playback import output as playback  # noqa: E402
+from closecrab.bot.voice_client import BotVoiceClient  # noqa: E402
 
 FRAME = 3840  # 20ms 48k stereo s16
 

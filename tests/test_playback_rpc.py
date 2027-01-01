@@ -121,13 +121,13 @@ def build():
     用真的 BotVoiceClient（而不是假 client）：这样测到的是「RPC → control → 播放器」整条，
     步长换算、replay 找当前段这些判断都在 control 里。
     """
-    from closecrab.voice.bot_voice_client import BotVoiceClient
+    from closecrab.bot.voice_client import BotVoiceClient
     pb = FakePlayback()
     client = BotVoiceClient("test")
     client._pb = lambda: pb
     ns = {"_json": json, "log": types.SimpleNamespace(
         info=lambda *a, **k: None, exception=lambda *a, **k: None)}
-    body = _m.group(0).replace("from .bot_voice_client import get_client",
+    body = _m.group(0).replace("from ..bot.voice_client import get_client",
                                "get_client = _GET_CLIENT")
     assert body != _m.group(0), "RPC handler 不再从 bot_voice_client 取 client 了"
     ns["_GET_CLIENT"] = lambda: client

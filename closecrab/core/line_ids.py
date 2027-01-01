@@ -14,7 +14,7 @@
 
 """聊天行 id 的主体和 A2UI 卡片行前缀（纯函数 / 常量）。
 
-聊天影子（`voice/app_chat_shadow.py`）、A2UI 状态存储（`ui/store.py`）、BotCore、两个通道都要起行 id，
+聊天影子（`app/chat_shadow.py`）、A2UI 状态存储（`ui/store.py`）、BotCore、两个通道都要起行 id，
 以前都去 import 聊天影子借这两个名字，把 ui / core 拖到了上层（docs/architecture.md R5）。
 """
 

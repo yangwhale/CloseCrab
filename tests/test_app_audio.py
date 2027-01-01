@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""历史聊天行的音频按需取回（`cc.audio` RPC ＋ 字节流，`closecrab/voice/app_audio.py`，2026-12-10）。
+"""历史聊天行的音频按需取回（`cc.audio` RPC ＋ 字节流，`closecrab/app/history_audio.py`，2026-12-10）。
 
 要钉住的：
   1. 索引：App 语音原件按 clip id 存（文件名就是 clip id），按 clip id 找得到；clip id 不合法 / 没配房间不存
@@ -23,7 +23,7 @@ sys.path.insert(0, ".")
 
 import pytest  # noqa: E402
 
-from closecrab.voice import app_audio as A  # noqa: E402
+from closecrab.app import history_audio as A  # noqa: E402
 
 CLIP = "0F8FAD5B-D9CB-469F-A165-70867728950E"
 APP = "voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -125,7 +125,7 @@ def test_prune_ignores_other_files(tmp_path):
 
 
 def test_defaults_match_shadow_retention():
-    from closecrab.voice import app_chat_shadow as S
+    from closecrab.app import chat_shadow as S
     assert A.KEEP_MAX == S.KEEP_MAX == 2000 and A.KEEP_DAYS == S.KEEP_DAYS == 30
     assert A.KEEP_BYTES == 1024 ** 3
 
@@ -268,7 +268,7 @@ def test_rpc_reply_encode_failure_is_expired(store, monkeypatch):
 
 
 def test_reply_buf_dir_matches_player():
-    from closecrab.voice import player
+    from closecrab.playback import player
     assert A.REPLY_BUF_DIR == player._BUF_DIR
 
 

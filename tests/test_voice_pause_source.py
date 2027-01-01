@@ -32,8 +32,8 @@ MSG = "[channel: voice]\n[from: CloseCrab App · 按住说话]\n那换个话题�
 
 @pytest.fixture
 def S(rig, monkeypatch):  # noqa: N802
-    from closecrab.voice import bot_voice_client as bvc
-    from closecrab.voice import playstate
+    from closecrab.bot import voice_client as bvc
+    from closecrab.playback import playstate
     playstate.STATE.reset()
     monkeypatch.setattr(rig.D, "_sidecar_loop", None)
     rig.vc = bvc.BotVoiceClient("test")
@@ -382,7 +382,7 @@ def test_shelved_before_synthesis_done_plays_to_the_end(S, how):
 # ── 纯逻辑：意图换算 / 卡片 ────────────────────────────────────────────────
 
 def test_command_for_shelved_and_ptt():
-    from closecrab.voice.playstate import command_for, card_view
+    from closecrab.playback.playstate import command_for, card_view
     snap = {"fid": "D", "st": "playing", "hold": False, "shelved": {"A": 23.4}, "pause_by": ""}
     assert command_for("resume", "A", snap) == ("resume", {"fid": "A"}), "搁置段的播放 ＝ 从原位置继续"
     assert command_for("replay", "A", snap) == ("replay", {"fid": "A"}), "重播照旧从头"
@@ -397,7 +397,7 @@ def test_command_for_shelved_and_ptt():
 
 
 def test_state_snapshot_fields():
-    from closecrab.voice.playstate import PlayState
+    from closecrab.playback.playstate import PlayState
     t = [1000]
     s = PlayState(clock=lambda: t[0])
     s.start("A", 1, "live", 30.0)

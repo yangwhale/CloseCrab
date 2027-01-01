@@ -116,8 +116,8 @@ from ..core.text_commands import _TEXT_COMMANDS  # noqa: E402
 # self-restart 冷却锁（秒）：boot 后这段时间内拒绝模型自重启，防无限循环。
 # 因为重启后的续接 turn 也是真 LLM turn，若它又写 marker 而无冷却就会自杀式
 # 循环；exit 42 不算 crash，run.sh 的 ">10 次连崩" 保护拦不住它。
-# 数值住在 core/self_restart.py（三个主通道共用一份）。
-from ..core.self_restart import COOLDOWN_S as _SELF_RESTART_COOLDOWN
+# 数值住在 bot/self_restart.py（三个主通道共用一份）。
+from ..bot.self_restart import COOLDOWN_S as _SELF_RESTART_COOLDOWN
 
 # Opus 4.6 配 ANTHROPIC_BETAS=context-1m-2025-08-07 解锁 1M ctx
 _MODEL_ALIASES: dict[str, tuple[str, str]] = {
@@ -711,7 +711,7 @@ class HostChannel(Channel):
         self._voice_card_shown: dict[str, tuple] = {}
         self._voice_card_cur = ""
         try:
-            from ..voice.playstate import STATE as _PLAY_STATE
+            from ..playback.playstate import STATE as _PLAY_STATE
             _PLAY_STATE.add_listener(self._on_play_state)
         except Exception:
             log.warning("语音卡片挂不上播放状态监听（卡片不会跟着 App 的操作刷新）", exc_info=True)
@@ -1753,7 +1753,7 @@ class HostChannel(Channel):
             line = f"📱 CloseCrab：{text}"
         # App「引用」（2026-12-15）：飞书挂不了原生引用（这条不是飞书消息），下一行用文字写引了谁的什么
         if msg.metadata.get("quote"):
-            from ..voice.app_quote import echo_line
+            from ..app.quote import echo_line
             echo = echo_line(msg.metadata["quote"])
             if echo:
                 line = f"{line}\n{echo}"
@@ -3702,7 +3702,7 @@ class HostChannel(Channel):
             # ⚠️ 合并消息（同时发了语音和图）里只要有一条是语音，就算开口。
             if should_barge_in(sender_type, chat_type, msg_type, merged_items):
                 try:
-                    from ..voice.bot_voice_client import get_client
+                    from ..bot.voice_client import get_client
                     get_client().interrupt(f"feishu:{msg_type}", queue="all")
                 except Exception:
                     log.debug("barge-in 失败（语音栈可能没起）", exc_info=True)
@@ -3765,7 +3765,7 @@ class HostChannel(Channel):
             # 不暂停时什么都不做（打字不打断正在念的）；播放口令、单独的急停词不算。
             if sender_type == "user" and chat_type == "p2p" and not is_team_msg:
                 try:
-                    from ..voice.bot_voice_client import get_client
+                    from ..bot.voice_client import get_client
                     get_client().user_message(raw_content, f"feishu:{msg_type}")
                 except Exception:
                     log.debug("解除暂停失败（语音栈可能没起）", exc_info=True)
@@ -4285,7 +4285,7 @@ class HostChannel(Channel):
         （_restart_requested=True + loop.stop() → exit 42）。绝不 kill 自己。
         这里只交代两件飞书自己的事：提示发到哪个 chat、怎么停。
         """
-        from ..core import self_restart as _sr
+        from ..bot import self_restart as _sr
 
         async def _notify(text: str) -> None:
             await self._say_restart_status(text, chat_id)
@@ -4317,7 +4317,7 @@ class HostChannel(Channel):
     async def _post_restart_notice(self) -> None:
         """boot 后补一行「重启完成」。有意重启才有（`core/self_restart.write_notice`）；App 那路连上房间再发，最多等 20 秒
         （没连上也发：影子里记着，App 重连后补拉得到）。"""
-        from ..core import self_restart as _sr
+        from ..bot import self_restart as _sr
         info = _sr.take_notice(self._state_path)
         if info is None:
             return
@@ -4360,7 +4360,7 @@ class HostChannel(Channel):
         """BotCore 在后台汇报轮 / App 轮收尾、以及空闲兜底时调（见 `BotCore.after_turn`）。"""
         if getattr(self, "_restart_requested", False):
             return
-        from ..core import self_restart as _sr
+        from ..bot import self_restart as _sr
         if not _sr.pending(getattr(self, "_state_path", None)):
             return
         uk, cid = self._self_restart_target(user_key, chat_id)
@@ -4486,7 +4486,7 @@ class HostChannel(Channel):
                 return
             await self._say_restart_status("🔄 正在重启…", chat_id)
             await asyncio.sleep(0.5)        # App 那行在另一个线程发，给它一点时间，别跟着进程一起没了
-            from ..core import self_restart as _sr
+            from ..bot import self_restart as _sr
             _sr.write_notice(self._state_path, chat_id)
             log.info(f"Restart requested by {user_key}")
             # 留个条：boot 时读它 → 暖 worker + 主动报到，不用用户先开口
@@ -4520,50 +4520,50 @@ class HostChannel(Channel):
         elif cmd == "/discordon":
             # 运行时连进 Discord General 语音频道 + 持久化 voice_sidecar=true。
             # to_thread: 连接要等 ~数秒，别阻塞飞书 event loop。多 bot 通用 (各用各 token)。
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             await self._async_send_text(chat_id, "正在连 Discord 语音频道…")
             ok, msg = await asyncio.to_thread(get_client().enable, "discord")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/discordoff":
             # 断开 Discord 语音 + 持久化 voice_sidecar=false (重启后也不连)。
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             ok, msg = await asyncio.to_thread(get_client().disable, "discord")
             await self._async_send_text(chat_id, msg)
 
 
         elif cmd == "/zelloon":
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             await self._async_send_text(chat_id, "正在连 Zello closecrab 频道…")
             ok, msg = await asyncio.to_thread(get_client().enable, "zello")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/zellooff":
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             ok, msg = await asyncio.to_thread(get_client().disable, "zello")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/lkon":
             # 给 LiveKit 房间**额外加**一路音频输出。跟 /discordon 不是二选一 ——
             # 两边都开就两边都出声，Discord 关了就只往 LiveKit 灌。
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             await self._async_send_text(chat_id, "正在接进 LiveKit 房间…")
             ok, msg = await asyncio.to_thread(get_client().enable, "livekit")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/lkoff":
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             ok, msg = await asyncio.to_thread(get_client().disable, "livekit")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/hlson":
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             _, msg = get_client().enable("hls")
             from ..constants import G
             await self._async_send_text(chat_id, f"{msg}\n{G.CC_PAGES_URL}/assets/live/stream.m3u8")
 
         elif cmd == "/hlsoff":
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             _, msg = get_client().disable("hls")
             await self._async_send_text(chat_id, msg)
 
@@ -5610,8 +5610,8 @@ class HostChannel(Channel):
 
     def _voice_card_press(self, action_type: str, fid: str) -> tuple[bool, str]:
         """飞书卡片按钮 → 意图 → `BotVoiceClient.intent`（跟 App 同一套换算、同一个执行入口）。返回 (成没成, 提示语)。"""
-        from ..voice.bot_voice_client import get_client
-        from ..voice.playstate import STATE
+        from ..bot.voice_client import get_client
+        from ..playback.playstate import STATE
         f = fid or None
         try:
             vc = get_client()
@@ -5689,7 +5689,7 @@ class HostChannel(Channel):
         退出以后状态再变（有人按了继续、轮到它了），`_on_play_state` 会再起一个。
         只在画面真变了时 patch（主键图标 ＋ 那行进度），两次 patch 至少隔 1.5 秒。
         """
-        from ..voice.playstate import STATE, card_view
+        from ..playback.playstate import STATE, card_view
         import time as _time
         card_id, open_id, chat_id = self._voice_card_meta[fid]
         # (note, playing)。刚发出去的卡片就是「没有进度、主键 ▶️」，跟它一样就不 patch。

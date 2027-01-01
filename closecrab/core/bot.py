@@ -81,7 +81,8 @@ class _HeldCard:
         已经推出去的卡原地重推一份快照（还没推的等推的时候自然带上）。哪一步不成就算了，卡里只有图。"""
         from closecrab.ui import a2ui
         from closecrab.ui.store import get_store
-        from ..voice import app_files, livekit_out
+        from ..app import files as app_files
+        from ..voice import livekit_out
         aid = card_audio_id(fid)
         if not aid or app_files.room_name() is None:
             return False
@@ -126,7 +127,7 @@ class _HeldCard:
 def card_audio_id(fid: str) -> str:
     """段 fid → 卡里那份录音在 App 附件仓库里的 att id（`app_files.valid_id`）。"""
     aid = f"au-{fid}"[:64]
-    from ..voice import app_files
+    from ..app import files as app_files
     return aid if app_files.valid_id(aid) else ""
 
 
@@ -149,7 +150,8 @@ class _SegPlan:
 def _app_queue_state(line_id: str, state: str) -> None:
     """App 那一行的状态改了（排队中 / 已交给 bot / 已取消）：改影子、推给所有 App（数据包 `cc.line.state`）。旁路，出错只记日志。"""
     try:
-        from closecrab.voice import app_chat_shadow, livekit_out
+        from closecrab.app import chat_shadow as app_chat_shadow
+        from closecrab.voice import livekit_out
         row = app_chat_shadow.set_state(line_id, state)
         if row:
             livekit_out.publish_line_state(row)
@@ -230,7 +232,7 @@ class BotCore:
         self._lecture_media_gen: int = 0
         try:
             import weakref as _weakref
-            from ..voice import bot_profile as _bp
+            from ..app import profile as _bp
 
             _self_ref = _weakref.ref(self)
 
@@ -290,7 +292,7 @@ class BotCore:
             self._self_restart_task = asyncio.ensure_future(self._self_restart_idle_loop())
         log.info("BotCore: channel ready")
 
-    # ── 自重启 marker：所有轮次收尾 + 空闲兜底（逻辑本体 core/self_restart.py） ──
+    # ── 自重启 marker：所有轮次收尾 + 空闲兜底（逻辑本体 bot/self_restart.py） ──
     #
     # 通道自己的收尾（飞书人类消息 / inbox、Discord、钉钉）各自调主通道的
     # `check_self_restart`；不经通道收尾的轮次由这里补：
@@ -339,7 +341,7 @@ class BotCore:
         安静期是让给正常收尾的：锁一放，通道还要发回复、再自己读 marker，这几秒不能抢。
         续接目标拿不到（没有本轮 chat）由通道回退（飞书：会话主人 / 最近活跃的私聊）。
         """
-        from . import self_restart as _sr
+        from ..bot import self_restart as _sr
         while True:
             try:
                 await asyncio.sleep(_sr.IDLE_POLL_S)
@@ -351,7 +353,7 @@ class BotCore:
 
     async def _self_restart_idle_tick(self) -> bool:
         """空闲兜底的一拍。返回这一拍有没有交给通道去消费。"""
-        from . import self_restart as _sr
+        from ..bot import self_restart as _sr
         ch = getattr(self, "_channel", None)
         if ch is None or not _sr.pending(getattr(self, "_state_dir", None)):
             return False
@@ -413,7 +415,7 @@ class BotCore:
         # ⓪ 用户暂停着又发来新消息 ⇒ 解除暂停（同飞书那一处；飞书接这一轮时那边再调一次是空操作）。
         if msg.channel_type != "web" and not msg.metadata.get("is_team_task"):
             try:
-                from closecrab.voice.bot_voice_client import get_client as _vc
+                from closecrab.bot.voice_client import get_client as _vc
                 _vc().user_message(msg.content, f"{msg.channel_type}:{msg.metadata.get('source', '')}")
             except Exception:
                 log.debug("解除暂停失败（语音栈可能没起）", exc_info=True)
@@ -704,7 +706,7 @@ class BotCore:
         if not segs:
             return None
         turn_log = str((msg.metadata.get("turn_log") if msg is not None else "") or "")
-        from ..voice.bot_voice_client import get_client
+        from ..bot.voice_client import get_client
         vc = get_client()
 
         unspoken: set = set()                # 没进播放器的段（文字照样按顺序出，影子 spoken=false）
@@ -809,7 +811,7 @@ class BotCore:
         route = ""
         vc = None
         try:
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             vc = get_client()
             route = vc.say_route(text, fid=fid, turn_log=turn_log, display=display)
         except Exception:
@@ -854,7 +856,7 @@ class BotCore:
         if not text or not text.strip():
             return
         try:
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             ok, why = get_client().hint_allowed()
         except Exception:
             # 问不到就照原样放行 —— 闸门坏掉不该让中间播报整个哑掉。
@@ -864,7 +866,7 @@ class BotCore:
             log.info("中间播报丢弃（%s）: %s", why, text[:30])
             return
         try:
-            from ..voice.bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             get_client().say(text, zello_fallback=False)
         except Exception:
             log.debug("中间播报交给 Voice Client 失败", exc_info=True)
@@ -888,7 +890,7 @@ class BotCore:
                 last_tool[0] = tool_name
                 repeat[0] = 0
             try:
-                from ..voice.tool_voice_phrases import pick_tool_voice_phrase
+                from ..bot.tool_voice_phrases import pick_tool_voice_phrase
                 phrase = pick_tool_voice_phrase(tool_name)
             except Exception as e:
                 log.debug(f"pick_tool_voice_phrase failed: {e}")
@@ -970,7 +972,7 @@ class BotCore:
         # web 是对外 channel（没有语音），bot 间派活（team）也不是人在发口令，都不拦。
         # 回执是 ControlReply，channel 见到它只发文字、不进 TTS，见 playback_commands。
         if msg.channel_type != "web" and not msg.metadata.get("is_team_task"):
-            from closecrab.core.playback_commands import try_handle as _try_playback_cmd
+            from closecrab.bot.playback_commands import try_handle as _try_playback_cmd
             _pb_reply = _try_playback_cmd(msg.content)
             if _pb_reply is not None:
                 _finish_fast_app_line()
@@ -1217,7 +1219,7 @@ class BotCore:
 
         def _publish_bot_state() -> None:
             try:
-                from closecrab.voice.bot_voice_client import get_client
+                from closecrab.bot.voice_client import get_client
                 get_client().publish_state(self._state_snapshot(agent_state))
             except Exception:
                 # ⚠️ 状态显示坏了**绝不能**影响回答。这里吞掉是故意的，
@@ -1667,7 +1669,7 @@ class BotCore:
         # 立即切断语音输出与 TTS 排队
         # 只停播、不清队列（跟原来一样）；语音模块没加载过就什么都不做，见 interrupt。
         try:
-            from closecrab.voice.bot_voice_client import get_client
+            from closecrab.bot.voice_client import get_client
             get_client().interrupt("stop", queue="keep")   # 三路一起停，不只是 Discord
         except Exception as e:
             log.debug(f"Sidecar interrupt failed: {e}")
@@ -1906,7 +1908,7 @@ class BotCore:
             return
         try:
             from closecrab.core.agent_state import AgentState
-            from closecrab.voice.bot_voice_client import get_client
+            from closecrab.bot.voice_client import get_client
             # 在上一轮那份上举手（不新建空的）：新建的那份没有 `log` / `tasks`，
             # 一发出去 App 上那一轮后台子助手的状态就没了（2026-12-14 晚）。
             st = getattr(self, "_last_agent_state", None)
@@ -2225,7 +2227,7 @@ class BotCore:
                     if lm != prev_lm:
                         self._lecture_media_gen = lm_gen + 1
                         try:
-                            from ..voice import bot_profile
+                            from ..app import profile as bot_profile
                             await asyncio.wait_for(
                                 asyncio.to_thread(bot_profile.sync_lecture_media, self.bot_name, lm, update_rooms=True),
                                 timeout=self._CARD_SYNC_READ_TIMEOUT,
@@ -2256,7 +2258,7 @@ class BotCore:
             except Exception as e:  # noqa: BLE001
                 log.warning("写 lecture_media 失败: %s", e)
         try:
-            from ..voice import bot_profile
+            from ..app import profile as bot_profile
             await asyncio.wait_for(
                 asyncio.to_thread(bot_profile.sync_lecture_media, self.bot_name, on, update_rooms=saved),
                 timeout=self._CARD_SYNC_READ_TIMEOUT,
@@ -2476,7 +2478,7 @@ class BotCore:
         """
         try:
             from closecrab.core.app_status import build_app_status
-            from closecrab.voice.bot_voice_client import get_client
+            from closecrab.bot.voice_client import get_client
             uk = user_key or self.session_key()
             usage = self.get_context_usage(uk) or {}
             get_client().publish_status(build_app_status(usage, busy=busy, started_at=started_at))
@@ -2549,7 +2551,7 @@ class BotCore:
         # `log` ＋ `n`（本包第一行是那一轮第几行）：App 靠序号发现丢行、一轮结束拉完整版补齐；
         # `spawn`：这一包里派出的子 agent，App 先把卡片立起来（2026-12-14）。
         try:
-            from closecrab.voice.bot_voice_client import get_client
+            from closecrab.bot.voice_client import get_client
             pkt = {"v": 1, "log": target, "n": n0, "sub": sub, "lines": [x[:180] for x in lines]}
             if spawn:
                 pkt["spawn"] = spawn
@@ -2690,7 +2692,7 @@ class BotCore:
             if st is not getattr(self, "_last_agent_state", None) or not st.turn_active:
                 return
             try:
-                from closecrab.voice.bot_voice_client import get_client
+                from closecrab.bot.voice_client import get_client
                 get_client().publish_state(self._state_snapshot(st))
             except Exception:
                 log.debug("补发 bot 状态失败", exc_info=True)
@@ -2733,7 +2735,7 @@ class BotCore:
             return
         self._idle_state_at = now
         try:
-            from closecrab.voice.bot_voice_client import get_client
+            from closecrab.bot.voice_client import get_client
             get_client().publish_state(self._state_snapshot(st))
         except Exception:
             log.debug("两轮之间发 bot 状态失败", exc_info=True)
@@ -2766,7 +2768,7 @@ class BotCore:
                 if state is not None and getattr(state, "log", "") == log_id:
                     state.title = title
                     if getattr(self, "_last_agent_state", None) is state:
-                        from closecrab.voice.bot_voice_client import get_client
+                        from closecrab.bot.voice_client import get_client
                         get_client().publish_state(self._state_snapshot(state))
             except Exception:  # noqa: BLE001
                 log.debug("标题推状态失败", exc_info=True)

@@ -1,8 +1,8 @@
-"""理解复述（closecrab/voice/understand_ack.py）：收拾输出、太短不发、主选三秒内用主选、超时换备选、两边都记。"""
+"""理解复述（closecrab/app/understand_ack.py）：收拾输出、太短不发、主选三秒内用主选、超时换备选、两边都记。"""
 import asyncio
 import json
 
-from closecrab.voice import understand_ack as ua
+from closecrab.app import understand_ack as ua
 
 
 def test_clean():

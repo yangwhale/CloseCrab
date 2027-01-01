@@ -25,7 +25,7 @@ sys.path.insert(0, ".")
 
 from closecrab.core import reactions as RX  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
-from closecrab.voice import app_react as R  # noqa: E402
+from closecrab.app import react as R  # noqa: E402
 from _livekit_harness import GOOD, Env, TextReader  # noqa: E402
 from test_app_files import OTHER_APP, room, shadow  # noqa: E402,F401
 

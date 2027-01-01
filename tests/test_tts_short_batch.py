@@ -33,8 +33,8 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import app_audio as A  # noqa: E402
-from closecrab.voice import tts_pipeline as T  # noqa: E402
+from closecrab.app import history_audio as A  # noqa: E402
+from closecrab.playback import tts_pipeline as T  # noqa: E402
 from test_voice_tts_watchdog import BPC, gem, run  # noqa: E402,F401  （gem 是 fixture）
 
 INCIDENT = ("[thinking] 能起。exos 上也挂 64 片常驻吗？两边一起的话，exos 现在就挂 64 片常驻跑积压，"

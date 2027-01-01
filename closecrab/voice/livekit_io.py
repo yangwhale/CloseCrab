@@ -164,11 +164,11 @@ _VOICE_EMOTION_TAG_RE = re.compile(r"\[[a-z][a-z\-]*\]")
 
 
 # ─── Tool-triggered voice "话痨" 短语 ────────────────────────────────────
-# 短语池 + 选词器已抽到 voice/tool_voice_phrases.py (零 livekit 依赖), 这里只
+# 短语池 + 选词器已抽到 bot/tool_voice_phrases.py (零 livekit 依赖), 这里只
 # re-export 给本模块 LiveKit 广播路径内部用 (见 say_to_user 工具提示分支)。
 # 抽离原因: 本文件顶部硬 import livekit SDK, 没装 SDK 的 bot import 即炸, 会把
 # feishu Discord-sidecar 路径的工具提示连带静默吞掉。详见 tool_voice_phrases.py。
-from .tool_voice_phrases import pick_tool_voice_phrase  # noqa: F401
+from ..bot.tool_voice_phrases import pick_tool_voice_phrase  # noqa: F401
 
 
 # Broadcast 模式开场脱口秀池, /broadcast 用户连进 room 时随机一条作开场。
@@ -352,7 +352,7 @@ class _CloseCrabStream(llm.LLMStream):
         # ── Barge-in: 新消息到达时中断旧 TTS ─────────────────────────
         # 绕过 LiveKit TTS 后，中断机制需要手动触发：
         # 设 _tts_interrupted 停止当前 _do_speak + 清空队列 + 清 buffer
-        from .bot_voice_client import get_client
+        from ..bot.voice_client import get_client
         _vc = get_client()
         # 三路一起停，不只是 Discord；队列里只丢中间提示，正式回复留着（原来就这样）
         _vc.interrupt("voice-new-message", queue="hints")
@@ -554,7 +554,7 @@ class _CloseCrabStream(llm.LLMStream):
             log.info(f"CloseCrabLLM: TTS will speak {len(speech_text)} chars (final) t={_time.monotonic():.3f}")
             # 跳过 LiveKit TTS 管线（SentenceTokenizer + StreamAdapter 有 1.5s 开销）
             # 直接走 sidecar 的 TTS 路径（Qwen3 200ms / Gemini 2s / Cloud TTS 200ms）
-            from .bot_voice_client import get_client
+            from ..bot.voice_client import get_client
             import time as _t
             from ..core.line_ids import new_line_body
             _fid = new_line_body()

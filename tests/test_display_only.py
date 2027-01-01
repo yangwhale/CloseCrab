@@ -27,7 +27,7 @@ from closecrab.core.auth import Auth  # noqa: E402
 from closecrab.core.bot import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
-from closecrab.voice import app_chat_shadow as S  # noqa: E402
+from closecrab.app import chat_shadow as S  # noqa: E402
 from _livekit_harness import FakeVoiceClient, install_voice_client  # noqa: E402
 
 
@@ -271,7 +271,7 @@ def test_split_display_alt_bounded():
 # ── 5. 最后一道闸 ──────────────────────────────────────────────────────────
 
 def test_say_route_drops_display_blocks(monkeypatch):
-    from closecrab.voice import bot_voice_client as B
+    from closecrab.bot import voice_client as B
     got = []
 
     class FakeDVS:

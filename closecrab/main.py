@@ -1053,7 +1053,7 @@ def main():
     # BotVoiceClient 起。顺序和各路的开关判断照旧，见 BotVoiceClient.start。
     # 上面那个 LiveKit 通道是反方向（App → bot），不归它管。
     try:
-        from .voice.bot_voice_client import VoiceConfig, init_client
+        from .bot.voice_client import VoiceConfig, init_client
         init_client(bot_name, VoiceConfig(channel_type=channel_type)).start()
     except Exception as e:
         log.warning(f"语音 client 启动失败 (non-fatal): {e}")

@@ -146,7 +146,7 @@ def room_name() -> Optional[str]:
     if _room_name:
         return _room_name
     try:
-        from . import app_chat_shadow
+        from . import chat_shadow as app_chat_shadow
         s = app_chat_shadow.get()
         if s is not None and ROOM_RE.match(s.room or ""):
             return s.room
@@ -790,6 +790,6 @@ def register_get_rpc(room) -> None:  # noqa: ANN001
         log.exception("注册 RPC 失败: %s", GET_RPC)
 
 
-if __name__ == "__main__":  # 手动裁一次：python3 -m closecrab.voice.app_files
+if __name__ == "__main__":  # 手动裁一次：python3 -m closecrab.app.files
     logging.basicConfig(level=logging.INFO)
     print(f"裁掉 {prune()} 个")

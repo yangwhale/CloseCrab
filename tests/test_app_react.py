@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App「表情回应」第一期（`voice/app_react.py` ＋ 影子 `reactions` ＋ `channels/livekit.py` 的 `cc.react`）。
+"""App「表情回应」第一期（`app/react.py` ＋ 影子 `reactions` ＋ `channels/livekit.py` 的 `cc.react`）。
 
 设计稿：App 仓库 `docs/quote-design.md` §13（Chris 12-16 14:42 / 14:46「最小可用」）。要钉住的：
   1. 白名单（❤ 带不带 U+FE0F 都认）、入参校验
@@ -18,9 +18,9 @@ import types
 
 sys.path.insert(0, ".")
 
-from closecrab.voice import app_chat_shadow as S  # noqa: E402
-from closecrab.voice import app_quote as Q  # noqa: E402
-from closecrab.voice import app_react as R  # noqa: E402
+from closecrab.app import chat_shadow as S  # noqa: E402
+from closecrab.app import quote as Q  # noqa: E402
+from closecrab.app import react as R  # noqa: E402
 from _livekit_harness import GOOD, Env  # noqa: E402
 from test_app_files import OTHER_APP, room, shadow  # noqa: E402,F401
 

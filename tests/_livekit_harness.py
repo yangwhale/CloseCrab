@@ -94,7 +94,7 @@ class FakeVoiceClient:
 
 def install_voice_client(vc):
     """把 get_client 换成 vc；返回还原函数。"""
-    from closecrab.voice import bot_voice_client as B
+    from closecrab.bot import voice_client as B
     orig = B.get_client
     B.get_client = lambda: vc
 

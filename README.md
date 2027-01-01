@@ -156,7 +156,7 @@ python3 scripts/inbox-send.py bunny "在 B200 上跑 Llama 4 benchmark，写到 
 实时播报走 TTS 分流点，播放控制走 py-cord 自己的 voice client，**两条路**。
 于是有几个出口就有几套播放器，每加一路控制功能就得再抄一遍，抄漏了还不报错。
 
-现在只有一个 `UnifiedPlayer`（`voice/player.py`）持有时钟和播放位置，
+现在只有一个 `UnifiedPlayer`（`playback/player.py`）持有时钟和播放位置，
 每 20 ms 按单调时钟对表发一帧；Discord / Zello / LiveKit 三个 sink 是**哑的** ——
 给一帧写一帧，不知道自己在播第几秒。所以 seek 一次三路同时跳，**新增出口不用再抄控制逻辑**。
 

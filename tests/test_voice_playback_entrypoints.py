@@ -23,7 +23,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import playstate as PS  # noqa: E402
+from closecrab.playback import playstate as PS  # noqa: E402
 # 复用「服务端播放状态」那份测试搭好的真 consumer / 真播放器（fixture 导进来就能用）
 from test_voice_playback_state import (  # noqa: E402,F401
     Run, _both_new_apps, _last, _old_segment, rig,
@@ -160,7 +160,7 @@ def test_feishu_pause_bumps_version_broadcasts_and_app_sees_same_state(rig, monk
     monkeypatch.setattr(PS.STATE, "listener", M.publish_play_state)
     f = CardFeishu()
     rpcs = []
-    from closecrab.voice.bot_voice_client import BotVoiceClient
+    from closecrab.bot.voice_client import BotVoiceClient
     orig = BotVoiceClient.rpc
     monkeypatch.setattr(BotVoiceClient, "rpc",
                         lambda self, m, p=None, who="": rpcs.append((m, dict(p or {}), who)) or orig(self, m, p, who))
@@ -286,8 +286,8 @@ def test_feishu_replay_old_segment_same_effect_as_app_replay(rig):
 
 def test_voice_commands_go_through_same_entry(rig, monkeypatch):
     """「暂停播放」「向后 10 秒」「重新播放」：跟 App 同一条 RPC、同一个入口，状态跟着变、版本号涨。"""
-    from closecrab.core import playback_commands as pc
-    from closecrab.voice.bot_voice_client import BotVoiceClient
+    from closecrab.bot import playback_commands as pc
+    from closecrab.bot.voice_client import BotVoiceClient
     monkeypatch.setattr(pc, "_playback", lambda: rig.P)
     monkeypatch.setattr(pc, "_client", lambda: BotVoiceClient("t"))
     rpcs = []
@@ -373,7 +373,7 @@ def test_no_entry_bypasses_the_single_rpc_entry():
     import re
     bad = re.compile(r"\b(get_player\(\)\.(pause|resume|seek|replay)|playback\.(pause|resume|seek|replay|seek_seconds|stop)\(|"
                      r"request_replay\(|request_skip\(|\.control\()")
-    for path in ("closecrab.channels.host", "closecrab.core.playback_commands"):
+    for path in ("closecrab.channels.host", "closecrab.bot.playback_commands"):
         src = source_of(path)
         hits = [m.group(0) for m in bad.finditer(src)]
         assert not hits, f"{path} 绕开了 BotVoiceClient.rpc：{hits}"

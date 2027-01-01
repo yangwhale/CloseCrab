@@ -176,7 +176,7 @@ CloseCrab App（Mac 版）探测 http://127.0.0.1:17880/api/local/info → 通�
 
 线上房间名单在独立的 `livekit` 库；本地放进 `(default)`，因为**模拟器的官方导出只导 `(default)` 库**，
 命名库的数据存不下来。`rooms` 集合名跟主库集合不冲突。库名由环境变量 `LIVEKIT_ROOMS_DATABASE` 决定
-（bot 的 `voice/livekit_registry.py` 和签票服务认同一个变量，线上不设、默认 `livekit`）。
+（bot 的 `livekit/registry.py` 和签票服务认同一个变量，线上不设、默认 `livekit`）。
 
 ## 本地模式的环境变量
 

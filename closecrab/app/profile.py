@@ -282,7 +282,7 @@ def _push_lecture_media_attr() -> None:
     if not STATE.lecture_media_ready():
         return
     try:
-        from . import livekit_out
+        from ..voice import livekit_out
         livekit_out.run_in_room(publish_lecture_media)
     except Exception:  # noqa: BLE001
         log.debug("推参与者属性 %s 失败", LECTURE_MEDIA_ATTR, exc_info=True)
@@ -299,7 +299,7 @@ def sync_lecture_media(bot: str, on: bool, *, update_rooms: bool = True) -> None
             STATE.rev = max(int(time.time() * 1000), STATE.rev + 1)
     if update_rooms and _room and (not _bot or _bot == bot):
         try:
-            from . import livekit_registry
+            from ..livekit import registry as livekit_registry
             livekit_registry.update(_room, {"lecture_media": on, "profile_rev": STATE.rev or None})
         except Exception as e:  # noqa: BLE001
             log.warning("同步 lecture_media 到 rooms 失败 (room=%s): %s", _room, e)
@@ -356,7 +356,7 @@ def _persist(fields: dict, tts_voice: Any = _UNSET, lecture_media: Any = _UNSET)
         _main_db().collection("bots").document(_bot).set(doc, merge=True)
     except Exception as e:  # noqa: BLE001
         log.warning("写 bot 名片到主库失败 (bot=%s): %s", _bot, e)
-    from . import livekit_registry
+    from ..livekit import registry as livekit_registry
     rooms_fields = dict(fields)
     if lecture_media is _UNSET:
         rooms_fields.pop("lecture_media", None)
@@ -365,7 +365,7 @@ def _persist(fields: dict, tts_voice: Any = _UNSET, lecture_media: Any = _UNSET)
 
 async def handle_rpc(data) -> str:  # noqa: ANN001
     """RPC `cc.profile.set`（协议见模块注释）。"""
-    from . import livekit_out
+    from ..voice import livekit_out
     caller = str(getattr(data, "caller_identity", "") or "")
     if not livekit_out._app_sender_ok(caller):
         return _json.dumps({"ok": False, "error": "not_app"})

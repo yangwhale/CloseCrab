@@ -72,7 +72,7 @@ def marker_path(state_dir: Optional[Path]) -> Optional[Path]:
 def speak(text: str) -> bool:
     """念一句重启状态（中间提示那一档：正式回复在念 / 用户暂停着就不念）。没出口、出错都返回 False，不挡重启。"""
     try:
-        from ..voice.bot_voice_client import get_client
+        from .voice_client import get_client
         vc = get_client()
         ok, why = vc.hint_allowed()
         if not ok:
@@ -157,7 +157,7 @@ async def _wait_voice_idle() -> None:
     超时上限 180s：宁可切掉尾巴也不能让进程永远退不掉。
     """
     try:
-        from ..voice.bot_voice_client import get_client
+        from .voice_client import get_client
         waited = await get_client().wait_idle(timeout=180.0)
         if waited > 1.0:
             log.info("自重启前等语音播完: %.1fs", waited)

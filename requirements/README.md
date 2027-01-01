@@ -45,7 +45,7 @@ Fixed in this round: anyio, certifi, pyjwt, pyasn1 / pyasn1-modules, idna, multi
 
 | Package (locked) | Fix needs | Why not bumped |
 |------------------|-----------|----------------|
-| `pillow` 12.3.0 (many critical / high) | 13.0.0 | Another tool on the bot host needs `pillow<13`. **This one matters**: Pillow decodes images users upload from the App (`closecrab/voice/app_files.py`). Resolve the host conflict, then bump |
+| `pillow` 12.3.0 (many critical / high) | 13.0.0 | Another tool on the bot host needs `pillow<13`. **This one matters**: Pillow decodes images users upload from the App (`closecrab/app/files.py`). Resolve the host conflict, then bump |
 | `cryptography` 46.0.7 (high) | 50.0.0 | Another tool in the host's shared user site pins `cryptography==46.0.7` |
 | `starlette` 1.0.0 (high) | 1.3.1 | Same tool pins `starlette==1.0.0` |
 | `urllib3` 2.7.0 (high) | 2.8.0 | Same tool pins `urllib3==2.7.0` |

@@ -18,9 +18,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from closecrab.voice.player import (  # noqa: E402
-    _FRAME_BYTES, IDLE, PAUSED, PLAYING, Sink, UnifiedPlayer,
-)
+from closecrab.playback.player import _FRAME_BYTES, IDLE, PAUSED, PLAYING, Sink, UnifiedPlayer  # noqa: E402
 
 TICK = 0.002        # 10 倍速跑，相对行为不变
 BUF = tempfile.mkdtemp(prefix="player-test-")
@@ -357,7 +355,7 @@ def t_transient():
 # 单例，就不用把 py-cord / zello / livekit 三个真出口拖进来。
 def t_wait_playout_waits_for_transient():
     import asyncio
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
 
     class FakeP:
         """提示音的真实形状：progress 说「没在播」，is_busy 说「在播」。"""
@@ -384,7 +382,7 @@ def t_wait_playout_waits_for_transient():
 
 # ── 10. 定时器合并（如 macOS 80ms coalescing）下仍维持 1.0x 实时速率 ──────────
 def t_coalesced_timer_keeps_realtime_pace():
-    import closecrab.voice.player as player_mod
+    import closecrab.playback.player as player_mod
 
     orig_sleep = player_mod.time.sleep
 

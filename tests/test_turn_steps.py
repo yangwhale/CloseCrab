@@ -517,7 +517,7 @@ def test_botcore_step_packets_log_sequence_spawn_and_voice_filter():
     last_tasks = [s for s in vc.states if s.get("tasks")][-1]["tasks"]
     assert last_tasks[0]["tu"] == SF.short_tu(VTX_A) and last_tasks[0]["bg"] is True
     # 语音：只播主 agent 的（Bash、Agent、Edit + 开场白），子 agent 的 Grep / Read 不播
-    from closecrab.voice.tool_voice_phrases import pick_tool_voice_phrase
+    from closecrab.bot.tool_voice_phrases import pick_tool_voice_phrase
     sub_phrases = {pick_tool_voice_phrase("Grep"), pick_tool_voice_phrase("Read")} - \
         {pick_tool_voice_phrase("Bash"), pick_tool_voice_phrase("Agent"), pick_tool_voice_phrase("Edit")}
     assert not (set(vc.hints) & sub_phrases), vc.hints

@@ -2,7 +2,7 @@
 
 用户（打字、说话、或者语音助手转过来的）只说了一句「暂停」「后退」这类口令时，
 直接调 `BotVoiceClient.intent`（跟飞书按钮、App 同一套换算、同一个执行入口 `rpc`），回一句很短的确认，
-**不进 worker**。查状态（在不在播、是不是暂停着）仍直接读 `closecrab.voice.playback`。
+**不进 worker**。查状态（在不在播、是不是暂停着）仍直接读 `closecrab.playback.output`。
 效果跟飞书卡片上那五个按钮完全一样：暂停 / 继续（从断点）/ 重播当前段 /
 前进 10 秒 / 后退 10 秒。
 
@@ -58,7 +58,7 @@ log = logging.getLogger("closecrab.core.playback_commands")
 
 def _playback():
     try:
-        from closecrab.voice import playback
+        from closecrab.playback import output as playback
         return playback
     except Exception:
         log.debug("playback 模块不可用", exc_info=True)
@@ -96,7 +96,7 @@ def _is_paused(pb) -> bool:
 
 
 def _client():
-    from closecrab.voice.bot_voice_client import get_client
+    from closecrab.bot.voice_client import get_client
     return get_client()
 
 

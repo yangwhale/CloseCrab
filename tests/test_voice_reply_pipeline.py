@@ -30,7 +30,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import tts_pipeline as T  # noqa: E402
+from closecrab.playback import tts_pipeline as T  # noqa: E402
 
 SEC = T.BYTES_PER_SEC
 
@@ -177,7 +177,7 @@ def test_chunks_stream_while_synthesizing():
 def side(monkeypatch, tmp_path):
     from closecrab.voice import discord_voice_sidecar as D
     from closecrab.voice import livekit_out as M
-    from closecrab.voice import playback as P
+    from closecrab.playback import output as P
     ev = []
     outs = {"discord": False, "zello": False, "livekit": True}
 
@@ -188,7 +188,7 @@ def side(monkeypatch, tmp_path):
         return o
 
     monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path))
-    from closecrab.voice import app_audio as _AA
+    from closecrab.app import history_audio as _AA
     monkeypatch.setattr(_AA, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 「没合成」的记录别写进真目录
     monkeypatch.setattr(D, "_get_persistent_source", lambda: None)
     monkeypatch.setattr(D, "_maybe_gc_buf_dir", lambda: None)
@@ -331,7 +331,7 @@ def test_enqueue_starts_synthesis_without_waiting_for_playback(side, monkeypatch
 def test_stuck_first_reply_regression_end_to_end(side, monkeypatch):
     """258 秒那次的端到端版：第一段合成挂死，consumer 判它无语音跳过，后面的段照常播出、照常推。"""
     D = side.D
-    from closecrab.voice import tts_pipeline
+    from closecrab.playback import tts_pipeline
 
     async def fake_tts(text, backend=""):
         if "卡" in text:
@@ -558,7 +558,7 @@ def test_send_reply_audio_pcm_goes_to_all_apps_with_seq(lk, monkeypatch):
 
 
 def test_playback_suppress_only_hits_livekit(monkeypatch):
-    from closecrab.voice import playback as P
+    from closecrab.playback import output as P
     from closecrab.voice import livekit_out as M
     monkeypatch.setattr(M, "is_connected", lambda: True)
     assert P._livekit_online()

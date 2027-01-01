@@ -83,22 +83,22 @@ class Progress(NamedTuple):
 # ── 底层模块：懒加载 ─────────────────────────────────────────────────────
 
 def _dvs():
-    from . import discord_voice_sidecar as m
+    from ..voice import discord_voice_sidecar as m
     return m
 
 
 def _zsv():
-    from . import zello_voice_sidecar as m
+    from ..voice import zello_voice_sidecar as m
     return m
 
 
 def _lko():
-    from . import livekit_out as m
+    from ..voice import livekit_out as m
     return m
 
 
 def _playback():
-    from . import playback as m
+    from ..playback import output as m
     return m
 
 
@@ -134,7 +134,7 @@ class BotVoiceClient:
 
     # 服务端播放状态此刻的样子（`intent` 换算用）。测试换这个口子。
     def _snap(self) -> dict:
-        from .playstate import STATE
+        from ..playback.playstate import STATE
         return STATE.snapshot()
 
     # 「这台 App 把这段停了 / 放开了」的账（`livekit_out._paused`）。LiveKit 那一路没加载过就没有账可记。
@@ -480,7 +480,7 @@ class BotVoiceClient:
         - ptt 的继续（松手）只在此刻还是 ptt 停着时才生效；被改成手动了（别的设备按了暂停）就不动、回 False ——
           用户明确要停，松手不该把它放起来。
         """
-        from .playstate import STATE, PTT, MANUAL
+        from ..playback.playstate import STATE, PTT, MANUAL
         if action == "resume" and ptt:
             kind = STATE.pause_kind()
             if kind != PTT:
@@ -523,7 +523,7 @@ class BotVoiceClient:
             if action == "resume":
                 # 谁按的继续都算「大家接着放」：App 记在账上的「这段我停着」一并作废，
                 # 否则飞书 / 口令按的继续之后，那笔旧账让 `wait_local_done` 以为还停着（12-15）。
-                from .playstate import STATE
+                from ..playback.playstate import STATE
                 cur = STATE.current()[0]
                 if cur:
                     self._clear_pause(cur)
@@ -560,7 +560,7 @@ class BotVoiceClient:
         换算规则在 `playstate.command_for`（逐条照抄 App 的 `CCPlaySync.command`），所以飞书上点 ⏸ 跟 App 上点 ⏸
         发出来的是同一条 `cc.playback.pause {fid}`，进的是同一个 `rpc`。返回 (成没成, 发的方法名；没事可做为 "")。
         """
-        from .playstate import command_for
+        from ..playback.playstate import command_for
         cmd = command_for(intent, fid, self._snap(), seconds=seconds)
         if cmd is None:
             return False, ""

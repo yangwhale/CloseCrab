@@ -13,7 +13,7 @@ Mac 本地放（`CCPlaybackRules` 的 `.localPlay`），手机听不到。
 
 ## 一句话
 
-服务端（`closecrab/voice/playstate.py` 的 `STATE`）是播放状态的唯一来源。任何设备的操作（气泡、播放条、锁屏、耳机、手表、
+服务端（`closecrab/playback/playstate.py` 的 `STATE`）是播放状态的唯一来源。任何设备的操作（气泡、播放条、锁屏、耳机、手表、
 飞书按钮、语音口令）都只改这份状态；状态一变就广播给房间里所有设备，各设备按状态对齐本地。
 
 ## 状态字段
@@ -75,7 +75,7 @@ Chris 11:50：「飞书那几个按钮跟 App 不同步……最好把飞书那�
 |---|---|---|
 | App（气泡、播放条、锁屏、耳机、手表） | App 本机 `CCPlaySync.command` 换算 → RPC `cc.playback.<m>` | `BotVoiceClient.rpc(m, payload, who)` |
 | 飞书卡片按钮 | `_voice_card_press` → `BotVoiceClient.intent(意图, 卡片那段 fid)` | 同上（`who` 为空） |
-| 语音 / 文字口令（`core/playback_commands.py`） | `BotVoiceClient.intent(意图)` | 同上 |
+| 语音 / 文字口令（`bot/playback_commands.py`） | `BotVoiceClient.intent(意图)` | 同上 |
 | 老接口 `control()` / sidecar 的 `pause_stream` 等 | 翻成同一条 RPC | 同上 |
 
 - `intent` 的换算规则在 `playstate.command_for`，**逐条照抄 App 的 `CCPlaySync.command` ＋ `rpc`**：飞书上点 ⏸ 和 App 上点 ⏸

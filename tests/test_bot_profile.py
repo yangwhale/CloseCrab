@@ -24,8 +24,8 @@ import types
 
 sys.path.insert(0, ".")
 
-from closecrab.voice import bot_profile as P  # noqa: E402
-from closecrab.voice import livekit_registry as R  # noqa: E402
+from closecrab.app import profile as P  # noqa: E402
+from closecrab.livekit import registry as R  # noqa: E402
 from closecrab.voice import livekit_out  # noqa: E402
 
 
@@ -271,7 +271,7 @@ def test_contract_registered():
 # ── 8. 声音（2026-12-31）──────────────────────────────────────────────────────
 
 from closecrab.speech import voices as V  # noqa: E402
-from closecrab.voice import app_quote  # noqa: E402
+from closecrab.app import quote as app_quote  # noqa: E402
 
 
 def test_voice_list():

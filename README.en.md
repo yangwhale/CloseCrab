@@ -139,7 +139,7 @@ Four independent voice lanes; they can all be on at once:
 
 The five buttons on the Lark card (⏸ ▶️ ⏪ 🔁 ⏩) **used to work only for Discord**, and the cause was not a missing config: live narration went through the TTS fan-out point while playback control went through py-cord's own voice client — **two separate paths**. So every outlet grew its own player, and every new control feature had to be copied into each of them; miss one and nothing complains.
 
-Now a single `UnifiedPlayer` (`voice/player.py`) owns the clock and the play position, emitting one frame every 20 ms against a monotonic clock. The three sinks (Discord / Zello / LiveKit) are **dumb** — they write whatever frame they are handed and have no idea what second is playing. So one seek moves all three at once, and **a new outlet never has to re-implement control logic**.
+Now a single `UnifiedPlayer` (`playback/player.py`) owns the clock and the play position, emitting one frame every 20 ms against a monotonic clock. The three sinks (Discord / Zello / LiveKit) are **dumb** — they write whatever frame they are handed and have no idea what second is playing. So one seek moves all three at once, and **a new outlet never has to re-implement control logic**.
 
 Live and replay collapsed into the same path too: while TTS is still generating, audio lands on disk first and the player reads it sequentially, so "the second currently playing" has exactly one definition and pause / seek work mid-broadcast. On underrun the position does not advance; each sink fills according to its own policy — Zello gets silence packets (it drops the connection otherwise), LiveKit gets genuine silence.
 

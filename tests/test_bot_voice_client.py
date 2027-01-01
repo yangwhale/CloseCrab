@@ -16,8 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: E402
 
-from closecrab.voice import bot_voice_client as bvc  # noqa: E402
-from closecrab.voice.bot_voice_client import BotVoiceClient, Progress, VoiceConfig  # noqa: E402
+from closecrab.bot import voice_client as bvc  # noqa: E402
+from closecrab.bot.voice_client import BotVoiceClient, Progress, VoiceConfig  # noqa: E402
 
 
 class Rec:
@@ -419,7 +419,7 @@ def test_singleton_shared(monkeypatch):
 def test_module_import_is_light():
     """顶层不 import 任何语音模块 —— core/bot.py 所有 bot 都会走它。"""
     import ast
-    src = source_of("closecrab.voice.bot_voice_client")
+    src = source_of("closecrab.bot.voice_client")
     top = [n for n in ast.parse(src).body if isinstance(n, (ast.Import, ast.ImportFrom))]
     assert all(not (isinstance(n, ast.ImportFrom) and n.level) for n in top)
 

@@ -36,15 +36,10 @@ from closecrab.core.playback_intent import ControlReply  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
 from closecrab.ui import a2ui, card_timing, cards, confirm  # noqa: E402
 from closecrab.ui.store import SurfaceStore, reset_store_for_tests  # noqa: E402
-from closecrab.voice import (  # noqa: E402
-    app_chat_shadow as S,
-    app_quote,
-    app_ui,
-    bot_profile as P,
-    livekit_out,
-    livekit_registry as R,
-    playstate as PS,
-)
+from closecrab.app import chat_shadow as S, quote as app_quote, card_push as app_ui, profile as P
+from closecrab.voice import livekit_out
+from closecrab.livekit import registry as R
+from closecrab.playback import playstate as PS  # noqa: E402
 from test_a2ui_cards import _core, store  # noqa: E402,F401
 from test_app_chat_shadow import FakeDB  # noqa: E402
 from test_app_files import _jpeg, room, shadow  # noqa: E402,F401
@@ -771,7 +766,7 @@ def lk_env(tmp_path, monkeypatch, room, shadow):  # noqa: F811
 
 @pytest.fixture
 def af_store(tmp_path, monkeypatch):
-    from closecrab.voice import app_files as AF
+    from closecrab.app import files as AF
     monkeypatch.setattr(AF, "FILES_ROOT", str(tmp_path / "files"))
     AF.configure("jarvis", start_pruner=False)
     yield tmp_path
@@ -781,7 +776,7 @@ def af_store(tmp_path, monkeypatch):
 def test_segmented_show_cards_bind_stage_fid_before_audio_and_survive_update(
     lk_env, room, shadow, af_store, tmp_path, monkeypatch,  # noqa: F811
 ):
-    from closecrab.voice import bot_voice_client
+    from closecrab.bot import voice_client as bot_voice_client
     from test_a2ui_livekit import _ui_texts
 
     env, store_ = lk_env
@@ -1055,7 +1050,7 @@ def _call_playback_rpc(name: str, payload: dict, who: str = "voice_assistant_use
 
 def test_skip_scope_section_does_not_silence_remaining_sections(rig, monkeypatch):  # noqa: F811
     """Live Lecture Stage 切「下一节」（scope='section'）只跳过当前节、不静音后续节；默认 scope='turn' 保持整轮静音。"""
-    from closecrab.voice import bot_voice_client
+    from closecrab.bot import voice_client as bot_voice_client
     monkeypatch.setattr(bot_voice_client, "_client", None)
     emitted: list[str] = []
 
@@ -1102,7 +1097,7 @@ def test_skip_scope_section_does_not_silence_remaining_sections(rig, monkeypatch
 
 def test_replay_with_queue_plays_history_sections_continuously(rig, monkeypatch):  # noqa: F811
     """历史回合连播：cc.playback.replay {fid:"H1", queue:["H2","H3"]} 顺序连播 H1 → H2 → H3，兼容单 fid 与非法入参。"""
-    from closecrab.voice import bot_voice_client
+    from closecrab.bot import voice_client as bot_voice_client
     monkeypatch.setattr(bot_voice_client, "_client", None)
     seen_fids: list[str] = []
 

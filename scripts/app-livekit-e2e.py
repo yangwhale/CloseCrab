@@ -74,7 +74,9 @@ def _load_shared_cfg() -> dict:
 def setup_bot(room: str, tmp: str):
     """装好 bot 一侧并连上测试房间。返回 (core, channel, livekit_out 模块)。"""
     from closecrab.channels import livekit as L
-    from closecrab.voice import app_audio, app_chat_shadow, avatar_link, livekit_out, livekit_registry
+    from closecrab.app import history_audio as app_audio, chat_shadow as app_chat_shadow
+    from closecrab.voice import avatar_link, livekit_out
+    from closecrab.livekit import registry as livekit_registry
 
     # 旁路都换成本地的
     livekit_registry.register = lambda *a, **k: None
@@ -86,7 +88,7 @@ def setup_bot(room: str, tmp: str):
         start_thread=False)
     app_audio.VOICE_ROOT = os.path.join(tmp, "app-voice")
     try:
-        from closecrab.voice import app_files
+        from closecrab.app import files as app_files
         app_files.FILES_ROOT = os.path.join(tmp, "app-files")
     except ImportError:
         pass

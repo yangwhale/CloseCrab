@@ -83,7 +83,7 @@ class _VC:
 
 
 def _patch_vc(monkeypatch, vc):
-    from closecrab.voice import bot_voice_client
+    from closecrab.bot import voice_client as bot_voice_client
     monkeypatch.setattr(bot_voice_client, "get_client", lambda: vc)
 
 
@@ -327,7 +327,7 @@ from test_app_files import room, shadow  # noqa: E402,F401
 def lk_env(tmp_path, monkeypatch, room, shadow):  # noqa: F811
     from closecrab.ui import confirm
     from closecrab.ui.store import SurfaceStore, reset_store_for_tests
-    from closecrab.voice import app_ui
+    from closecrab.app import card_push as app_ui
     from _livekit_harness import Env
     s = SurfaceStore(tmp_path / "s.json", confirm.TicketStore(tmp_path / "t.json"), bot_name="jarvis")
     reset_store_for_tests(s)
@@ -340,7 +340,7 @@ def lk_env(tmp_path, monkeypatch, room, shadow):  # noqa: F811
 
 @pytest.fixture
 def af_store(tmp_path, monkeypatch):
-    from closecrab.voice import app_files as AF
+    from closecrab.app import files as AF
     monkeypatch.setattr(AF, "FILES_ROOT", str(tmp_path / "files"))
     AF.configure("jarvis", start_pruner=False)
     yield tmp_path
@@ -350,7 +350,7 @@ def af_store(tmp_path, monkeypatch):
 def test_shadow_order_seg_card_seg_card_seg(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
     """影子里：段1、(附件1)、卡1、段2、(附件2)、卡2、段3 —— 各自的行 id / seq / oseq 按顺序；卡片在前一段播完时才推。
     中途打断（跳过段 2）：后面的文字、卡片、附件照样落影子。"""
-    from closecrab.voice import app_files as AF
+    from closecrab.app import files as AF
     from test_a2ui_livekit import _ui_texts
     from test_app_files import _jpeg
     env, _s = lk_env
@@ -466,7 +466,7 @@ def _aud(msgs):
 
 
 def _lecture(env, vc, tmp_path, text):
-    from closecrab.voice import app_files as AF
+    from closecrab.app import files as AF
     msg = _msg("voice")
 
     async def go():
@@ -539,7 +539,7 @@ def test_section_audio_attaches_into_card(lk_env, room, shadow, af_store, tmp_pa
     带 AudioPlayer ＋ cc-file，过 STRICT；还没推的卡（第 2 节提前合成好了）推的时候直接带着。cc.history 也带着。"""
     from closecrab.core.bot import card_audio_id
     from closecrab.ui import a2ui
-    from closecrab.voice import app_files as AF
+    from closecrab.app import files as AF
     from test_a2ui_livekit import _ui_texts
     env, store_ = lk_env
     vc = _VC()

@@ -26,7 +26,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from closecrab.voice.app_files import scrub_markers  # noqa: E402
+from closecrab.app.files import scrub_markers  # noqa: E402
 
 
 def _db():

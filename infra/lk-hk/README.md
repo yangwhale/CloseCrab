@@ -10,7 +10,7 @@ hk-jmp 上，hk-jmp 本职是 CC Pages，现在已经全部搬走。
 - **最小权限。** 服务账号 `sa-livekit` 在项目级只有写日志/指标和 `roles/datastore.viewer`，后者用 IAM 条件锁定
   `resource.name == "projects/<project>/databases/livekit"`。它读不到 bot 主库，主库里的
   渠道令牌和部署密钥都碰不到。另外只在两个 LiveKit secret 上单独授了 `secretAccessor`（2026-12-30 起，见下）。房间名单由各 bot 的 `livekit_out` 自己写进 `livekit` 库
-  （`closecrab/voice/livekit_registry.py`）。
+  （`closecrab/livekit/registry.py`）。
 - **bot 也走公网。** 跑 bot 的机器即使和这台有对等互联，也只用 `wss://live.higcp.com/native/lk`。
   本机 iptables 常驻丢弃 bot 机器那一侧的内网网段，防止 ICE 偷偷选上内网候选。
 

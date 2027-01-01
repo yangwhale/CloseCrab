@@ -1,6 +1,6 @@
 """播放控制口令的识别（纯匹配，不碰播放器）。执行那一半在 `playback_commands.py`。
 
-跟急停词表（`stop_commands.py`）、App 引用（`voice/app_quote.py`）、三个通道共用：它们只要判断
+跟急停词表（`stop_commands.py`）、App 引用（`app/quote.py`）、三个通道共用：它们只要判断
 「这句是不是口令」和回执类型 `ControlReply`，不该为此把播放器拖进来（docs/architecture.md R3）。
 为什么只认整句、「继续」为什么要看状态、回执为什么不能出声，见 `playback_commands.py` 的说明。
 """

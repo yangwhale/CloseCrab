@@ -68,13 +68,13 @@ _last_active = False
 # ── 三个外部模块都懒加载：任何一个装不上/没配，其余两路照常工作 ────────────
 
 def _dvs():
-    from . import discord_voice_sidecar as m
+    from ..voice import discord_voice_sidecar as m
     return m
 
 
 def _zsv():
     try:
-        from . import zello_voice_sidecar as m
+        from ..voice import zello_voice_sidecar as m
         return m
     except Exception:
         log.debug("导入 zello_voice_sidecar 失败，Zello 出口不可用", exc_info=True)
@@ -83,7 +83,7 @@ def _zsv():
 
 def _lko():
     try:
-        from . import livekit_out as m
+        from ..voice import livekit_out as m
         return m
     except Exception:
         log.debug("导入 livekit_out 失败，LiveKit 出口不可用", exc_info=True)

@@ -296,7 +296,7 @@ def test_validation_failure_falls_back_to_text(store, monkeypatch):  # noqa: F81
 def test_history_firestore_roundtrip(tmp_path):
     from closecrab.ui import confirm
     from closecrab.ui.store import SurfaceStore
-    from closecrab.voice import app_chat_shadow as S, app_ui
+    from closecrab.app import chat_shadow as S, card_push as app_ui
     from test_app_chat_shadow import FakeDB
 
     # 1) Firestore 往返：ui（含 template）原样回来
@@ -318,7 +318,7 @@ def test_history_firestore_roundtrip(tmp_path):
 def lk_env(tmp_path, monkeypatch, room, shadow):  # noqa: F811
     from closecrab.ui import confirm
     from closecrab.ui.store import SurfaceStore, reset_store_for_tests
-    from closecrab.voice import app_ui
+    from closecrab.app import card_push as app_ui
     from _livekit_harness import Env
     s = SurfaceStore(tmp_path / "s.json", confirm.TicketStore(tmp_path / "t.json"), bot_name="jarvis")
     reset_store_for_tests(s)
@@ -334,7 +334,7 @@ from test_app_files import room, shadow  # noqa: E402,F401
 
 def test_checklist_over_livekit(lk_env, room, shadow):  # noqa: F811
     from test_a2ui_livekit import _rpc, _ui_texts
-    from closecrab.voice import app_ui
+    from closecrab.app import card_push as app_ui
     env, s = lk_env
     env.core.dispatch_ui("<ui-card>" + json.dumps(CHECK, ensure_ascii=False) + "</ui-card>", "u")
     app_ui.flush_pending_for_tests()
@@ -482,7 +482,7 @@ def test_lesson_ask_different_questions_not_deduped(store):  # noqa: F811
 
 def test_bg_report_dedupe_over_livekit(lk_env, room, shadow):  # noqa: F811
     from test_a2ui_livekit import _rpc, _ui_texts
-    from closecrab.voice import app_ui
+    from closecrab.app import card_push as app_ui
     env, s = lk_env
     env.core.dispatch_ui("<ui-card>" + json.dumps(BG, ensure_ascii=False) + "</ui-card>", "u")
     app_ui.flush_pending_for_tests()

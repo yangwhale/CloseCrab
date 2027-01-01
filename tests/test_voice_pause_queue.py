@@ -37,8 +37,8 @@ FRAME_S = 0.004              # 真实 20 ms 一帧 → 4 ms：音频 5 倍速播
 def rig(monkeypatch, tmp_path):
     from closecrab.voice import discord_voice_sidecar as D
     from closecrab.voice import livekit_out as M
-    from closecrab.voice import playback as P
-    from closecrab.voice.player import Sink, UnifiedPlayer
+    from closecrab.playback import output as P
+    from closecrab.playback.player import Sink, UnifiedPlayer
 
     ev = []
     player = UnifiedPlayer([Sink(name="livekit", write=lambda pcm: None, online=lambda: True)],
@@ -168,7 +168,7 @@ def test_pause_freezes_whole_queue_including_new_replies(rig):
 
 def test_pause_between_segments_holds_next_at_zero(rig):
     """两段之间按的暂停（播放器里没在放）：下一段装好先停在 0 秒，App 那边收到 paused。"""
-    from closecrab.voice import playstate
+    from closecrab.playback import playstate
 
     async def go():
         async with Run(rig) as R:
@@ -335,7 +335,7 @@ def test_skipped_segment_is_replayable_from_buffer(rig, tmp_path):
 #  直接让它结束播放。」—— 后面没段时跳过 ＝ 这段结束、状态回空闲，不重播、不跳到别处、不报错。
 
 def _last_skip(rig, monkeypatch, *, paused: bool, local: bool):
-    from closecrab.voice import playstate
+    from closecrab.playback import playstate
     if local:
         rig.ready.add("A")
         monkeypatch.setattr(rig.M, "_current_apps", lambda: ["app1"])
@@ -419,7 +419,7 @@ def test_skip_last_segment_then_new_reply_plays_normally(rig):
 def test_new_reply_during_pause_silent_then_user_message_unpauses(rig):
     """22:45 那条投诉，按 12-22 的规则：手动暂停 → 新回复到了（不出声）→ 用户又发了一条 → 停着的 A 搁置
     （让路、位置留着），队列接着往下：之前排着的 B 照常放（不丢），对新消息的回答 D 接着放。不再给 App 发「全停」。"""
-    from closecrab.voice import playstate
+    from closecrab.playback import playstate
     playstate.STATE.reset()
 
     async def go():
@@ -477,7 +477,7 @@ def test_user_message_while_held_between_segments(rig):
 
 def test_user_message_while_app_paused_local_segment(rig, monkeypatch):
     """App 本地播的段被 App 停着（服务端播放器不经手，没记来源 ＝ 手动）：用户发新消息 → 这段搁置，后面的照常播。"""
-    from closecrab.voice import playstate
+    from closecrab.playback import playstate
     playstate.STATE.reset()
     rig.ready.add("A")
     M = rig.M
@@ -510,7 +510,7 @@ def test_user_message_while_app_paused_local_segment(rig, monkeypatch):
 
 
 def test_counts_as_user_return():
-    from closecrab.voice.bot_voice_client import counts_as_user_return as f
+    from closecrab.bot.voice_client import counts_as_user_return as f
     assert f("帮我看看这个文件")
     assert f("[channel: voice]\n[当前时间: 2026-12-14 22:45]\n[from: CloseCrab App · 按住说话]\n这个播放坏了")
     # 播放口令本身就是在控制播放；单独的急停词是急停任务 —— 都不算「人回来了」
@@ -534,7 +534,7 @@ def test_user_message_hooks_are_wired():
 def test_user_message_calls_user_returned_since_1222(monkeypatch):
     """12-22：user_message 又接回 user_returned（由它按暂停来源决定搁置 / 不动）；口令和「停」不算。"""
     import sys, types
-    from closecrab.voice import bot_voice_client as bvc
+    from closecrab.bot import voice_client as bvc
     called = []
     fake = types.SimpleNamespace(user_returned=lambda src="": called.append(src) or True)
     monkeypatch.setitem(sys.modules, bvc._SIDECAR_MOD, fake)

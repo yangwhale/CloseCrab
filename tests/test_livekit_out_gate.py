@@ -159,7 +159,7 @@ def _restore_livekit_out():
     """_reset() 直接改 livekit_out 的模块全局；用完放回去，别漏给同进程后面的测试。"""
     names = ("_track", "_source", "_sink", "_pending", "_has_data", "_stopping")
     saved = {n: getattr(M, n) for n in names if hasattr(M, n)}
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
     had_player = playback._player is not None
     yield
     for n, v in saved.items():

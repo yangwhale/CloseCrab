@@ -9,7 +9,7 @@
 
 ## 改法
 
-1. **合成和播放拆开**（`closecrab/voice/tts_pipeline.py`）：回复一入队就建一个合成任务，
+1. **合成和播放拆开**（`closecrab/playback/tts_pipeline.py`）：回复一入队就建一个合成任务，
    最多同时 2 段（按入队顺序拿名额，避免 Gemini 限流）。每段有**卡死超时**（20 秒没新音频）和总时限，
    超时 / 失败只废这一段（记「无语音」），后面照常。
 2. **合成完就推完整音频**到 App（`cc.reply-audio`，带 `seq` / `pre=1`）。新 App 写盘后回一个

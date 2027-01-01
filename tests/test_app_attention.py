@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""「用户最后活跃时刻」（`voice/app_attention.py`）：App 闲置休眠的全局联动（Chris 2026-12-19 14:41）。
+"""「用户最后活跃时刻」（`app/attention.py`）：App 闲置休眠的全局联动（Chris 2026-12-19 14:41）。
 
 要钉住的：
   1. 时刻只往前走；属性值 `{"t":ms}`
@@ -20,7 +20,7 @@ import types
 
 sys.path.insert(0, ".")
 
-from closecrab.voice import app_attention as A  # noqa: E402
+from closecrab.app import attention as A  # noqa: E402
 from closecrab.voice import livekit_out  # noqa: E402
 
 GOOD = "app-chris"   # 下面 monkeypatch `_app_sender_ok`，不依赖真实 identity 规则

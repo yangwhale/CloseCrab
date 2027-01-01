@@ -106,7 +106,7 @@ class FakeP:
 
 
 def t_wait_playout():
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
 
     saved_player = playback._player
     saved_stall = playback._STALL_LIMIT
@@ -226,7 +226,7 @@ def t_broadcast_path_gate():
 @pytest.fixture(autouse=True)
 def _restore_sidecar_state(monkeypatch):
     from closecrab.voice import discord_voice_sidecar as dvs
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
     had_player = playback._player is not None
     for mod, names in ((dvs, ("_speak_queue", "_reply_in_flight")),
                        (playback, ("_STALL_LIMIT",))):

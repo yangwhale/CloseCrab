@@ -256,7 +256,7 @@ def load(kind: str, ref: str) -> Optional[tuple[bytes, str, str]]:
         pcm = find_reply_pcm(ref)
         if pcm is None:
             return None
-        from . import livekit_out
+        from ..voice import livekit_out
         data = livekit_out._encode_reply_m4a(pcm)
         if not data or len(data) > livekit_out._REPLY_AUDIO_MAX_BYTES:
             return None
@@ -457,7 +457,7 @@ _regen_waiters: dict = {}
 
 async def _synthesize_reply(text: str) -> bytes:
     """重新生成用的合成函数（测试里换成假的）：完整合成出来才返回 PCM，缺字返回 b""。"""
-    from . import discord_voice_sidecar
+    from ..voice import discord_voice_sidecar
     return await discord_voice_sidecar.regenerate_reply_pcm(text)
 
 
@@ -476,7 +476,7 @@ async def _regen_and_send(room, fid: str, text: str) -> None:  # noqa: ANN001
                         fid, len(text), time.monotonic() - t0)
             await loop.run_in_executor(None, note_unsynthesized, fid, text, "重新生成也没合成全")
             return
-        from . import discord_voice_sidecar
+        from ..voice import discord_voice_sidecar
         await loop.run_in_executor(None, discord_voice_sidecar._write_buf_file, fid, pcm)
         await loop.run_in_executor(None, clear_unsynthesized, fid)
         got = await loop.run_in_executor(None, load, "reply", fid)

@@ -651,7 +651,7 @@ class DingTalkChannel(Channel):
         """
         if getattr(self, "_restart_requested", False):
             return
-        from ..core import self_restart as _sr
+        from ..bot import self_restart as _sr
         state_dir = getattr(self, "_state_dir", None) or getattr(getattr(self, "_core", None), "_state_dir", None)
         if not _sr.pending(state_dir):
             return

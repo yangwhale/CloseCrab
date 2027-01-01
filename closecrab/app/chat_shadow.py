@@ -215,7 +215,7 @@ class AppChatShadow:
             # 最后一道闸：附件标记里的服务器路径（飞书 `[Attached …(saved at /tmp/…)]`）不进影子。
             # 正常路径上调用方已经换成「[图片]」并带了 atts，这里只兜漏网的。
             if "(saved at /" in text or "[Failed to download image:" in text:
-                from .app_files import scrub_markers
+                from .files import scrub_markers
                 text = scrub_markers(text)[0]
             if side not in SIDES:
                 _log.debug("影子：未知 side %r，按 bot 记", side)
@@ -458,7 +458,7 @@ class AppChatShadow:
         或 `(None, "not_found" / "not_bot" / "not_user")`。`side`：只许点哪一侧的行 —— App 点的是 bot 行（默认），
         bot 回点的是 user 行（`side="user"`，第二期 `<react/>`）。状态变了：这行挪到最后、拿新 seq（**ts 不变**，App 里位置不动），
         进待写批；没变（重复点）原样返回、不动 seq。"""
-        from .app_react import apply
+        from .react import apply
         now = self._clock()
         with self._lock:
             row = next((r for r in reversed(self._lines) if r["id"] == line_id), None)
@@ -534,7 +534,7 @@ class AppChatShadow:
                     if clean_ui is not None:
                         got[-1]["ui"] = clean_ui
                     if r.get("reactions"):
-                        from .app_react import clean as _clean_reactions
+                        from .react import clean as _clean_reactions
                         reactions = _clean_reactions(r.get("reactions"))
                         if reactions:
                             got[-1]["reactions"] = reactions
@@ -680,7 +680,7 @@ def _clean_quote(q) -> Optional[dict]:  # noqa: ANN001
     text 截 200 字。服务器路径一律不进。"""
     if not isinstance(q, dict):
         return None
-    from .app_quote import preview
+    from .quote import preview
     return preview(q)
 
 

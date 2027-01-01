@@ -342,7 +342,7 @@ def bot(tmp_path, monkeypatch):
     monkeypatch.setattr(J, "_WATCH_S", 0.1)
     monkeypatch.setattr(JS, "QUIET_S", 0.3)
     monkeypatch.setattr(TS, "_store", TS.TurnStepStore())
-    from closecrab.voice import bot_voice_client
+    from closecrab.bot import voice_client as bot_voice_client
     monkeypatch.setattr(bot_voice_client, "get_client", lambda: MagicMock())
     exe = tmp_path / "fake"
     head = f"MAIN, A, B = {MAIN!r}, {A!r}, {B!r}\n" + inspect.getsource(Log) + inspect.getsource(_spawn)

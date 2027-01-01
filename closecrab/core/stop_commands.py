@@ -2,7 +2,7 @@
 
 飞书 / Discord 用户**直接打字**发「停」时，channel 在消息处理层就拦下来：
 cancel pending input → `BotCore.interrupt_worker()` → 回「⏹ 已中断。」。
-BotCore（`bot.py`）、App 的按住说话（`voice/bot_voice_client.py`）、引用回复（`voice/app_quote.py`）
+BotCore（`bot.py`）、App 的按住说话（`bot/voice_client.py`）、引用回复（`app/quote.py`）
 都用这里的 `match()` 判整句急停词。
 
 ## 词表（跟 lk-gemini-agent `agent.py` 的 `_STOP_WORDS` 对拍）

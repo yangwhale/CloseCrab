@@ -62,7 +62,7 @@ def _restore_livekit_out(monkeypatch):
         if hasattr(M, name):
             monkeypatch.setattr(M, name, getattr(M, name))
     pending = bytes(M._pending)
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
     had_player = playback._player is not None
     yield
     M._pending[:] = pending

@@ -149,7 +149,7 @@ _ROOM_CONFIG_ALIASES = {
 # 新 bot 打开 LiveKit，最多一分钟后 App 里就出现；关掉就消失。
 #
 # 2026-12-12 起读的是 **LiveKit 自己的库 `livekit`** 的 `rooms/<房间名>`（各 bot 的语音客户端
-# 启动时登记、每分钟心跳，见 closecrab/voice/livekit_registry.py），**不再读 bot 主库**。
+# 启动时登记、每分钟心跳，见 closecrab/livekit/registry.py），**不再读 bot 主库**。
 # 这台机器的服务账号只被授权读 `livekit` 这一个库（IAM 条件锁 resource.name），
 # 主库里的渠道令牌和部署密钥它碰不到。
 #
@@ -166,7 +166,7 @@ _rooms_cache: list | None = None
 
 
 # 名片字段（2026-12-20，Chris 20:26 / 20:30）：bot 登记时从主库 `bots/{bot}` 抄进 `rooms/{room}`
-# （`closecrab/voice/bot_profile.py`），这里原样带给 App。这台机器仍然只读 `livekit` 库。
+# （`closecrab/app/profile.py`），这里原样带给 App。这台机器仍然只读 `livekit` 库。
 # 2026-12-31 加 `voice`：当前生效的 TTS 声音（主库 `tts.voice`，没有就退回旧字段），App 换声音用。
 # 2027-01-01 加 `lecture_media`：多媒体讲课模式开关（bool，缺省 true），App 顶栏/房间设置读取。
 PROFILE_FIELDS = ("display_name", "avatar", "voice", "lecture_media", "profile_rev")

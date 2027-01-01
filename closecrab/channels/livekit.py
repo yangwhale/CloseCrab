@@ -34,7 +34,7 @@
 
 ## 图片和文件（2026-12-14，App 附件第一期）
 
-    cc.file.up  字节流：一个附件（图 / 文件），落进附件仓库（`voice/app_files.py`），数据包 `cc.file.ack` 回执
+    cc.file.up  字节流：一个附件（图 / 文件），落进附件仓库（`app/files.py`），数据包 `cc.file.ack` 回执
     cc.post     RPC：「这几样 ＋ 这段字是一条消息」，等附件到齐（≤ 30 秒）后合成**一条**交给 BotCore
 
 bot 回复里的 `<send-file>` 由 BotCore 剥出来、调 `send_files` 推回 App（`ccf-` 一行 ＋ `cc.line.atts` ＋ 缩略图）。
@@ -47,13 +47,13 @@ bot 回复里的 `<send-file>` 由 BotCore 剥出来、调 `send_files` 推回 A
 后面、正文前面插一块 `[引用消息 · 你的回复]` ＋ `> ` 引用（跟飞书引用回复同一个格式）；引用文件 / 图片时插
 `[Attached …(saved at 绝对路径)]`，bot 能直接 Read。影子行带 `quote` 预览，别的 App 先收 `cc.line.quote`
 再收那行字。正文是急停词 / 口令 / 命令时整条不带引用（R11）。连上房间时写属性 `cc.caps = ["quote"]`，
-新 App 据此决定走结构化引用还是把引用折进正文（老服务端会悄悄丢掉不认识的字段）。纯逻辑在 `voice/app_quote.py`。
+新 App 据此决定走结构化引用还是把引用折进正文（老服务端会悄悄丢掉不认识的字段）。纯逻辑在 `app/quote.py`。
 
 ## 表情回应（2026-12-16，App 表情回应第一期，设计稿 App 仓库 `docs/quote-design.md` §13）
 
 RPC `cc.react {v, id, emoji, on}`：只给影子里 side=bot 的行点，一人多个不同表情、再点撤回。改的是影子行的
 `reactions`（新 seq、ts 不变），然后数据包 `cc.line.react`（整份状态）发给房间里所有 App。飞书原消息不同步。
-纯逻辑在 `voice/app_react.py`。
+纯逻辑在 `app/react.py`。
 
 第二期（12-16 16:02）：常用排的 7 个（`core/reactions.APP_TRIGGER`）点了以后开一轮 —— 同一条回复
 `app_react.DEBOUNCE_SEC` 秒内连点合并成一条 `[系统通知]`（语义文字跟飞书 reaction 同一张表），撤回不触发、
@@ -92,7 +92,8 @@ from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..speech.stt import archive_voice_corpus
-from ..voice import app_attention, app_audio, app_chat_shadow, app_files, app_quote, app_react, app_ui, livekit_out
+from ..app import attention as app_attention, history_audio as app_audio, chat_shadow as app_chat_shadow, files as app_files, quote as app_quote, react as app_react, card_push as app_ui
+from ..voice import livekit_out
 from ..core import app_queue, line_ids
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
@@ -237,7 +238,7 @@ def _voice_extmic(attrs) -> bool:  # noqa: ANN001
 
 def _say_extmic_hint(ack: str) -> str:
     """念一句短的（中间提示那一档，低优先级）。返回念的那句；被闸门挡下 / 没出口返回空串。"""
-    from ..voice.bot_voice_client import get_client
+    from ..bot.voice_client import get_client
     vc = get_client()
     ok, why = vc.hint_allowed()
     if not ok:
@@ -277,10 +278,10 @@ def _say_gesture_confirm(attrs) -> str:  # noqa: ANN001
 
 
 async def _say_understand_ack(text: str) -> None:
-    """转写出来后并行要一句理解复述（`voice/understand_ack.py`），回来了就按中间提示那一档念：
+    """转写出来后并行要一句理解复述（`app/understand_ack.py`），回来了就按中间提示那一档念：
     正式回复在播 / 在排队就丢，排着没念的被正式回复清掉，所以晚到不会撞上。三秒没回来不念。"""
     try:
-        from ..voice.understand_ack import understand
+        from ..app.understand_ack import understand
         ack = await understand(text)
         if ack:
             _say_extmic_hint(ack)

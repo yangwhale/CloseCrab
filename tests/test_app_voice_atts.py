@@ -27,8 +27,8 @@ sys.path.insert(0, ".")
 import pytest  # noqa: E402
 
 from closecrab.channels import livekit as L  # noqa: E402
-from closecrab.voice import app_files as AF  # noqa: E402
-from closecrab.voice import app_quote as Q  # noqa: E402
+from closecrab.app import files as AF  # noqa: E402
+from closecrab.app import quote as Q  # noqa: E402
 from _livekit_harness import GOOD, ByteReader, Env, FakeSTT  # noqa: E402
 from test_app_files import OTHER_APP, Reader, _jpeg, _no_path, room, shadow, store  # noqa: E402,F401
 

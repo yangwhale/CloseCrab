@@ -24,7 +24,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import playstate as PS  # noqa: E402
+from closecrab.playback import playstate as PS  # noqa: E402
 
 SEC = 48000 * 2 * 2
 FRAME_S = 0.004
@@ -146,8 +146,8 @@ def test_choose_mode(apps, got, sync, complete, avatar, want):
 def rig(monkeypatch, tmp_path):
     from closecrab.voice import discord_voice_sidecar as D
     from closecrab.voice import livekit_out as M
-    from closecrab.voice import playback as P
-    from closecrab.voice.player import Sink, UnifiedPlayer
+    from closecrab.playback import output as P
+    from closecrab.playback.player import Sink, UnifiedPlayer
 
     ev = []
     states = []
@@ -451,8 +451,8 @@ def test_state_is_published_on_livekit_topic(monkeypatch):
 def test_live_gate_ignores_local_state(monkeypatch):
     """LiveKit 音轨开关只看播放器：App 本地播（状态在放、播放器空着）时音轨照样关，不白发静音包。"""
     from closecrab.voice import livekit_out as M
-    from closecrab.voice import playback as P
-    from closecrab.voice.player import Sink, UnifiedPlayer
+    from closecrab.playback import output as P
+    from closecrab.playback.player import Sink, UnifiedPlayer
     pl = UnifiedPlayer([Sink(name="x", write=lambda b: None, online=lambda: True)], frame_interval_s=FRAME_S)
     monkeypatch.setattr(P, "_player", pl)
     PS.STATE.start("A", 1, PS.LOCAL, 10.0)
@@ -462,7 +462,7 @@ def test_live_gate_ignores_local_state(monkeypatch):
 
 def test_snapshot_op_marks_explicit_vs_reanchor():
     """2026-12-27：快照带 `op`，App 放本地缓存时据此只跟显式操作、不跟服务端对表。"""
-    from closecrab.voice.playstate import PlayState
+    from closecrab.playback.playstate import PlayState
     t = [1_000_000]
     ps = PlayState(clock=lambda: t[0])
     seen = []

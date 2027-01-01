@@ -48,7 +48,10 @@ import threading
 import time
 from datetime import timedelta
 
-from . import app_attention, app_audio, app_chat_shadow, avatar_link, bot_profile, livekit_registry, playstate
+from ..app import attention as app_attention, history_audio as app_audio, chat_shadow as app_chat_shadow, profile as bot_profile
+from . import avatar_link
+from ..livekit import registry as livekit_registry
+from ..playback import playstate
 
 log = logging.getLogger("closecrab.voice.livekit_out")
 #: 同一个 logger 的别名 —— `publish_reply_text` 的参数 `log`（日志 id）把模块名 `log` 遮住了。
@@ -573,7 +576,7 @@ def _still_playing() -> bool:
     也别因为一个异常让轨一直开着白发包。
     """
     try:
-        from . import playback
+        from ..playback import output as playback
         # 只看播放器本身（2026-12-15）：`playback.progress()` / `is_paused()` 现在会把 App 本地播的段
         # （服务端状态里在放、播放器不经手）也算进去，拿它判会让这条音轨在没声音时一直开着白发包。
         p = playback.player_progress()
@@ -732,7 +735,7 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
     Chris 12-15 11:50：「飞书那几个按钮做得跟 App 一样，用同样的 API 调同样的接口」。
     `seek` 收 `{sec}`（新 App）或比例 `{delta}`（老 App，-1..1）。client 每次现取，不在注册时捕获。
     """
-    from .bot_voice_client import get_client
+    from ..bot.voice_client import get_client
 
     def _reply(ok: bool, **extra) -> str:
         return _json.dumps({"ok": bool(ok), **extra})

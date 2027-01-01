@@ -132,7 +132,7 @@ STATE = Attention()
 
 def note(src: str, who: Optional[str] = None) -> None:
     """【任意线程】记一次用户操作并（限频地）广播。`who` 给了就只认 App 用户（机器参与者不算）。"""
-    from . import livekit_out
+    from ..voice import livekit_out
     if who is not None and not livekit_out._app_sender_ok(who):
         return
     if STATE.note(src):
@@ -140,7 +140,7 @@ def note(src: str, who: Optional[str] = None) -> None:
 
 
 def _schedule() -> None:
-    from . import livekit_out
+    from ..voice import livekit_out
     wait = STATE.plan()
     if wait is None:
         return
@@ -174,7 +174,7 @@ def register(room) -> None:  # noqa: ANN001
     """在房间连接上注册 `cc.attention`（`livekit_out._session` 每次连上调一次），并补写一次属性。"""
     async def _rpc(data) -> str:  # noqa: ANN001
         who = str(getattr(data, "caller_identity", "") or "")
-        from . import livekit_out
+        from ..voice import livekit_out
         if not livekit_out._app_sender_ok(who):
             return _json.dumps({"ok": False, "error": "not_app"})
         note("rpc", who)

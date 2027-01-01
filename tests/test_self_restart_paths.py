@@ -75,8 +75,8 @@ def test_marker只有一个写入方():
     """写 marker 的只该是 scripts/self-restart.py。channel 里若也有人写，
     消费顺序就没法推理了。
 
-    读取方 2026-12-15 从 feishu.py 挪到 core/self_restart.py（三个主通道共用）。"""
-    reader = source_of("closecrab.core.self_restart")
+    读取方 2026-12-15 从 feishu.py 挪到 bot/self_restart.py（三个主通道共用）。"""
+    reader = source_of("closecrab.bot.self_restart")
     assert '".self_restart"' in reader       # 读取方在
     assert 'write_text' not in reader.split('".self_restart"')[1][:200], \
         "读取方里出现了写 .self_restart 的代码"
@@ -175,7 +175,7 @@ def test_marker内容坏掉也要删也不能崩(tmp_path):
 
 def test_准备重启和重启完成飞书和App各一行(tmp_path, monkeypatch):
     from closecrab.channels.host import HostChannel
-    from closecrab.core import self_restart as sr
+    from closecrab.bot import self_restart as sr
     from closecrab.voice import livekit_out
     monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
     monkeypatch.setattr(sr, "code_version", lambda: "abc1234")
@@ -210,15 +210,15 @@ def test_冷却拒绝时不留重启完成标记(tmp_path):
 
 
 def test_重启完成那行的写法():
-    from closecrab.core.self_restart import done_text
+    from closecrab.bot.self_restart import done_text
     assert done_text({"ts": 100}, "61dc433", now=111.6) == "✅ 重启完成（断开 11 秒，版本 61dc433）"
     assert done_text({"ts": 100}, "", now=99999) == "✅ 重启完成"
     assert done_text({}, "61dc433") == "✅ 重启完成（版本 61dc433）"
 
 
 def test_正式回复在念或暂停着就不念重启状态(monkeypatch):
-    from closecrab.core import self_restart as sr
-    from closecrab.voice import bot_voice_client as bvc
+    from closecrab.bot import self_restart as sr
+    from closecrab.bot import voice_client as bvc
     said = []
     vc = type("VC", (), {"hint_allowed": lambda self: (allow[0], "x"), "say": lambda self, t, **k: said.append(t) or True})()
     monkeypatch.setattr(bvc, "get_client", lambda: vc)

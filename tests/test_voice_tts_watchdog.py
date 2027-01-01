@@ -25,7 +25,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import tts_pipeline as T  # noqa: E402
+from closecrab.playback import tts_pipeline as T  # noqa: E402
 from test_voice_reply_pipeline import side  # noqa: E402,F401  （fixture）
 
 SEC = T.BYTES_PER_SEC

@@ -25,7 +25,7 @@ import time
 
 import pytest
 
-from closecrab.core import self_restart as SR
+from closecrab.bot import self_restart as SR
 from closecrab.core.auth import Auth
 from closecrab.core.bot import BotCore
 from closecrab.core.session import SessionManager

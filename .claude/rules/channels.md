@@ -58,7 +58,7 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 
 ## 急停（打字 vs inbox）
 - 打字急停：各 channel 的 `_STOP_KEYWORDS` + `_extract_stop_and_rest()`，三份要一样（`tests/test_stop_commands.py` 会查）。
-  「停一下」「先停一下」**不进**急停表 —— 那是暂停播放（口令表在 `core/playback_intent.py`，执行在 `core/playback_commands.py`）。
+  「停一下」「先停一下」**不进**急停表 —— 那是暂停播放（口令表在 `core/playback_intent.py`，执行在 `bot/playback_commands.py`）。
 - inbox **不能急停**（2027-01-01 起）：inbox 的 `from` 是写入方自填的，以前认的 `<bot>-voice`
   谁都能冒充，已删。任何发件人（chris、`-voice`、别的 bot）的 inbox 消息一律按 bot 派活处理：
   贴 `[from: Inbox · <sender>]` 来源头、走 `BotCore.handle_message`（host `_execute_task`、discord `_on_inbox_message`

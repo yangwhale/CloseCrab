@@ -49,8 +49,8 @@ try:
 except ImportError:
     pass
 
-from . import playstate  # noqa: E402  服务端播放状态（所有设备跟它走，2026-12-15）
-from . import tts_pipeline  # noqa: E402  合成函数往流水线报进展 / 切批 / 断点（beat / plan / piece_done）
+from ..playback import playstate  # noqa: E402  服务端播放状态（所有设备跟它走，2026-12-15）
+from ..playback import tts_pipeline  # noqa: E402  合成函数往流水线报进展 / 切批 / 断点（beat / plan / piece_done）
 
 log = logging.getLogger("closecrab.discord_voice_sidecar")
 
@@ -2241,7 +2241,7 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     """
     import time as _time
     global _tts_interrupted
-    from . import playback
+    from ..playback import output as playback
     from ..speech.gemini_tts import normalize_tts_tags
 
     # 正式回复入队时已经交给合成流水线了（`_submit_reply_job`）：轮到它就按合成进度播（见 `_play_job`）。
@@ -2419,7 +2419,7 @@ async def _on_synth_done(job) -> None:  # noqa: ANN001
 def _get_pipeline():
     """【语音线程 loop 内】流水线单例。loop 换了（语音线程重启）就重建。"""
     global _pipeline, _pipeline_loop
-    from . import tts_pipeline
+    from ..playback import tts_pipeline
     loop = asyncio.get_running_loop()
     if _pipeline is None or _pipeline_loop is not loop:
         _pipeline = tts_pipeline.SynthPipeline(_synth_job_stream, on_done=_on_synth_done)
@@ -2430,7 +2430,7 @@ def _get_pipeline():
 def _submit_reply_job(text: str, fid: str, backend: str = ""):
     """【语音线程 loop 内】正式回复入队的那一刻开始合成。"""
     global _reply_seq
-    from . import tts_pipeline
+    from ..playback import tts_pipeline
     _reply_seq += 1
     job = tts_pipeline.SynthJob(fid, text, _reply_seq, backend)
     _get_pipeline().submit(job)
@@ -2474,7 +2474,8 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
     """
     import time as _time
     global _tts_active, _tts_interrupted
-    from . import livekit_out, playback
+    from . import livekit_out
+    from ..playback import output as playback
 
     global _current_reply_fid
     fid = job.fid
@@ -2681,7 +2682,8 @@ async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
     """
     import time as _time
     global _current_reply_fid, _tts_interrupted, _reply_seq
-    from . import livekit_out, playback
+    from . import livekit_out
+    from ..playback import output as playback
 
     job = _shelved_jobs.get(fid)
     if job is not None and not job.finished:
@@ -2806,7 +2808,7 @@ def request_replay(fid: str, pos: float = 0.0, *, queue: list[str] | None = None
     按顺序紧跟在 `fid` 之后入队，播完当前节自动顺播下一节，全端与锁屏耳机同步无竞态；
     若 `fid`（首项）或 `queue` 中某项缓存已过期/缺失，自动跳过坏项并继续播下一个有效段，全部不可用才返回 False。
     """
-    from . import playback
+    from ..playback import output as playback
     if not fid or not _FID_RE.match(fid):
         return False
     pos = max(0.0, float(pos or 0.0))
@@ -2924,7 +2926,8 @@ async def _finish_missing(job) -> tuple[int, bool]:  # noqa: ANN001
     **补不全就不推**（Chris 12-15 09:08「音频不完整，你推它干啥，不用推」）：App 上这段没有框，
     一眼就看得出这段有问题；只打一条 WARNING 写清断点、补了几轮、为什么补不全。
     返回 (补上的字节数, 补完没有)；被打断 / 跳过时「补完没有」为 False，调用方另外看那两个状态。"""
-    from . import livekit_out, playback
+    from . import livekit_out
+    from ..playback import output as playback
     fid = job.fid
     extra: list[bytes] = []
     text, start = job.missing_text, job.missing_from
@@ -2990,7 +2993,7 @@ def _note_unsynthesized(fid: str, text: str, why: str) -> None:
     if not fid or not text:
         return
     try:
-        from . import app_audio
+        from ..app import history_audio as app_audio
         app_audio.note_unsynthesized(fid, text, why)
     except Exception:
         log.warning("记没合成的回复失败 fid=%s", fid, exc_info=True)
@@ -3061,7 +3064,7 @@ def request_skip(fid: str = "", *, scope: str = "turn") -> bool:
     当前没有段在放（两段之间暂停着）：取消「下一段先停住」，下一段照常开播。
     `fid` 是排着还没轮到的段：轮到时跳过。都不是返回 False。
     """
-    from . import playback
+    from ..playback import output as playback
     playback.clear_hold_next()
     cur = _current_reply_fid
     fid = fid or cur
@@ -3086,7 +3089,7 @@ def request_skip(fid: str = "", *, scope: str = "turn") -> bool:
 
 def is_paused_for_user() -> bool:
     """【任意线程】此刻是不是「用户暂停着」：播放器停着、两段之间按过暂停、或 App 把当前段停着。"""
-    from . import playback
+    from ..playback import output as playback
     try:
         if playback.hold_next_pending() or (playback._player is not None and playback.is_paused()):  # noqa: SLF001
             return True
@@ -3121,7 +3124,7 @@ def user_returned(reason: str = "") -> bool:
     """
     if not is_paused_for_user():
         return False
-    from . import playback
+    from ..playback import output as playback
     kind = playstate.STATE.pause_kind()
     if kind == playstate.PTT:
         log.info("用户发了新消息（%s）：暂停是按住说话自动的，不动（松手照常继续）", reason or "?")
@@ -3252,7 +3255,7 @@ def _write_buf_file(fid: str, pcm: bytes) -> None:
         log.warning("回复音频落盘失败 fid=%s", fid, exc_info=True)
         return
     try:
-        from . import app_audio
+        from ..app import history_audio as app_audio
         app_audio.clear_unsynthesized(fid)      # 有完整音频了：不再是「没合成出来」
     except Exception:
         log.debug("清没合成的记录失败 fid=%s", fid, exc_info=True)
@@ -3262,7 +3265,7 @@ async def regenerate_reply_pcm(text: str) -> bytes:
     """【任意 loop】把一段回复现合成一遍（App 点「重新生成」，`app_audio.cc.audio.regen`），
     完整合成出来才返回 48k/立体声/s16 PCM，缺字返回 b""（缺字的不给，同 12-15「不完整不推」）。
     走跟正式回复一样的分批、并批、兜底；用一个不登记的流水线实例，不占正式回复的合成名额。"""
-    from . import tts_pipeline as _tp
+    from ..playback import tts_pipeline as _tp
     job = _tp.SynthJob("regen", text, 0, "")
     _tp.SynthPipeline(_synth_job_stream).run_now(job)
     await job.wait()
@@ -3650,7 +3653,7 @@ def interrupt_playback() -> None:
     global _tts_interrupted
     _tts_interrupted = True
     try:
-        from . import playback
+        from ..playback import output as playback
         playback.stop()
     except Exception:
         log.debug("停播放器失败", exc_info=True)
@@ -3702,7 +3705,7 @@ def _drain_speak_queue(reason: str = "") -> None:
 
 
 def _vc():
-    from .bot_voice_client import get_client
+    from ..bot.voice_client import get_client
     return get_client()
 
 

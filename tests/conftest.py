@@ -36,7 +36,7 @@ def _fresh_play_state():
     """服务端播放状态是全进程一份（`voice/playstate.STATE`）：每个测试从空白开始，别让上一个测试留下的「在放」
     把下一个测试的暂停判成「停住当前段」而不是「下一段先停住」。"""
     try:
-        from closecrab.voice import playstate
+        from closecrab.playback import playstate
     except Exception:  # noqa: BLE001
         yield
         return
@@ -47,7 +47,7 @@ def _fresh_play_state():
 
 @pytest.fixture(autouse=True)
 def _no_real_understand_ack(monkeypatch):
-    """测试里不许真调理解复述的模型（`voice/understand_ack.py`）：没 key 它直接返回空串。要测的用例自己设 key / 换函数。"""
+    """测试里不许真调理解复述的模型（`app/understand_ack.py`）：没 key 它直接返回空串。要测的用例自己设 key / 换函数。"""
     monkeypatch.delenv("LITELLM_KEY", raising=False)
     monkeypatch.delenv("LITELLM_MASTER_KEY", raising=False)
     yield
@@ -61,7 +61,7 @@ def _restore_voice_client_hook():
     后面的文件（讲课舞台、播放状态、自重启……）拿到一个早就没人管的假 Voice Client。
     autouse 最先建、最后拆：不管中间谁怎么换，用例结束一律还原成进来时的那个。"""
     try:
-        from closecrab.voice import bot_voice_client as B
+        from closecrab.bot import voice_client as B
     except Exception:  # noqa: BLE001
         yield
         return

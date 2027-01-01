@@ -118,7 +118,7 @@ def _install():
     saved = {n: (sys.modules.get(f"closecrab.voice.{n}", _MISSING), getattr(pkg, n, _MISSING))
              for n in _FAKED}
     DVS, ZSV, LKO = fake_modules()
-    from closecrab.voice import playback as _pb
+    from closecrab.playback import output as _pb
     playback = _pb
     return saved
 

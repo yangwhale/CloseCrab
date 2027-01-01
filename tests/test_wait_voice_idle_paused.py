@@ -16,8 +16,8 @@ SEC = 48000 * 2 * 2
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
     from closecrab.voice import discord_voice_sidecar as D
-    from closecrab.voice import playback as P
-    from closecrab.voice.player import Sink, UnifiedPlayer
+    from closecrab.playback import output as P
+    from closecrab.playback.player import Sink, UnifiedPlayer
 
     player = UnifiedPlayer([Sink(name="livekit", write=lambda pcm: None, online=lambda: True)],
                            buf_dir=str(tmp_path), frame_interval_s=0.004)

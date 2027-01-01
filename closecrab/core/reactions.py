@@ -35,7 +35,7 @@ from typing import Optional
 
 # ── 用户 → bot：语义 ────────────────────────────────────────────────────────
 
-# ── App 表情白名单（从 voice/app_react.py 下沉：parse() 要用 canonical，放上层会成环，docs/architecture.md R4）──
+# ── App 表情白名单（从 app/react.py 下沉：parse() 要用 canonical，放上层会成环，docs/architecture.md R4）──
 #: 常用 7 个（浮条那一排 / 卡片那一排）＋ 更多 12 个。两端同一张表（App `CCReactionRules`）。
 #: 第二期（12-16 16:02）把 ✅ 从网格提到常用排、排在 👍 后面：常用排正好 ＝ 会让 bot 开一轮的 7 个
 #: （`core/reactions.APP_TRIGGER`），网格里的只记录。没替换掉谁 —— Chris 点名的语义表里这 7 个都要。

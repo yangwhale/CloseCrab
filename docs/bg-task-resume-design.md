@@ -36,7 +36,7 @@ Chris 已定：
 | `agent_state.AgentState.tasks` | 给 App 大屏的实时任务快照（内存） | 不动；登记表是它的**持久化补充**，不是替代 |
 | `turn_steps.note_task_started` | 记 agentId → 派它的 Agent 调用；已经处理了「**重启后** SendMessage 恢复子 agent」这种情况 | 说明「重启后 SendMessage 续接」这条路代码侧已有铺垫（§5.3） |
 | CLI 会话目录 `~/.claude/projects/<cwd>/<session>/subagents/agent-<id>.jsonl` | 每个子 agent 的完整轨迹，**进程死了文件还在**；旁边 `agent-<id>.meta.json` 有 `toolUseId` / `description` / `requestShape:"background"`，新版 CLI 还有 `finished` | 子 agent 忘了上报时，从这里抠「最后几步」兜底（§7.1）。`finished` 字段只在部分 meta 里出现，**未见文档，不依赖** |
-| `.self_restart` → `.restart_greet` → `_post_restart_greet` | 自重启留言在重启后注入一轮合成消息（`core/self_restart.py`、`channels/feishu.py`） | 续接清单搭这条车（§5.2） |
+| `.self_restart` → `.restart_greet` → `_post_restart_greet` | 自重启留言在重启后注入一轮合成消息（`bot/self_restart.py`、`channels/feishu.py`） | 续接清单搭这条车（§5.2） |
 | `.dirty_restart` | 崩溃重启后下一条消息加前缀 | 崩溃重启同样要续接清单（§5.2） |
 | `watch-task.py` / `cron-tool.py` / `inbox-send.py --phase` / `feishu-notify.py` | 见 §8 分工 | 不重复造 |
 

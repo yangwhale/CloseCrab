@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App「引用」第一期（`voice/app_quote.py` ＋ `channels/livekit.py` ＋ 影子 `quote` 字段）。
+"""App「引用」第一期（`app/quote.py` ＋ `channels/livekit.py` ＋ 影子 `quote` 字段）。
 
 设计稿以 App 仓库 `docs/quote-design.md` 为准（R1–R16，Chris 12-15 23:25 拍板全按推荐）。要钉住的：
   1. 纯逻辑：`quote` 白名单、标题行（谁的什么）、截断 2000 → 前 1500 ＋ 后 400、`> ` 块、预览无路径、飞书回显行
@@ -23,10 +23,10 @@ sys.path.insert(0, ".")
 import pytest  # noqa: E402
 
 from closecrab.channels import livekit as L  # noqa: E402
-from closecrab.voice import app_audio  # noqa: E402
-from closecrab.voice import app_chat_shadow as S  # noqa: E402
-from closecrab.voice import app_files as AF  # noqa: E402
-from closecrab.voice import app_quote as Q  # noqa: E402
+from closecrab.app import history_audio as app_audio  # noqa: E402
+from closecrab.app import chat_shadow as S  # noqa: E402
+from closecrab.app import files as AF  # noqa: E402
+from closecrab.app import quote as Q  # noqa: E402
 from _livekit_harness import GOOD, ByteReader, Env, FakeSTT  # noqa: E402
 from test_app_files import (OTHER_APP, ATT1, Reader, _jpeg, _no_path,  # noqa: E402,F401
                             room, shadow, store)

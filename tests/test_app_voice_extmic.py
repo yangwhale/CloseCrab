@@ -56,7 +56,7 @@ def test_parse_flag():
 def _fake_understand(monkeypatch, reply="行，我看看明天天气。"):
     async def fake(text, **k):
         return reply
-    from closecrab.voice import understand_ack
+    from closecrab.app import understand_ack
     monkeypatch.setattr(understand_ack, "understand", fake)
 
 

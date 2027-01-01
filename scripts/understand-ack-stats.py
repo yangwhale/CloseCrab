@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""理解复述统计：读 ~/.closecrab/understand_ack.jsonl（closecrab/voice/understand_ack.py 每次写一行）。
+"""理解复述统计：读 ~/.closecrab/understand_ack.jsonl（closecrab/app/understand_ack.py 每次写一行）。
 
 报：总次数、主选（Sonnet 5.6）超时上限的次数与那几次的真实耗时、两边耗时中位 / 90 分位、各自用了几次。
 加 --pairs 逐条列出两边原文，人工比质量。

@@ -22,7 +22,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import playstate as PS  # noqa: E402
+from closecrab.playback import playstate as PS  # noqa: E402
 from test_voice_playback_entrypoints import _app_rpc  # noqa: E402
 from test_voice_playback_state import (  # noqa: E402,F401
     Run, _both_new_apps, _last, _old_segment, rig,
@@ -151,7 +151,7 @@ def test_every_rpc_logs_caller_and_version(rig, caplog):
 
 def test_feishu_and_app_resume_clear_the_same_way(rig):
     """飞书（不带身份）按继续 和 App 按继续，清账的效果一样。"""
-    from closecrab.voice.bot_voice_client import get_client
+    from closecrab.bot.voice_client import get_client
     for resumer in ("", PHONE):
         rig.M.forget_reply_acks()
         PS.STATE.reset()

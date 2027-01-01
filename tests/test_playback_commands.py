@@ -13,15 +13,15 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from closecrab.core import playback_commands as pc  # noqa: E402
-from closecrab.core.playback_commands import try_handle  # noqa: E402
+from closecrab.bot import playback_commands as pc  # noqa: E402
+from closecrab.bot.playback_commands import try_handle  # noqa: E402
 from closecrab.core.playback_intent import (  # noqa: E402
     ControlReply, is_control_reply, match, normalize,
 )
 
 
 class FakePlayback:
-    """模拟 closecrab.voice.playback 的模块接口。state: idle / playing / paused / done。"""
+    """模拟 closecrab.playback.output 的模块接口。state: idle / playing / paused / done。"""
 
     def __init__(self, state="playing", fid="abc123", started=True):
         self.state = state
@@ -78,7 +78,7 @@ class FakePlayback:
 
 def _with(fake):
     """口令查状态读 pc._playback()，执行动作走 BotVoiceClient.control —— 两个口子都换成假货。"""
-    from closecrab.voice.bot_voice_client import BotVoiceClient
+    from closecrab.bot.voice_client import BotVoiceClient
     pc._playback = lambda: fake
     client = BotVoiceClient("test")
     client._pb = lambda: fake
@@ -226,14 +226,14 @@ def test_control_reply_is_str():
 
 def test_real_playback_module_has_the_interface():
     """假播放器照着真模块的接口写；真模块改名了这里要先红。"""
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
     assert hasattr(playback, "_player")
     for name in ("pause", "resume", "replay", "seek", "progress", "is_paused"):
         assert callable(getattr(playback, name)), name
 
 
 def test_real_playback_not_instantiated_by_lookup():
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
     saved = pc._playback
     try:
         pc._playback = lambda: playback

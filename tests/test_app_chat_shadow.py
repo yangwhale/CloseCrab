@@ -24,7 +24,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import app_chat_shadow as S  # noqa: E402
+from closecrab.app import chat_shadow as S  # noqa: E402
 
 
 # ── 假 Firestore（只实现影子用到的那几个调用） ─────────────────────────────

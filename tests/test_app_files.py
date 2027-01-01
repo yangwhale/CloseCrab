@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App 收发图片和文件（第一期，`voice/app_files.py` ＋ `channels/livekit.py` ＋ `core/send_file.py`）。
+"""App 收发图片和文件（第一期，`app/files.py` ＋ `channels/livekit.py` ＋ `core/send_file.py`）。
 
 协议以 App 仓库 `docs/attachments-design.md` 为准。要钉住的：
   1. 上传 `cc.file.up`：大小上限（图 20 MB / 文件 50 MB）、读完再丢、发送方校验、重传幂等、ack 载荷
@@ -27,8 +27,8 @@ import pytest  # noqa: E402
 
 from closecrab.channels import livekit as L  # noqa: E402
 from closecrab.core import send_file as SF  # noqa: E402
-from closecrab.voice import app_chat_shadow as S  # noqa: E402
-from closecrab.voice import app_files as AF  # noqa: E402
+from closecrab.app import chat_shadow as S  # noqa: E402
+from closecrab.app import files as AF  # noqa: E402
 from closecrab.voice import livekit_out as LO  # noqa: E402
 from _livekit_harness import GOOD, Env  # noqa: E402
 
@@ -591,7 +591,7 @@ def test_show_card_hides_sent_notice_all_ends_and_keeps_plain(store, room, shado
         assert out2 == "📎 已发到 App：fig.png"
         assert out4 == "📎 已发到 App：fig.png"
     finally:
-        from closecrab.voice import app_ui
+        from closecrab.app import card_push as app_ui
         app_ui.flush_pending_for_tests()
         env.close()
         reset_store_for_tests(None)

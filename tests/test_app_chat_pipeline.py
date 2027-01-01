@@ -25,7 +25,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from test_app_chat_shadow import _shadow  # noqa: E402
-from closecrab.voice import app_chat_shadow as S  # noqa: E402
+from closecrab.app import chat_shadow as S  # noqa: E402
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 仓库根
 
@@ -162,7 +162,7 @@ def test_guard_no_millisecond_only_ids():
             for n, line in enumerate(open(path, encoding="utf-8"), 1):
                 if bad.search(line) and "secrets.token_hex" not in line and "def new_line_body" not in line:
                     hits.append(f"{os.path.relpath(path, HERE)}:{n}")
-    allowed = {"closecrab/voice/app_chat_shadow.py"}
+    allowed = {"closecrab/app/chat_shadow.py"}
     hits = [h for h in hits if h.split(":")[0] not in allowed]
     assert not hits, hits
 
@@ -324,7 +324,7 @@ def test_voice_line_get_pending_while_receiving_and_resend_dedup(monkeypatch):
     import threading
     import types
     from closecrab.channels import livekit as L
-    from closecrab.voice import app_quote
+    from closecrab.app import quote as app_quote
     from _livekit_harness import GOOD, ByteReader, Env
 
     sh, _ = _shadow()
@@ -379,7 +379,7 @@ def test_requeue_and_line_resubmit_rpc(monkeypatch):
     import types
     from closecrab.channels import livekit as L
     from closecrab.core import app_queue as Q
-    from closecrab.voice import app_quote
+    from closecrab.app import quote as app_quote
     from _livekit_harness import GOOD, ByteReader, Env
 
     Q.reset()

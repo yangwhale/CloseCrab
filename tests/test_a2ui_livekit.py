@@ -21,7 +21,7 @@ pytest.importorskip("a2ui.builder")
 
 from closecrab.ui import confirm  # noqa: E402
 from closecrab.ui.store import SurfaceStore, reset_store_for_tests  # noqa: E402
-from closecrab.voice import app_chat_shadow as S, app_quote, app_ui  # noqa: E402
+from closecrab.app import chat_shadow as S, quote as app_quote, card_push as app_ui  # noqa: E402
 from _livekit_harness import GOOD, Env  # noqa: E402
 from test_app_files import OTHER_APP, room, shadow  # noqa: E402,F401
 from test_app_chat_shadow import FakeDB  # noqa: E402

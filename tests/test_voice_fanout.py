@@ -69,7 +69,7 @@ _PATCHED = {
 
 @pytest.fixture(autouse=True)
 def _restore_outlets(monkeypatch):
-    from closecrab.voice import playback
+    from closecrab.playback import output as playback
     had_player = playback._player is not None
     for mod, names in _PATCHED.items():
         for n in names:
