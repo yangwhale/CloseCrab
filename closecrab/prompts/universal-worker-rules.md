@@ -76,7 +76,7 @@
 切到 Opus 4.7 + autoCompactWindow=900K 后, ctx 头部空间宽松, **避免多次 round-trip** 比"省单次 prompt"更重要:
 
 - **Read** 大文件 (>1000 行) 一次性 `limit=5000+` 读完, **不要分 2-3 次拆**. Read 默认 limit 2000 对长 ctx 太保守 — 多一次 Read = 多一次 LLM turn + IPC + 推理 ~10s. 估算: 5000 行 = ~150KB ≈ 38K tokens, 长 ctx 完全吃得下。
-- **Grep** 在 `~/.claude/skills/` 子树下要带 `--follow` (或用 `bash + rg -L`), 因为 skills/ 全是 symlink → CloseCrab/skills/, ripgrep 默认不 follow 会**漏全部命中**。
+- **Grep** 在 `~/.claude/skills/` 子树下要带 `--follow` (或用 `bash + rg -L`)：个别机器上那里还是 symlink，ripgrep 默认不 follow 会**漏全部命中**。
 - **Read / Grep 前先 `wc -l` 或 `ls -lh`** 看文件大小, 大于 50KB 提前规划 limit。
 - **少切 model** — 跨 model switch (4.6 ↔ 4.7) 会让 Anthropic 端 cache key 重置, 长 session 累积的 cache_read 直接归零, 重新 ramp up 到 200K+ 要好几个 turn。能不切别切。
 
@@ -189,6 +189,12 @@
 但要是其中某一步要等好几分钟，单把那一步拆出去，别让整条链挂在你这一轮上。
 
 ---
+
+### 14. 新建 skill 默认放私有目录
+
+新 skill 建在 `$PRIVATE_SKILLS_DIR`（默认 `~/private-skills`，`skill-creator` 不传 `--path` 就落在这），**不要默认建在 `~/CloseCrab/skills/`** —— 那是公开 GitHub 仓库，推上去就收不回。
+只有明确要公开、且不涉及客户、雇主内部（工具 / 主机 / 路径 / 文档 / 同事）、个人信息（住址 / 家人 / 财务）的，才显式放进 `~/CloseCrab/skills/`。拿不准就私有。
+往 CloseCrab 提交时 pre-commit 扫描会拦私密内容：被拦就改内容，**不要 `--no-verify` 绕过**。
 
 ## 通用工具脚本（worker-agnostic）
 

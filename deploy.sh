@@ -920,6 +920,12 @@ install_cc() {
     chmod +x ~/.claude/scripts/*.sh 2>/dev/null || true
     # imagen-generate.sh 已移至 skills/imagen-generator/scripts/，不再需要额外拷贝
     echo "  Scripts 部署完成 ($(ls ~/.claude/scripts/ | wc -l) 个)"
+    # 本仓库是公开的：装 pre-commit 钩子，提交前扫凭据和私密词（scripts/precommit-scan.py）。
+    # 失败只告警，不阻断部署。
+    if [[ -x "$SCRIPT_DIR/scripts/install-git-hooks.sh" ]]; then
+        "$SCRIPT_DIR/scripts/install-git-hooks.sh" | sed 's/^/  /' \
+            || echo "  ⚠️  git 钩子安装失败（不影响部署），可手动跑 scripts/install-git-hooks.sh"
+    fi
 
     # ----------------------------------------------------------------
     # 6. Auto Memory 同步（从 private repo）

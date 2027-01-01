@@ -192,7 +192,7 @@ FAKE_GH = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" * 2
 FAKE_SK = "sk-ant-" + "x9" * 20
 FAKE_AWS = "AKIA" + "ABCDEFGHIJ012345"
 FAKE_GOOG = "AIza" + "S" * 35
-FAKE_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl"
+FAKE_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl"  # precommit: allow
 
 
 @pytest.mark.parametrize("raw,gone", [
@@ -210,8 +210,8 @@ FAKE_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF
     ("aws " + FAKE_AWS, FAKE_AWS),
     ("g=" + FAKE_GOOG, FAKE_GOOG),
     ("jwt " + FAKE_JWT, FAKE_JWT),
-    ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----",
-     "b3BlbnNzaC1rZXktdjEAAAAA"),
+    ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----",  # precommit: allow
+     "b3BlbnNzaC1rZXktdjEAAAAA"),  # precommit: allow
 ])
 def test_redact_patterns(raw, gone):
     out = D.redact(raw)

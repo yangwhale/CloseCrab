@@ -265,8 +265,18 @@ When creating a new skill from scratch, always run the `init_skill.py` script. T
 Usage:
 
 ```bash
+scripts/init_skill.py <skill-name>                       # default: $PRIVATE_SKILLS_DIR (~/private-skills)
 scripts/init_skill.py <skill-name> --path <output-directory>
 ```
+
+**Where the skill goes (CloseCrab):** the default is the private skills dir
+`$PRIVATE_SKILLS_DIR` (default `~/private-skills`), which is never committed to
+the public repo. Pass `--path ~/CloseCrab/skills` only when the skill is meant
+to be public **and** contains nothing about customers, employer-internal tools /
+hosts / paths / docs, colleagues, or personal life (addresses, family, finances).
+When unsure, keep it private — CloseCrab is a public GitHub repo and its history
+can't be cleaned once pushed. Either way, add the name to the matching allowlist
+(public `config/skill-allowlist.txt` or `$PRIVATE_SKILLS_DIR/allowlist.txt`).
 
 The script:
 

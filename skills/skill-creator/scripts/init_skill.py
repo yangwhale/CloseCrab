@@ -3,16 +3,27 @@
 Skill Initializer - Creates a new skill from template
 
 Usage:
-    init_skill.py <skill-name> --path <path>
+    init_skill.py <skill-name> [--path <path>]
+
+Default location is the PRIVATE skills dir: $PRIVATE_SKILLS_DIR (default
+~/private-skills). CloseCrab's skills/ is a public repo, so a skill only goes
+there when you pass it explicitly AND it contains nothing customer-, employer-
+internal- or personal.
 
 Examples:
-    init_skill.py my-new-skill --path skills/public
-    init_skill.py my-api-helper --path skills/private
+    init_skill.py my-new-skill                        # -> $PRIVATE_SKILLS_DIR/my-new-skill
+    init_skill.py my-public-helper --path ~/CloseCrab/skills   # public, explicit
     init_skill.py custom-skill --path /custom/location
 """
 
+import os
 import sys
 from pathlib import Path
+
+
+def default_skill_path():
+    """Private skills dir: $PRIVATE_SKILLS_DIR, else ~/private-skills."""
+    return os.path.expanduser(os.environ.get("PRIVATE_SKILLS_DIR") or "~/private-skills")
 
 
 SKILL_TEMPLATE = """---
@@ -271,21 +282,35 @@ def init_skill(skill_name, path):
 
 
 def main():
-    if len(sys.argv) < 4 or sys.argv[2] != '--path':
-        print("Usage: init_skill.py <skill-name> --path <path>")
+    args = sys.argv[1:]
+    path = None
+    if "--path" in args:
+        i = args.index("--path")
+        if i + 1 >= len(args):
+            args = []  # fall through to usage
+        else:
+            path = args[i + 1]
+            del args[i:i + 2]
+    if len(args) != 1:
+        print("Usage: init_skill.py <skill-name> [--path <path>]")
+        print(f"\nDefault path: $PRIVATE_SKILLS_DIR (now: {default_skill_path()})")
+        print("Public skills (~/CloseCrab/skills) must be passed explicitly with --path.")
         print("\nSkill name requirements:")
         print("  - Kebab-case identifier (e.g., 'my-data-analyzer')")
         print("  - Lowercase letters, digits, and hyphens only")
         print("  - Max 64 characters")
         print("  - Must match directory name exactly")
         print("\nExamples:")
-        print("  init_skill.py my-new-skill --path skills/public")
-        print("  init_skill.py my-api-helper --path skills/private")
-        print("  init_skill.py custom-skill --path /custom/location")
+        print("  init_skill.py my-new-skill")
+        print("  init_skill.py my-public-helper --path ~/CloseCrab/skills")
         sys.exit(1)
 
-    skill_name = sys.argv[1]
-    path = sys.argv[3]
+    skill_name = args[0]
+    if path is None:
+        path = default_skill_path()
+        print(f"ℹ️  No --path given: creating in the PRIVATE skills dir ({path}).")
+    else:
+        path = os.path.expanduser(path)
 
     print(f"🚀 Initializing skill: {skill_name}")
     print(f"   Location: {path}")

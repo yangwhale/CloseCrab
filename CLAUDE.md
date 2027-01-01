@@ -209,6 +209,10 @@ Wiki 路径 `~/my-wiki-v2/`，在线地址由 `WIKI_URL` 配置。**主动识别
 - **Channel 开发** → 必读 `.claude/rules/channels.md`（三平台同步、`_format_interactive_prompt`、ExitPlanMode/AskUserQuestion）
 - **Worker 开发** → 必读 `.claude/rules/workers.md`（4 种 worker 的 IPC/ACP/MCP/事件/retry）
 - **Skills 系统** → 必读 `.claude/rules/skills.md`；新建 skill **必须**用 `skill-creator`，不要手动建文件
+- **新 skill 默认建在私有目录 `$PRIVATE_SKILLS_DIR`（默认 `~/private-skills`）**，不是本仓库的 `skills/`
+  （`skill-creator` 不传 `--path` 就落在那里）。只有明确要公开、且内容不涉及客户、雇主内部（工具 / 主机 /
+  路径 / 文档 / 同事）和个人信息（住址 / 家人 / 财务）的，才显式放进 `skills/`。拿不准就放私有 ——
+  **本仓库是公开的，推上去的历史清不干净**（以前 bot 把新 skill 顺手建在 `skills/` 提交，客户资料和住址就这样进了公开历史）
 
 ## 重要约束
 - **不要修改 `.env`** — deploy.sh 生成，手动改会被覆盖
@@ -216,6 +220,11 @@ Wiki 路径 `~/my-wiki-v2/`，在线地址由 `WIKI_URL` 配置。**主动识别
 - **deploy.sh 修改后** — 至少在一台 VM 上测 `./deploy.sh --cc-only` 通过
 - **Firestore schema 变更** — 考虑已部署 bot 的向后兼容
 - 退出码约定、不 commit secrets 见上文对应章节
+- **提交前扫描钩子**：`scripts/install-git-hooks.sh`（deploy.sh 第 5 步自动装，幂等）装 `pre-commit` →
+  `scripts/precommit-scan.py`，扫暂存区新增行：通用规则（凭据格式、服务账号邮箱、内网 IP、高熵串；门牌地址只告警）
+  ＋ 本机私有词表 `~/private-skills/precommit-denylist.txt`（`CLOSECRAB_PRECOMMIT_DENYLIST` 覆盖；词表本身绝不进任何仓库）。
+  误报在行尾加 `# precommit: allow`；`git commit --no-verify` 会跳过全部检查，**慎用**。被拦先改内容（环境变量 / 占位符 / 挪私有目录），别绕。
+  `--all-files` 可扫整个仓库
 
 ## 部署拓扑
 每 bot 独立机器（GCE VM / GKE Pod / gLinux），`git clone` + `deploy.sh`。升级：`git pull` → 重启进程（kill run.sh PID 或 `/restart`）。GKE Pod 必须挂载 SA key 访问 Firestore（Workload Identity 对 Firestore 不生效）。
