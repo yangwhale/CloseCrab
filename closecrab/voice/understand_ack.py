@@ -33,7 +33,6 @@ log = logging.getLogger("closecrab.voice.understand_ack")
 
 PRIMARY = os.environ.get("CLOSECRAB_ACK_MODEL", "claude-sonnet-5-6")
 BACKUP = os.environ.get("CLOSECRAB_ACK_BACKUP_MODEL", "gemini-3-flash-preview")
-PROJECT = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID") or os.environ.get("GOOGLE_CLOUD_PROJECT") or "[REDACTED]"
 LOCATION = "global"
 LOG_PATH = os.path.expanduser(os.environ.get("CLOSECRAB_ACK_LOG", "~/.closecrab/understand_ack.jsonl"))
 TIMEOUT_S = 3.0      # 念不念的上限
@@ -68,7 +67,8 @@ def _gemini_client():
     global _gemini
     if _gemini is None:
         from google import genai
-        _gemini = genai.Client(vertexai=True, project=PROJECT, location=LOCATION)
+        from ..utils.gcp_env import vertex_project
+        _gemini = genai.Client(vertexai=True, project=vertex_project(), location=LOCATION)
     return _gemini
 
 

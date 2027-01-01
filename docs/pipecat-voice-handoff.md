@@ -199,7 +199,7 @@ Vertex AI (location="global", ADC) ──► 失败 fallback ──► Gemini AP
 - Vertex AI 走用户的 GCP quota，无需额外 API key
 - `location="global"` 是 Vertex 的"全球路由 endpoint"，preview 模型只在这里可用
 - ADC 来自 `gcloud auth application-default login`（you@example.com user creds）
-- 项目 `[REDACTED]`（metadata SA 项目）
+- 项目 `<your-project>`（metadata SA 项目）
 
 ### 自定义适配器原因
 
@@ -223,7 +223,7 @@ Pipecat 自带的 `pipecat.services.google.tts.GeminiTTSService` 走的是 **Clo
 
 ### 仓库位置
 
-`[REDACTED]/pipecat-mcp-server/`（直接 clone 到 home，不放子目录）
+`/home/<user>/pipecat-mcp-server/`（直接 clone 到 home，不放子目录）
 
 ### 关键文件
 
@@ -255,9 +255,9 @@ Description=Pipecat MCP Server (voice IO for Claude Code)
 After=network-online.target
 
 [Service]
-WorkingDirectory=[REDACTED]/pipecat-mcp-server
-ExecStart=[REDACTED]/pipecat-mcp-server/.venv/bin/pipecat-mcp-server
-Environment=GOOGLE_CLOUD_PROJECT=[REDACTED]
+WorkingDirectory=/home/<user>/pipecat-mcp-server
+ExecStart=/home/<user>/pipecat-mcp-server/.venv/bin/pipecat-mcp-server
+Environment=GOOGLE_CLOUD_PROJECT=<your-project>
 Environment=DAILY_API_KEY=...
 Environment=DAILY_ROOM_URL=https://....daily.co/...
 Restart=on-failure

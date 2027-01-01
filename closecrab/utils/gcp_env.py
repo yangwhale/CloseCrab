@@ -7,7 +7,8 @@ in code. Every value comes from the machine:
   2. the bootstrap ``.env`` written by deploy.sh (``KEY=VALUE`` or
      ``export KEY=VALUE`` lines). Looked up at ``$CLOSECRAB_ENV_FILE``,
      then the repo root, then ``~/CloseCrab/.env``
-  3. for ``gcs_bucket()`` only: Firestore ``config/global.gcs_bucket``
+  3. for ``gcs_bucket()`` / ``vertex_project()``: Firestore ``config/global``
+     (``gcs_bucket`` / ``gcp_project``)
 
 If none of them has it, a ``RuntimeError`` says which variable to set.
 
@@ -96,13 +97,34 @@ def firestore_database() -> str:
     return require("FIRESTORE_DATABASE", what="Firestore database")
 
 
+_VERTEX_VARS = ("ANTHROPIC_VERTEX_PROJECT_ID", "GOOGLE_CLOUD_PROJECT",
+                "GOOGLE_VERTEX_PROJECT", "GCLOUD_PROJECT")
+
+
+def _global_config_value(key: str) -> str:
+    """Firestore config/global.<key>, '' on any failure."""
+    try:
+        doc = firestore_client().collection("config").document("global").get()
+        return str(((doc.to_dict() or {}).get(key) or "") if doc.exists else "").strip()
+    except Exception as e:  # noqa: BLE001 - caller raises the clear error
+        log.warning("config/global.%s lookup failed: %s", key, e)
+        return ""
+
+
 def vertex_project() -> str:
-    """GCP project for Vertex AI calls (Claude on Vertex, Gemini, TTS ...)."""
-    return require(
-        "ANTHROPIC_VERTEX_PROJECT_ID", "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_VERTEX_PROJECT", "GCLOUD_PROJECT",
-        what="Vertex AI project",
-    )
+    """GCP project for Vertex AI calls (Claude on Vertex, Gemini, TTS ...).
+
+    env / .env (ANTHROPIC_VERTEX_PROJECT_ID, GOOGLE_CLOUD_PROJECT, ...) first,
+    then Firestore config/global.gcp_project. Call it lazily (not at import
+    time): main.py may fill GOOGLE_CLOUD_PROJECT after modules are imported.
+    """
+    val = lookup(*_VERTEX_VARS) or _global_config_value("gcp_project")
+    if not val:
+        raise RuntimeError(
+            "Vertex AI project is not configured: set ANTHROPIC_VERTEX_PROJECT_ID or "
+            "GOOGLE_CLOUD_PROJECT, or gcp_project in Firestore config/global"
+        )
+    return val
 
 
 def firestore_client(database: str | None = None):
@@ -114,14 +136,7 @@ def firestore_client(database: str | None = None):
 
 def gcs_bucket() -> str:
     """Bucket name without ``gs://``. Env/.env first, then config/global."""
-    val = lookup("GCS_BUCKET")
-    if not val:
-        try:
-            doc = firestore_client().collection("config").document("global").get()
-            val = ((doc.to_dict() or {}).get("gcs_bucket") or "") if doc.exists else ""
-        except Exception as e:  # noqa: BLE001 - fall through to the clear error
-            log.warning("config/global.gcs_bucket lookup failed: %s", e)
-            val = ""
+    val = lookup("GCS_BUCKET") or _global_config_value("gcs_bucket")
     val = val.strip()
     if val.startswith("gs://"):
         val = val[len("gs://"):]

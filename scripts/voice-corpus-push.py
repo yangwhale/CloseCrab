@@ -162,7 +162,7 @@ def asr_gemini(wav: str, model: str, api_key: str) -> str:
     return (r.text or "").strip()
 
 
-# **chirp_3 已经不能用了**，2026-09-12 实测（project [REDACTED]）：
+# **chirp_3 已经不能用了**，2026-09-12 实测（bot 用的 Vertex 项目）：
 #     asia-southeast1 chirp_3 → 403 "no longer generally available"（批量与流式同报）
 #     us-central1 / global    → 400 "model does not exist in the location"
 # 能跑通普通话的只剩 chirp_2（asia-southeast1 与 us-central1 都行，输出一致）。

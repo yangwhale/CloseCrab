@@ -52,7 +52,6 @@ except ImportError:
 
 MODEL = os.environ.get("SUBAGENT_MODEL", "claude-opus-4-7@default")
 REGION = os.environ.get("CLOUD_ML_REGION", "global")
-PROJECT = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID", "[REDACTED]")
 MAX_TOOL_ROUNDS = int(os.environ.get("SUBAGENT_MAX_ROUNDS", "8"))
 MAX_TASKS = int(os.environ.get("SUBAGENT_MAX_TASKS", "8"))
 
@@ -167,7 +166,9 @@ async def main_async(tasks: list[dict[str, str]]) -> dict:
     if len(tasks) > MAX_TASKS:
         return {"error": f"too many tasks ({len(tasks)} > {MAX_TASKS})"}
 
-    client = AsyncAnthropicVertex(project_id=PROJECT, region=REGION)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from closecrab.utils.gcp_env import vertex_project
+    client = AsyncAnthropicVertex(project_id=vertex_project(), region=REGION)
     t0 = time.time_ns()
     results = await asyncio.gather(
         *[run_one_agent(client, t["label"], t["prompt"]) for t in tasks],

@@ -1037,13 +1037,6 @@ with open(path) as f:
     cfg = json.load(f)
 cfg.setdefault('mcpServers', {})
 changed = False
-# Remove deprecated NotebookLM-API (gLinux-only)
-if 'NotebookLM-API' in cfg['mcpServers']:
-    cmd = cfg['mcpServers']['NotebookLM-API'].get('command', '')
-    if '[REDACTED]' in cmd:
-        del cfg['mcpServers']['NotebookLM-API']
-        print('  [gemini] Removed gLinux-only NotebookLM-API MCP')
-        changed = True
 # jina-ai MCP (Gemini CLI still uses stdio; remote MCP not supported in Gemini CLI ACP)
 jina_key = os.environ.get('JINA_API_KEY', '')
 if 'jina-ai' not in cfg['mcpServers'] and jina_key:
@@ -1328,8 +1321,11 @@ with open(path, 'w') as f:
                 # envsubst SHELL-FORMAT: 只替换指定 3 个 vars, 否则 envsubst 会把
                 # JSON 的 "$schema" 字段当 shell var 替换成空 string -> Kilo 报
                 # "Configuration is invalid: Unrecognized key:" (因为 $schema 变成 "")
+                # 项目不写死（公开仓库）：环境变量 → .env → Firestore config/global.gcp_project
+                _kilo_proj="${ANTHROPIC_VERTEX_PROJECT_ID:-$(PYTHONPATH="$SCRIPT_DIR" python3 -W ignore -m closecrab.utils.gcp_env vertex_project 2>/dev/null)}"
+                [[ -n "$_kilo_proj" ]] || echo "  ⚠️ 不知道 Vertex 项目（设 ANTHROPIC_VERTEX_PROJECT_ID），kilo.json 里的 project 会是空的"
                 HOME="$HOME" \
-                ANTHROPIC_VERTEX_PROJECT_ID="${ANTHROPIC_VERTEX_PROJECT_ID:-[REDACTED]}" \
+                ANTHROPIC_VERTEX_PROJECT_ID="$_kilo_proj" \
                 JINA_API_KEY="${JINA_API_KEY:-}" \
                 envsubst '${HOME} ${ANTHROPIC_VERTEX_PROJECT_ID} ${JINA_API_KEY}' < "$SCRIPT_DIR/config/kilo.json" > "$HOME/.config/kilo/kilo.json"
                 echo "  已生成 ~/.config/kilo/kilo.json (provider=google-vertex-anthropic + jina/wiki MCP)"
