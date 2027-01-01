@@ -204,9 +204,8 @@ class BotCore:
         self._claude_proxy_url = claude_proxy_url
 
         # user_key -> Worker (any of: ClaudeCodeWorker, GeminiACPWorker,
-        # KiloWorker, OpenClawWorker — see _create_worker for the dispatch).
-        # Note: workers/gemini_cli.py exists in the tree but is dead code —
-        # no longer imported here; safe to delete in a future cleanup PR.
+        # JetskiACPWorker, AgyACPWorker, KiloWorker, DSHWorker, OpenClawWorker
+        # — see _create_worker for the dispatch).
         self._workers: dict[str, Worker] = {}
         #: user_key -> (摘要, 推荐答案, 按钮字)。这一轮 bot 举手且带了推荐答案时记下，
         #: 让 channel 在发完正文之后补一张带按钮的卡（飞书，`pop_pending_ask`）。每轮结尾覆盖。

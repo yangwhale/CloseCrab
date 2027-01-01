@@ -62,9 +62,9 @@ CloseCrab 把 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实�
 |---|---|---|
 | **入口** | `closecrab/main.py` | CLI 解析、配置加载、system prompt 构造、TTS 音色加载、信号处理 |
 | **核心** | `closecrab/core/bot.py` | BotCore：消息路由、per-user worker、Firestore 日志、急刹车 |
-| **Channels (4)** | `closecrab/channels/` | `host.py`（主通道，所有 bot 共用的主处理流程；原名 `feishu.py`，旧名留了兼容壳）· `feishu_streaming_card.py` · `discord.py` · `dingtalk.py` · `web.py`（**不是平台适配器**，自建 aiohttp 请求–响应入口，出站文本走 `sanitize_outbound()`） |
-| **Workers (5 active)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `dsh_worker.py`（`gemini_cli.py` 是死代码，见 `core/bot.py:91`） |
-| **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、三个哑出口）· `discord_voice_sidecar.py`（直播流 + DAVE E2EE）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `zello_voice_sidecar.py`（PTT）· `gemini_live_bridge.py`（Gemini Live 双向流桥）· `instant_ack.py` / `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `personas/`（语音助理人格）· `web/`（自带网页语音端 + Live2D） |
+| **Channels (4)** | `closecrab/channels/` | `host.py`（主通道，所有 bot 共用的主处理流程；原名 `feishu.py`，旧名留了兼容壳）· `discord.py` · `dingtalk.py` · `web.py`（**不是平台适配器**，自建 aiohttp 请求–响应入口，出站文本走 `sanitize_outbound()`） |
+| **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
+| **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、三个哑出口）· `discord_voice_sidecar.py`（直播流 + DAVE E2EE）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `zello_voice_sidecar.py`（PTT）· `instant_ack.py` / `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/`（自带网页语音端 + Live2D） |
 | **STT** | `closecrab/utils/stt.py` | Gemini → Chirp2 → Whisper fallback 链 |
 | **Inbox** | `closecrab/utils/firestore_inbox.py` | Bot 间实时消息（Firestore `on_snapshot`） |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | 单例 daemon 30s tick，定时任务与长跑盯梢共用一条时间线 |

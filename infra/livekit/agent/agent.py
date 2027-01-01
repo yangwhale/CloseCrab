@@ -493,8 +493,8 @@ async def write_file(path: str, content: str) -> str:
 # 记得住跨天的事 —— 全在本体那边。没有这条通道，助手只能说「这个你去飞书
 # 跟它说」，等于把用户从语音里赶出去，那整条语音链路就白搭了。
 #
-# 抄的是 `closecrab/voice/gemini_live_bridge.py` 的 `_ask_owner`（Discord /
-# 飞书那条语音路），连同它踩过的坑一起抄：
+# 抄的是原 `closecrab/voice/gemini_live_bridge.py` 的 `_ask_owner`（Discord /
+# 飞书那条语音路；该文件 2027-01-01 已随语音桥删除，见 git 历史），连同它踩过的坑一起抄：
 #
 # 1. **fire-and-forget，绝不等结果。** Gemini 3.1 Live 的 function calling 是
 #    同步的 —— 从模型发起调用到我们回 tool response，用户那头**完全静音**。
