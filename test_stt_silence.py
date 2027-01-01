@@ -242,7 +242,7 @@ def test_gemini_prompt_and_none_text():
 
 
 def test_feishu_voice_message_uses_checked():
-    src = open("closecrab/channels/feishu.py", encoding="utf-8").read()
+    src = open("closecrab/channels/host.py", encoding="utf-8").read()
     seg = src[src.index("async def _process_audio"):src.index("def _archive_voice_corpus")]
     assert "self._stt.transcribe_checked" in seg and 'if status == "no_voice":' in seg
     assert "if voice_text is None:" in src and "没听到声音" in src

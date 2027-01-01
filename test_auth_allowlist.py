@@ -140,8 +140,8 @@ def test_dingtalk_allowlist_and_allow_all():
 
 
 def _feishu(allowed, allow_all=False):
-    from closecrab.channels.feishu import FeishuChannel
-    ch = FeishuChannel.__new__(FeishuChannel)
+    from closecrab.channels.host import HostChannel
+    ch = HostChannel.__new__(HostChannel)
     ch._allowed_open_ids = allowed
     ch._allow_all = allow_all
     return ch

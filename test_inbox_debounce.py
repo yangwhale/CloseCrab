@@ -14,10 +14,10 @@ import asyncio
 
 import pytest
 
-from closecrab.channels.feishu import FeishuChannel
+from closecrab.channels.host import HostChannel
 from closecrab.utils.inbound_debouncer import InboundDebouncer
 
-_should = FeishuChannel._should_debounce_inbox
+_should = HostChannel._should_debounce_inbox
 
 
 def item(**kw):
@@ -91,7 +91,7 @@ def test_three_simultaneous_tasks_become_one_flush():
 
         d = InboundDebouncer(
             debounce_s=0.15,
-            build_key=FeishuChannel._inbox_debounce_key,
+            build_key=HostChannel._inbox_debounce_key,
             on_flush=lambda items: flushes.append(items) or asyncio.sleep(0),
         )
         for i in range(3):
@@ -112,7 +112,7 @@ def test_phase_messages_are_not_batched_together():
         flushes = []
         d = InboundDebouncer(
             debounce_s=0.15,
-            build_key=FeishuChannel._inbox_debounce_key,
+            build_key=HostChannel._inbox_debounce_key,
             on_flush=lambda items: flushes.append(items) or asyncio.sleep(0),
         )
         await d.enqueue(item(phase="progress", record_id="p1"))
@@ -141,7 +141,7 @@ def test_passthrough_must_not_drag_buffered_tasks_along():
         flushes = []
         d = InboundDebouncer(
             debounce_s=0.3,
-            build_key=FeishuChannel._inbox_debounce_key,
+            build_key=HostChannel._inbox_debounce_key,
             on_flush=lambda items: flushes.append(items) or asyncio.sleep(0),
         )
         # 先攒两条独立任务（还在窗口内，没到 flush 时间）

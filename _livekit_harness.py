@@ -1,7 +1,7 @@
 """App（LiveKit 通道）测试共用的假环境。不是测试文件（不以 test_ 开头）。
 
 真东西：`LiveKitChannel`、`BotCore.submit_from_channel / notify_session / session_key`、
-`FeishuChannel` 的 `session_owner / show_user_message / show_notice / host_turn`。
+`HostChannel` 的 `session_owner / show_user_message / show_notice / host_turn`。
 假东西：读流的 reader、STT、飞书的网络出口（send_message / inject_synthetic_text 只记账）、
 BotCore 的 handle_message（不起 worker）。
 
@@ -15,7 +15,7 @@ import time
 import types
 
 from closecrab.channels import livekit as L
-from closecrab.channels.feishu import FeishuChannel
+from closecrab.channels.host import HostChannel
 from closecrab.core.auth import Auth
 from closecrab.core.bot import BotCore
 from closecrab.core.session import SessionManager
@@ -23,8 +23,8 @@ from closecrab.core.session import SessionManager
 GOOD = "voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"
 
 
-class FakeFeishu(FeishuChannel):
-    """真的 FeishuChannel 方法（会话挂多通道那几个），网络出口全换成记账。"""
+class FakeFeishu(HostChannel):
+    """真的 HostChannel 方法（会话挂多通道那几个），网络出口全换成记账。"""
 
     def __init__(self, open_id="ou_chris", chat_id="oc_p2p", echo_fails=False):  # noqa: D401
         self._allowed_open_ids = {open_id} if open_id else set()

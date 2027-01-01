@@ -49,9 +49,9 @@ def _write_marker(d: pathlib.Path, note: str = "接着干") -> None:
 
 
 def _feishu(state: pathlib.Path, *, boot_ago: float, user_chats=None, allowed=()):
-    """不起 lark / WebSocket 的真 FeishuChannel：只填自重启那几步用到的字段。"""
-    from closecrab.channels.feishu import FeishuChannel
-    ch = FeishuChannel.__new__(FeishuChannel)
+    """不起 lark / WebSocket 的真 HostChannel：只填自重启那几步用到的字段。"""
+    from closecrab.channels.host import HostChannel
+    ch = HostChannel.__new__(HostChannel)
     ch._state_path = state
     ch._boot_time = time.time() - boot_ago
     ch._restart_requested = False

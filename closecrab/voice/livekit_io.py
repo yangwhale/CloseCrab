@@ -77,7 +77,7 @@ from .gemini_stt import GeminiSTT
 from .gemini_tts import GeminiTTS, CloudStreamingTTS
 
 if TYPE_CHECKING:
-    from ..channels.feishu import FeishuChannel
+    from ..channels.host import HostChannel
 
 log = logging.getLogger("closecrab.voice.livekit_io")
 
@@ -612,7 +612,7 @@ class CloseCrabLLM(llm.LLM):
 
     def __init__(
         self,
-        feishu_channel: "FeishuChannel",
+        feishu_channel: "HostChannel",
         feishu_loop: asyncio.AbstractEventLoop,
         open_id: str,
         batch_debounce: float = 0.0,
@@ -1174,7 +1174,7 @@ async def _voice_entrypoint(ctx: JobContext):
 
 
 class LiveKitVoiceIO:
-    """LiveKit voice IO 主入口,挂在 FeishuChannel 旁边。
+    """LiveKit voice IO 主入口,挂在 HostChannel（主通道）旁边。
 
     职责:
       1. 启动 LiveKit Worker (注册到 livekit-server)
@@ -1182,7 +1182,7 @@ class LiveKitVoiceIO:
       3. 提供 /voice JWT 签发逻辑
 
     Args:
-        feishu_channel: FeishuChannel 实例 (反向写 voice 状态)
+        feishu_channel: HostChannel（主通道，原名 FeishuChannel）实例 (反向写 voice 状态)
         lk_url: LiveKit signaling URL (wss://...)
         lk_api_key: LiveKit API key
         lk_api_secret: LiveKit API secret
@@ -1191,7 +1191,7 @@ class LiveKitVoiceIO:
 
     def __init__(
         self,
-        feishu_channel: "FeishuChannel",
+        feishu_channel: "HostChannel",
         bot_name: str,
         lk_url: str,
         lk_api_key: str,

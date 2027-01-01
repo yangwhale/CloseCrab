@@ -106,7 +106,7 @@ def _resolve_config(bot_name: str) -> dict:
         # Lark 专属
         "_lark_app_id": cfg.get("_lark_app_id", ""),
         "_lark_app_secret": cfg.get("_lark_app_secret", ""),
-        # 飞书专属
+        # 主通道（host，原名 feishu）专属
         "app_id": cfg.get("app_id", ""),
         "app_secret": cfg.get("app_secret", ""),
         "allowed_open_ids": set(str(x) for x in cfg.get("allowed_open_ids", [])),
@@ -128,6 +128,9 @@ def _resolve_config(bot_name: str) -> dict:
         "gbrain_index": cfg.get("gbrain_index") or {},
         # 飞书收发开关（缺省 on）。见 channels/feishu_link.py
         "feishu_link": cfg.get("feishu_link"),
+        # 主通道配置读自 channels.host 还是旧的 channels.feishu（utils/host_config.py）；
+        # HostChannel 运行中回写（voice_mode_users）写回同一段
+        "host_section": cfg.get("host_section"),
     }
 
 
@@ -182,9 +185,14 @@ def build_system_prompt(
             统一在 "## 交互模式" 段定义, 通过 user message 的 [channel: voice]
             标记触发, 不再按 livekit_enabled 注入独立段)。参数保留以兼容调用方。
         worker_type: Worker 类型 ("claude" 或 "gemini")。Gemini worker 注入额外行为指导。
+        channel_type: 主通道传 "feishu"（内部标记，见 utils/host_config.HOST_CHANNEL_TYPE）；
+            传 "host" 也认，等同 "feishu"。
     """
+    from .utils.host_config import HOST_CHANNEL_TYPE
+    if channel_type == "host":
+        channel_type = HOST_CHANNEL_TYPE
     if channel_type in ("feishu", "lark"):
-        from .channels.feishu import load_feishu_style
+        from .channels.host import load_feishu_style
         channel_style = load_feishu_style()
         platform = "Lark" if channel_type == "lark" else "飞书"
     elif channel_type == "dingtalk":
@@ -795,7 +803,9 @@ def main():
 
     # 根据 channel 类型实例化 Channel
     if channel_type in ("feishu", "lark"):
-        from .channels.feishu import FeishuChannel
+        # 主通道（host，原名 feishu）。active_channel 写 "host" 或 "feishu" 都到这里
+        # （config_store 把两者统一成内部标记 "feishu"）
+        from .channels.host import HostChannel
         from .channels.feishu_link import parse as _parse_feishu_link
         import lark_oapi as _lark
 
@@ -812,7 +822,7 @@ def main():
             log.error(f"{channel_type} app_id/app_secret not set for '{bot_name}'! Check Firestore config.")
             sys.exit(1)
 
-        channel = FeishuChannel(
+        channel = HostChannel(
             app_id=app_id,
             app_secret=app_secret,
             core=core,
@@ -829,6 +839,8 @@ def main():
             domain=domain,
             livekit_config=livekit_cfg if livekit_enabled else None,
             feishu_link=_parse_feishu_link(cfg.get("feishu_link")),
+            # lark 沿用旧行为：回写落在 channels.feishu
+            config_section=cfg.get("host_section") or "feishu",
         )
     elif channel_type == "dingtalk":
         from .channels.dingtalk import DingTalkChannel
@@ -860,9 +872,9 @@ def main():
             state_dir=cfg["state_dir"],
         )
     elif channel_type == "livekit":
-        # 2027-01-01 取消：只开 App 的 bot 也走飞书共用流程（active_channel=feishu ＋ feishu_link=off），
+        # 2027-01-01 取消：只开 App 的 bot 也走主通道（active_channel=host ＋ feishu_link=off），
         # 跟其他 bot 一条路。本地套件 `local-stack.sh up` 会自动迁移。
-        log.error(f"'{bot_name}' 的 active_channel=livekit 已取消：改成 feishu 并设 feishu_link=off"
+        log.error(f"'{bot_name}' 的 active_channel=livekit 已取消：改成 host（旧名 feishu 也行）并设 feishu_link=off"
                   "（本地套件跑一次 scripts/local-stack.sh up 会自动迁移）")
         sys.exit(1)
     else:

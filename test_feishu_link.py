@@ -5,12 +5,12 @@
   1. 配置解析：字段缺省 / "on" / 不认识的值 → on（老 bot 行为不变）；"off" → off
   2. 替身客户端：写操作「成功但跳过」（带占位 message_id / file_key），读操作返回失败，GET 的 request 算读；
      异步版返回协程；全程不出网
-  3. FeishuChannel：off 时 `_client` 是替身、不建 lark.Client；`_send_text` / `_send_card` / `_reply_text` /
+  3. HostChannel：off 时 `_client` 是替身、不建 lark.Client；`_send_text` / `_send_card` / `_reply_text` /
      reaction / notify 的 `send_text` 都不报错；on 时 `_client` 仍是真 lark.Client
   4. run()：off 时不建 ws client、不起 `feishu-ws` 线程、不问 bot info，主循环照常跑、能正常收尾；
      on 时照旧起 `feishu-ws`
   5. feishu-notify.py：off 且没 bot 接手 → 不直发，打印「feishu_link=off，未发送」
-  6. 接线：config_store / main.py 白名单都带 feishu_link，main.py 把它传给 FeishuChannel
+  6. 接线：config_store / main.py 白名单都带 feishu_link，main.py 把它传给 HostChannel
 
 跑法：`python3 -m pytest -q test_feishu_link.py`。不连 Firestore、不调飞书。
 """
@@ -25,7 +25,7 @@ sys.path.insert(0, ".")
 import pytest  # noqa: E402
 
 from closecrab.channels import feishu_link as FL  # noqa: E402
-from closecrab.channels import feishu as F  # noqa: E402
+from closecrab.channels import host as F  # noqa: E402
 
 
 # ── 1. 配置解析 ──────────────────────────────────────────────────────────
@@ -98,7 +98,7 @@ def test_feishu_notify_send_text_ok_with_off_client():
     assert FN.send_text(FL.make_client("bunny"), "ou_x", "open_id", "| a |\n|---|\n| 1 |") is None
 
 
-# ── 3. FeishuChannel 构造与出站 ─────────────────────────────────────────
+# ── 3. HostChannel 构造与出站 ─────────────────────────────────────────
 
 class _Core:
     def __init__(self):
@@ -117,11 +117,11 @@ class _Core:
 
 @pytest.fixture
 def no_firestore(monkeypatch):
-    monkeypatch.setattr(F.FeishuChannel, "_load_voice_mode_users", lambda self: set())
+    monkeypatch.setattr(F.HostChannel, "_load_voice_mode_users", lambda self: set())
 
 
 def _make(feishu_link, tmp_path, core=None):
-    return F.FeishuChannel(app_id="cli_x", app_secret="s", core=core or _Core(), bot_name="t",
+    return F.HostChannel(app_id="cli_x", app_secret="s", core=core or _Core(), bot_name="t",
                            state_dir=str(tmp_path), feishu_link=feishu_link)
 
 
@@ -138,7 +138,7 @@ def test_channel_off_uses_stub_client(no_firestore, tmp_path, monkeypatch):
 
 
 def test_channel_default_is_on(no_firestore, tmp_path):
-    ch = F.FeishuChannel(app_id="cli_x", app_secret="s", core=_Core(), bot_name="t",
+    ch = F.HostChannel(app_id="cli_x", app_secret="s", core=_Core(), bot_name="t",
                          state_dir=str(tmp_path))
     assert ch._feishu_link is True
     assert isinstance(ch._client, F.lark.Client)

@@ -13,7 +13,7 @@
 """
 import io, re, sys, types
 
-SRC = "closecrab/channels/feishu.py"
+SRC = "closecrab/channels/host.py"
 src = io.open(SRC, encoding="utf-8").read()
 m = re.search(r'^def should_barge_in\(.*?(?=\n\S)', src, re.S | re.M)
 assert m, "should_barge_in 不见了 —— 是不是被改名或内联回去了？"

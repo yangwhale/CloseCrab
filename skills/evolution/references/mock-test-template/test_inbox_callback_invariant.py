@@ -81,9 +81,9 @@ UNKNOWN_TOOL_INFO = {
 
 @pytest.fixture
 def feishu_channel():
-    """Build a minimal FeishuChannel just for _make_input_callback."""
-    from closecrab.channels import feishu as f
-    ch = f.FeishuChannel.__new__(f.FeishuChannel)
+    """Build a minimal HostChannel just for _make_input_callback."""
+    from closecrab.channels import host as f
+    ch = f.HostChannel.__new__(f.HostChannel)
     # 只塞 _make_input_callback 需要的最小状态
     ch._pending_input = {}
     ch._last_interactive_card = {}

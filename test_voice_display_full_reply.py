@@ -62,7 +62,7 @@ def test_display_keeps_code_table_link_in_voice_mode():
 
 def test_display_same_as_feishu_card_text():
     raw = "正文\n\n<voice-summary>[happily] 搞定</voice-summary>\n<voice-file>/tmp/a.ogg</voice-file>"
-    # 飞书卡片：先剥 voice-file 再拆 voice-summary（feishu.py 回复收尾那两行）
+    # 飞书卡片：先剥 voice-file 再拆 voice-summary（host.py 回复收尾那两行）
     t, _ = S.extract_voice_file(raw)
     t, _ = S.extract_voice_summary(t)
     for mode in (S.SPEECH_VOICE, S.SPEECH_SUMMARY):

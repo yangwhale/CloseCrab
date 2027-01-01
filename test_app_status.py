@@ -74,8 +74,8 @@ def test_unlisted_gemini_names_stay_short():
 
 
 def test_feishu_footer_uses_shared_worker_table():
-    from closecrab.channels.feishu import FeishuChannel
-    card = FeishuChannel._build_progress_card(
+    from closecrab.channels.host import HostChannel
+    card = HostChannel._build_progress_card(
         None, "x", [], elapsed=5,
         usage={"usage_pct": 74, "turns": 40, "worker_type": "kilo", "backbone_model": "claude-opus-5-5"})
     note = card["elements"][-1]["elements"][0]["content"]

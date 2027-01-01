@@ -102,12 +102,12 @@ def test_card_view_follows_state():
 # ── ② 各入口都改服务端状态：版本号涨、广播、App 收到同一份 ─────────────────────
 
 class CardFeishu:
-    """真的 FeishuChannel 语音卡片那几个方法；网络出口换成记账。"""
+    """真的 HostChannel 语音卡片那几个方法；网络出口换成记账。"""
 
     def __new__(cls):
-        from closecrab.channels.feishu import FeishuChannel
+        from closecrab.channels.host import HostChannel
 
-        class _F(FeishuChannel):
+        class _F(HostChannel):
             def __init__(self):
                 self._loop = None
                 self._voice_cards = {}
@@ -357,8 +357,8 @@ def test_feishu_card_follows_state_changes_from_app(rig, monkeypatch):
 
 
 def test_real_card_builder_icon_and_buttons():
-    from closecrab.channels.feishu import FeishuChannel
-    f = FeishuChannel.__new__(FeishuChannel)
+    from closecrab.channels.host import HostChannel
+    f = HostChannel.__new__(HostChannel)
     c = f._build_voice_control_card("ou", "oc", fid="A", progress_note="3/9s", playing=True)
     acts = c["elements"][0]["actions"]
     assert [a["text"]["content"] for a in acts] == ["⏸", "⏪", "⏩", "🔁", "⏭"]
@@ -372,7 +372,7 @@ def test_no_entry_bypasses_the_single_rpc_entry():
     import re
     bad = re.compile(r"\b(get_player\(\)\.(pause|resume|seek|replay)|playback\.(pause|resume|seek|replay|seek_seconds|stop)\(|"
                      r"request_replay\(|request_skip\(|\.control\()")
-    for path in ("closecrab/channels/feishu.py", "closecrab/core/playback_commands.py"):
+    for path in ("closecrab/channels/host.py", "closecrab/core/playback_commands.py"):
         src = open(path, encoding="utf-8").read()
         hits = [m.group(0) for m in bad.finditer(src)]
         assert not hits, f"{path} 绕开了 BotVoiceClient.rpc：{hits}"

@@ -284,7 +284,7 @@ def test_stt_wiring():
     src = open("closecrab/channels/livekit.py", encoding="utf-8").read()
     seg = src[src.index("async def _transcribe"):src.index("async def _voice_to_bot")]
     assert "self._stt.transcribe_checked" in seg and "archive_voice_corpus" in seg
-    fsrc = open("closecrab/channels/feishu.py", encoding="utf-8").read()
+    fsrc = open("closecrab/channels/host.py", encoding="utf-8").read()
     assert "async def transcribe_audio_file" not in fsrc       # 不再借飞书的 STT
     # 飞书那边：voice=True 记 id；处理时强制语音、不套第二层头
     assert "self._voice_injected_ids.add(synthetic_id)" in fsrc

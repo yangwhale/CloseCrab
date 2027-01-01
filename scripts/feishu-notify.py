@@ -57,8 +57,15 @@ def _load_bot(bot: str) -> dict:
     return doc.to_dict() or {}
 
 
+def _host_cfg(bot_doc: dict) -> dict:
+    """主通道配置：channels.host 优先、没有再读旧的 channels.feishu（closecrab/utils/host_config.py）。"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from closecrab.utils.host_config import host_channel_config
+    return host_channel_config(bot_doc)[1]
+
+
 def _load_cfg(bot: str) -> dict:
-    return _load_bot(bot).get("channels", {}).get("feishu", {})
+    return _host_cfg(_load_bot(bot))
 
 
 def _audio_duration_ms(path: str) -> int:
@@ -78,7 +85,7 @@ def _audio_duration_ms(path: str) -> int:
 def _send_voice(client, target: str, id_type: str, path: str) -> None:
     """上传 opus → 拿 file_key → 发 audio 消息。
 
-    跟 channels/feishu.py 的 `_tts_and_send_one` 是同一条路径。两个地方都做了
+    跟 channels/host.py 的 `_tts_and_send_one` 是同一条路径。两个地方都做了
     一遍是因为本脚本**不进 bot 进程**（就是它存在的理由），没法复用那个 Channel
     实例。改一边记得看另一边。
     """
@@ -135,7 +142,7 @@ def main() -> None:
             "请传 --bot <name>，或在调用处设置 BOT_NAME。"
         )
     bot_doc = _load_bot(args.bot)
-    cfg = bot_doc.get("channels", {}).get("feishu", {})
+    cfg = _host_cfg(bot_doc)
     target = args.to
     if not target:
         users = cfg.get("voice_mode_users") or []

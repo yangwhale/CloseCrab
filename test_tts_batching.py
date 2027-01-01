@@ -246,7 +246,7 @@ with tempfile.TemporaryDirectory() as td:
 # ── 进度显示：总长未知时不许编分母 ──────────────────────────────────
 print("\n── 进度文案：生成中不显示假分母 ──")
 
-fsrc = io.open("closecrab/channels/feishu.py", encoding="utf-8").read()
+fsrc = io.open("closecrab/channels/host.py", encoding="utf-8").read()
 _m = re.search(r"^    def _fmt_progress_note\(.*?\n(?=    (?:@|def |async def ))",
                fsrc, re.M | re.S)
 assert _m, "_fmt_progress_note 不见了"
@@ -407,7 +407,7 @@ if _m:
 # 调用点也要钉住 —— 函数还在但没人调等于没修
 # 2026-12-15 起自重启逻辑收进 core/self_restart.py（三个主通道共用）：
 # 飞书 _check_self_restart → consume_marker → _wait_voice_idle → get_client().wait_idle。
-fsrc2 = io.open("closecrab/channels/feishu.py", encoding="utf-8").read()
+fsrc2 = io.open("closecrab/channels/host.py", encoding="utf-8").read()
 ssrc = io.open("closecrab/core/self_restart.py", encoding="utf-8").read()
 _m = re.search(r"def _check_self_restart\(.*?\n(?=    (?:async )?def )", fsrc2, re.S)
 check("⭐ _check_self_restart 交给 consume_marker",

@@ -449,7 +449,7 @@ def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
     还是正常飞书，App 侧均收到 `ccm-` 文字回执气泡（写影子＋实时推），且绝不触发 TTS；
     飞书主人私聊直接发的 `/lstatus` 亦同步镜像回执到 App。
     """
-    from closecrab.channels import feishu as F
+    from closecrab.channels import host as F
     from closecrab.channels import livekit as L
     from closecrab.core import app_queue as AQ
     from closecrab.core.auth import Auth
@@ -473,16 +473,16 @@ def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
         core._db = _FakeBotsDB({"ui_card_sync": True, "lecture_media": True})
 
         feishu_sent: list[tuple[str, str]] = []
-        orig_load_vm = F.FeishuChannel._load_voice_mode_users
-        F.FeishuChannel._load_voice_mode_users = lambda self: set()
+        orig_load_vm = F.HostChannel._load_voice_mode_users
+        F.HostChannel._load_voice_mode_users = lambda self: set()
         try:
-            fch = F.FeishuChannel(
+            fch = F.HostChannel(
                 app_id="a", app_secret="b", core=core, allowed_open_ids={OWNER},
                 state_dir=str(tmp_path / f"f_{feishu_link}"), stt_engine=FakeSTT(),
                 feishu_link=feishu_link,
             )
         finally:
-            F.FeishuChannel._load_voice_mode_users = orig_load_vm
+            F.HostChannel._load_voice_mode_users = orig_load_vm
 
         fch._user_chats = {OWNER: CHAT}
         fch._ready, fch._bot_open_id = True, "ou_bot"

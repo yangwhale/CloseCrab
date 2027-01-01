@@ -1,6 +1,6 @@
 """Discord 语音小尾巴 (voice-only sidecar)。
 
-用途：当 bot 的 active_channel 是飞书时，仍想借用 Discord 的语音输出能力。
+用途：当 bot 的 active_channel 是主通道（host，旧名 feishu）时，仍想借用 Discord 的语音输出能力。
 这个 sidecar 维持 Discord gateway 连接、**自动常驻**一个固定语音频道，并把
 飞书对话的口语回复 (voice-summary) 镜像念到该频道——用户进频道就能听。
 
@@ -342,7 +342,7 @@ _listen_vc = None           # 当前收音的 voice client
 # 飞书 channel 启动时调 set_feishu_bridge() 把自己 + loop + Chris open_id 注册进来。
 # 有这三样 → _start_agent_session 拼完整三阶段 (STT→CloseCrabLLM→GeminiTTS),
 # Discord 麦克风进、喇叭出, 大脑还是飞书 worker; 没有 → 回落 STT-only (只发文字)。
-_feishu_ref = None          # FeishuChannel 实例
+_feishu_ref = None          # HostChannel（主通道，原名 FeishuChannel）实例
 _feishu_loop = None         # 飞书 event loop (CloseCrabLLM 跨 loop 调 worker 用)
 _feishu_open_id = ""        # Chris 的飞书 open_id
 _feishu_chat_id = ""        # Chris 的飞书 p2p chat_id (oc_ 开头, 发卡片/语音用)

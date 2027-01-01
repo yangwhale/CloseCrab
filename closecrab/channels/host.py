@@ -14,7 +14,7 @@
 
 """Host channel（主通道）—— 所有 bot 共用的主处理流程。
 
-原名 feishu（`channels/feishu.py` / `HostChannel`），2027-01-01 改名；
+原名 feishu（`channels/feishu.py` / `FeishuChannel`），2027-01-01 改名；
 `closecrab.channels.feishu` 留了兼容壳，`active_channel: feishu` 仍兼容（见 utils/config_store.py）。
 收消息、防抖、语音模式名单、主人会话 user_chats、收件箱、斜杠命令、看门狗、
 接 App 消息的 host_turn 都在这里。真正连飞书（lark WebSocket ＋ 飞书出站）那部分

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FeishuChannel card rendering tests (pure data, no async).
+"""HostChannel card rendering tests (pure data, no async).
 
 Tests _build_ask_question_card multi/single dispatch.
 Run: python3 test_feishu_card.py
@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from closecrab.channels.feishu import FeishuChannel
+from closecrab.channels.host import HostChannel
 
 RESULTS = []
 
@@ -32,7 +32,7 @@ def test_single_select_renders_buttons():
         "question": "同意吗",
         "options": [{"label": "同意"}, {"label": "拒绝"}],
     }]}
-    card = FeishuChannel._build_ask_question_card(None, inp)
+    card = HostChannel._build_ask_question_card(None, inp)
     tags = _tags(card)
     has_action = "action" in tags
     hint = card["elements"][-1]["elements"][0]["content"]
@@ -55,7 +55,7 @@ def test_multi_select_no_buttons():
             {"label": "C", "description": "选项 C"},
         ],
     }]}
-    card = FeishuChannel._build_ask_question_card(None, inp)
+    card = HostChannel._build_ask_question_card(None, inp)
     tags = _tags(card)
     has_action = "action" in tags
     hint = card["elements"][-1]["elements"][0]["content"]
@@ -84,7 +84,7 @@ def test_multi_select_title_marker():
         {"question": "Q1", "multiSelect": True, "options": [{"label": "x"}]},
         {"question": "Q2", "options": [{"label": "y"}]},
     ]}
-    card = FeishuChannel._build_ask_question_card(None, inp)
+    card = HostChannel._build_ask_question_card(None, inp)
     # elements: [Q1 title div, Q1 options div, Q2 title div, Q2 action, hr, note]
     q1_title = card["elements"][0]["text"]["content"]
     q2_title = card["elements"][2]["text"]["content"]
@@ -102,7 +102,7 @@ def test_mixed_questions_hint_is_multi():
         {"question": "single", "options": [{"label": "a"}]},
         {"question": "multi", "multiSelect": True, "options": [{"label": "b"}]},
     ]}
-    card = FeishuChannel._build_ask_question_card(None, inp)
+    card = HostChannel._build_ask_question_card(None, inp)
     hint = card["elements"][-1]["elements"][0]["content"]
     ok = "多选" in hint
     record(
@@ -115,7 +115,7 @@ def test_mixed_questions_hint_is_multi():
 def test_empty_options_no_action_no_crash():
     """Question with no options: don't render action, don't crash."""
     inp = {"questions": [{"question": "Open-ended?", "options": []}]}
-    card = FeishuChannel._build_ask_question_card(None, inp)
+    card = HostChannel._build_ask_question_card(None, inp)
     tags = _tags(card)
     ok = "action" not in tags and tags[0] == "div"
     record(
@@ -131,7 +131,7 @@ def test_multiselect_default_false():
         "question": "缺省字段",
         "options": [{"label": "a"}, {"label": "b"}],
     }]}
-    card = FeishuChannel._build_ask_question_card(None, inp)
+    card = HostChannel._build_ask_question_card(None, inp)
     tags = _tags(card)
     ok = "action" in tags
     record(
@@ -144,7 +144,7 @@ def test_multiselect_default_false():
 def test_card_header_and_template():
     """Card always has orange header with confirmation title."""
     inp = {"questions": [{"question": "Q", "options": [{"label": "x"}]}]}
-    card = FeishuChannel._build_ask_question_card(None, inp)
+    card = HostChannel._build_ask_question_card(None, inp)
     header = card.get("header", {})
     template = header.get("template")
     title = header.get("title", {}).get("content", "")

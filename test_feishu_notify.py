@@ -232,8 +232,8 @@ def test_normal_inbox_unchanged(monkeypatch):
 # ── 3. 飞书通道 ──────────────────────────────────────────────────────────
 
 def _feishu(monkeypatch, send_err=None):
-    from closecrab.channels.feishu import FeishuChannel
-    ch = FeishuChannel.__new__(FeishuChannel)
+    from closecrab.channels.host import HostChannel
+    ch = HostChannel.__new__(HostChannel)
     ch._client = object()
     sent, fan, done = [], [], []
     ch._inbox = types.SimpleNamespace(mark_done=lambda did, r: done.append((did, r)))
@@ -295,7 +295,7 @@ def test_script_hands_off_only_for_plain_default_target():
 
 
 def test_feishu_channel_registers_notify_handler():
-    src = open("closecrab/channels/feishu.py", encoding="utf-8").read()
+    src = open("closecrab/channels/host.py", encoding="utf-8").read()
     assert "self._inbox.set_notify_handler(self._on_inbox_notify)" in src
 
 

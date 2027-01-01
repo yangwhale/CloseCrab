@@ -24,7 +24,7 @@ import types
 sys.path.insert(0, ".")
 os.environ.pop("STT_AB_DEBUG", None)
 
-from closecrab.channels import feishu as F  # noqa: E402
+from closecrab.channels import host as F  # noqa: E402
 from closecrab.channels import livekit as L  # noqa: E402
 from closecrab.channels.base import Channel  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
@@ -54,18 +54,18 @@ def _norm(s: str) -> str:
 
 # ── 真的飞书处理路径（网络出口换成记账） ─────────────────────────────────
 
-class PipelineFeishu(F.FeishuChannel):
+class PipelineFeishu(F.HostChannel):
     """真 __init__（不读 Firestore）＋ 真 inject_synthetic_text / _handle_message_async。"""
 
     def __init__(self, core, loop, voice_mode=False):
         self.out_sent, self.out_spoken = [], []
-        orig = F.FeishuChannel._load_voice_mode_users
-        F.FeishuChannel._load_voice_mode_users = lambda self: ({OWNER} if voice_mode else set())
+        orig = F.HostChannel._load_voice_mode_users
+        F.HostChannel._load_voice_mode_users = lambda self: ({OWNER} if voice_mode else set())
         try:
             super().__init__(app_id="a", app_secret="b", core=core, allowed_open_ids={OWNER},
                              state_dir=tempfile.mkdtemp(), stt_engine=FakeSTT())
         finally:
-            F.FeishuChannel._load_voice_mode_users = orig
+            F.HostChannel._load_voice_mode_users = orig
         self._user_chats = {OWNER: CHAT}
         self._ready, self._bot_open_id, self._loop = True, "ou_bot", loop
 

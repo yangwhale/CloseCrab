@@ -303,7 +303,9 @@ class Sender:
         doc = db.collection("bots").document(bot).get()
         if not doc.exists:
             sys.exit(f"bot {bot} not found")
-        cfg = doc.to_dict().get("channels", {}).get("feishu", {})
+        from closecrab.utils.host_config import host_channel_config
+        # 主通道配置：channels.host 优先、没有再读旧的 channels.feishu
+        cfg = host_channel_config(doc.to_dict())[1]
         self.target = to or (cfg.get("voice_mode_users") or [None])[0]
         if not self.target:
             sys.exit("no --to and no voice_mode_users in config")

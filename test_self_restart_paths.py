@@ -30,7 +30,7 @@ import time
 import pytest
 
 
-SRC = pathlib.Path(__file__).parent / "closecrab" / "channels" / "feishu.py"
+SRC = pathlib.Path(__file__).parent / "closecrab" / "channels" / "host.py"
 
 # 所有「一个 turn 跑完」的收尾函数。新增 turn 入口时这里也要加，
 # 否则那条新路径上的自重启会静默失效 —— 跟这次一模一样。
@@ -90,7 +90,7 @@ def test_marker只有一个写入方():
 class _Chan:
     """只带 `_check_self_restart` 需要的那几个字段的壳。
 
-    不实例化真 FeishuChannel —— 它要 lark client、WebSocket、Firestore。
+    不实例化真 HostChannel —— 它要 lark client、WebSocket、Firestore。
     要验的是这个方法自己的逻辑，把它绑到壳上就够。
     """
 
@@ -110,20 +110,20 @@ class _Chan:
         self.app.append(text)
 
     async def _say_restart_status(self, text, chat_id):
-        from closecrab.channels.feishu import FeishuChannel
-        await FeishuChannel._say_restart_status(self, text, chat_id)
+        from closecrab.channels.host import HostChannel
+        await HostChannel._say_restart_status(self, text, chat_id)
 
     def _self_restart_target(self, *a):
         return "ou_x", "oc_x"
 
 
 def _bind(chan):
-    from closecrab.channels.feishu import FeishuChannel
-    return FeishuChannel._check_self_restart.__get__(chan, type(chan))
+    from closecrab.channels.host import HostChannel
+    return HostChannel._check_self_restart.__get__(chan, type(chan))
 
 
 def _cooldown() -> float:
-    from closecrab.channels.feishu import _SELF_RESTART_COOLDOWN
+    from closecrab.channels.host import _SELF_RESTART_COOLDOWN
     return _SELF_RESTART_COOLDOWN
 
 
@@ -173,7 +173,7 @@ def test_marker内容坏掉也要删也不能崩(tmp_path):
 # ── 重启状态两边都看得到（Chris 12-22 17:14：App 上重启没有任何状态）──────────────────
 
 def test_准备重启和重启完成飞书和App各一行(tmp_path, monkeypatch):
-    from closecrab.channels.feishu import FeishuChannel
+    from closecrab.channels.host import HostChannel
     from closecrab.core import self_restart as sr
     from closecrab.voice import livekit_out
     monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
@@ -193,10 +193,10 @@ def test_准备重启和重启完成飞书和App各一行(tmp_path, monkeypatch)
     assert order == ["等念完", sr.SPEAK_BEFORE, "等念完"], "先等回复念完，再念这句，念完才断开"
 
     boot = _Chan(tmp_path, boot_ago=0)                  # 新进程
-    asyncio.run(FeishuChannel._post_restart_notice(boot))
+    asyncio.run(HostChannel._post_restart_notice(boot))
     assert len(boot.app) == 1 and boot.app == boot.sent
     assert boot.app[0].startswith("✅ 重启完成（断开 ") and "版本 abc1234" in boot.app[0]
-    asyncio.run(FeishuChannel._post_restart_notice(boot))
+    asyncio.run(HostChannel._post_restart_notice(boot))
     assert order[3:] == [sr.SPEAK_AFTER], "回来念一句，只一次"
     assert len(boot.app) == 1, "只报一次；崩溃重启没有这个文件，不报"
 

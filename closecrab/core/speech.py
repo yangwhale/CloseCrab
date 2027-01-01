@@ -14,7 +14,7 @@
 
 """BotCore 说话前的文字处理：这一轮念不念、念哪段、怎么滤（纯函数，不碰 IO）。
 
-2026-12-09 App 解耦第 3 步：「说话」从飞书通道挪到 BotCore。原来散在 `FeishuChannel`
+2026-12-09 App 解耦第 3 步：「说话」从飞书通道挪到 BotCore。原来散在 `FeishuChannel`（现名 `HostChannel`）
 里的这几样一个字没改搬过来（`_keep_tagged_paragraphs_for_tts` / `_markdown_to_speech` /
 `_extract_voice_summary` / `_extract_voice_file` / `_heard_live`），飞书只留显示用的那部分。
 

@@ -1570,8 +1570,8 @@ try:
     ok.append("discord")
 except: pass
 try:
-    from closecrab.channels.feishu import FeishuChannel
-    ok.append("feishu")
+    from closecrab.channels.host import HostChannel
+    ok.append("host")
 except: pass
 try:
     from closecrab.channels.dingtalk import DingTalkChannel

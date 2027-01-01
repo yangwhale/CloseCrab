@@ -15,16 +15,20 @@ Usage:
 
 Channel options:
     Discord:   --token TOKEN [--log-channel-id ID] [--auto-respond-channels "ID1,ID2"]
-    Feishu:    --app-id ID --app-secret SECRET [--log-chat-id ID]
+    Host:      --app-id ID --app-secret SECRET [--log-chat-id ID]   （主通道；原名 feishu，仍兼容）
     Lark:      --app-id ID --app-secret SECRET
     DingTalk:  --client-id ID --client-secret SECRET
 
 Examples:
     config-manage.py create newbot --channel discord --token "MTxx..."
-    config-manage.py add-channel jarvis feishu --app-id "cli_xxx" --app-secret "xxx"
+    config-manage.py add-channel jarvis host --app-id "cli_xxx" --app-secret "xxx"
     config-manage.py set-channel jarvis discord
     config-manage.py set-worker-type tiemu gemini
     config-manage.py set jarvis model claude-sonnet-4-6@default
+
+主通道（host）：原名 feishu，2027-01-01 改名。`active_channel` 写 host 或 feishu 都行；
+配置段 channels.host 优先、没有再读 channels.feishu（closecrab/utils/host_config.py）。
+老 bot 迁移用 scripts/migrate-feishu-to-host.py。
 """
 
 import argparse
@@ -36,6 +40,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from closecrab.constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
+from closecrab.utils.host_config import HOST_CHANNEL_NAMES, host_config_section, is_host_channel
 from google.cloud import firestore
 
 def _detect_claude_bin() -> str:
@@ -115,7 +120,7 @@ def _parse_channel_args(channel_type: str, args) -> dict:
         if args.auto_respond_channels:
             cfg["auto_respond_channels"] = [s.strip() for s in args.auto_respond_channels.split(",")]
         return cfg
-    elif channel_type in ("feishu", "lark"):
+    elif is_host_channel(channel_type) or channel_type == "lark":
         if not args.app_id or not args.app_secret:
             print(f"Error: --app-id and --app-secret are required for {channel_type} channel")
             sys.exit(1)
@@ -178,8 +183,14 @@ def cmd_add_channel(args):
 
     channel_cfg = _parse_channel_args(args.channel_type, args)
 
-    doc_ref.update({f"channels.{args.channel_type}": channel_cfg})
-    print(f"Added {args.channel_type} channel to '{args.bot_name}'")
+    section = args.channel_type
+    if is_host_channel(section):
+        # 主通道：写进实际会被读的那一段 —— 明确要 host，或已经有 channels.host，就写 host；
+        # 否则（老 bot 只有 feishu 段、又写的 feishu）照旧写 feishu。避免写了一段、读的是另一段。
+        existing = (doc.to_dict() or {}).get("channels") or {}
+        section = "host" if section == "host" else host_config_section(existing)
+    doc_ref.update({f"channels.{section}": channel_cfg})
+    print(f"Added {args.channel_type} channel to '{args.bot_name}' (channels.{section})")
 
 
 def cmd_set_channel(args):
@@ -191,7 +202,11 @@ def cmd_set_channel(args):
         sys.exit(1)
 
     data = doc.to_dict()
-    if args.channel_type not in data.get("channels", {}):
+    configured = data.get("channels", {})
+    # host / feishu 是同一个主通道，哪一段有配置都算配过
+    has_cfg = (any(n in configured for n in HOST_CHANNEL_NAMES) if is_host_channel(args.channel_type)
+               else args.channel_type in configured)
+    if not has_cfg:
         available = list(data.get("channels", {}).keys())
         print(f"Error: channel '{args.channel_type}' not configured. Available: {available}")
         sys.exit(1)
@@ -221,6 +236,21 @@ def cmd_set(args):
         value = json.loads(args.value)
     except (json.JSONDecodeError, TypeError):
         value = args.value
+
+    # 主通道配置段整段选一处（channels.host 非空就用它，否则 channels.feishu）。
+    if args.field.startswith("channels.feishu.") or args.field.startswith("channels.host."):
+        target = args.field.split(".")[1]
+        in_use = host_config_section((doc_ref.get().to_dict() or {}).get("channels") or {})
+        if target == "host" and in_use == "feishu":
+            # 往空的 host 段写一个字段 ＝ host 段变非空、整段切过去，app_id 等全丢，bot 起不来
+            print("ERROR: 这个 bot 还没有 channels.host 段（读的是 channels.feishu）。"
+                  "单写一个 channels.host.* 字段会让主通道整段改读 host、其余字段全丢。\n"
+                  f"       先迁移：python3 scripts/migrate-feishu-to-host.py --bot {args.bot_name} --apply，"
+                  f"或改写 channels.feishu.{args.field.split('.', 2)[2]}", file=sys.stderr)
+            sys.exit(1)
+        if target != in_use:
+            print(f"WARNING: 主通道当前读的是 channels.{in_use}，写 channels.{target} 不会生效"
+                  f"（旧段只留作回滚）", file=sys.stderr)
 
     doc_ref.update({args.field: value})
     print(f"Set {args.field}={value} for '{args.bot_name}'")
@@ -593,7 +623,7 @@ def main():
     # create
     p_create = subparsers.add_parser("create", help="Create a new bot")
     p_create.add_argument("bot_name")
-    p_create.add_argument("--channel", required=True, choices=["discord", "feishu", "lark", "dingtalk", "web"])
+    p_create.add_argument("--channel", required=True, choices=["discord", "host", "feishu", "lark", "dingtalk", "web"])
     p_create.add_argument("--description", default="")
     p_create.add_argument("--guild-id", default="")
     p_create.add_argument("--worker-type", default="claude", choices=list(VALID_WORKER_TYPES),
@@ -605,7 +635,7 @@ def main():
     # add-channel
     p_add = subparsers.add_parser("add-channel", help="Add a channel to existing bot")
     p_add.add_argument("bot_name")
-    p_add.add_argument("channel_type", choices=["discord", "feishu", "lark", "dingtalk", "web"])
+    p_add.add_argument("channel_type", choices=["discord", "host", "feishu", "lark", "dingtalk", "web"])
     _add_channel_args(p_add)
 
     # set-channel

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from closecrab.channels import feishu as F
+from closecrab.channels import host as F
 
 
 def _task(tid="t1", kickoff_min_ago=30, update_min_ago=30):
@@ -28,7 +28,7 @@ def _pick(tasks, now=None):
     ticker 本体是带 sleep 的无限循环没法直接跑，所以判定被抽成了独立方法；
     这里用一个裸实例挂上 registry 去调它 —— 被测的是线上那份代码。
     """
-    ch = object.__new__(F.FeishuChannel)
+    ch = object.__new__(F.HostChannel)
     ch._task_registry = {t.task_id: t for t in tasks}
     return ch._watchdog_select(now or datetime.now(timezone.utc))
 

@@ -755,7 +755,7 @@ class STTEngine:
 def archive_voice_corpus(ogg_path: str) -> None:
     """把收到的一段语音存一份进语料目录，供离线三路 ASR 对比。
 
-    原来是 `FeishuChannel._archive_voice_corpus`（飞书语音消息、App 按住说话共用）。
+    原来是 `FeishuChannel._archive_voice_corpus`（现名 `HostChannel`）（飞书语音消息、App 按住说话共用）。
     2026-12-09 App 解耦：App 那条改由 LiveKit 通道直接调这里，不再借飞书；
     飞书那边的同名方法转调这里。**落点、文件名、json 字段一个没变**（含 `source: "feishu"`
     和 `feishu-<日期>` 目录 —— App 语音原来就是借飞书这条存的，落点照旧）。
