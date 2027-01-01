@@ -18,9 +18,99 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER_SRC = REPO_ROOT / "scripts" / "launcher.sh"
 RUN_SRC = REPO_ROOT / "run.sh"
+
+# 每个用例真起 launcher（固定 sleep 2 等启动），整文件二十来秒。
+pytestmark = [pytest.mark.slow, pytest.mark.timeout(60)]
+
+# ── 收尾：测试起的假 bot / 假 cron-daemon 一个都不许留 ─────────────────────────
+# 以前只靠 finally 里的 `_kill_by_script_path(proj / "run.sh")`，但 launcher 是
+# `cd proj && ./run.sh <bot>` 起的，命令行里是相对路径 `./run.sh`，按绝对路径 pgrep
+# 永远匹配不上；`_kill_pidfile` 又只在 finally 跑到时才生效。外层超时把 pytest 杀掉
+# （SIGKILL，finally 不执行）时，setsid 出去的假 run.sh 就成了孤儿一直睡着
+# （线上见过 utbot-<pid>-lg-yes-0 / -lg-err-0）。
+# 现在按「进程属于谁」认：用例给环境打上 _OWNER_ENV=<pytest pid>，子孙进程都继承；
+# 每个用例结束按 tmp_path 扫 /proc 收掉，模块开始前再把「主人已经不在了」的残留收掉。
+_OWNER_ENV = "CC_LAUNCHER_TEST_OWNER"
+_LEGACY_NAME = re.compile(r"(?:run\.sh|launcher\.sh)\b.*\butbot[-_](\d+)")
+
+
+def _proc_info(pid: int) -> tuple[str, str, str] | None:
+    """(cwd, cmdline, environ)；读不到（进程没了 / 不是自己的）返回 None。"""
+    base = f"/proc/{pid}"
+    try:
+        if os.stat(base).st_uid != os.getuid():
+            return None
+        cwd = os.readlink(f"{base}/cwd")
+        with open(f"{base}/cmdline", "rb") as f:
+            cmd = f.read().replace(b"\0", b" ").decode(errors="replace")
+        with open(f"{base}/environ", "rb") as f:
+            env = f.read().decode(errors="replace")
+    except OSError:
+        return None
+    return cwd, cmd, env
+
+
+def _pids_matching(pred) -> list[int]:
+    if not os.path.isdir("/proc"):
+        return []
+    me = {os.getpid(), os.getppid()}
+    out = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) in me:
+            continue
+        info = _proc_info(int(name))
+        if info and pred(*info):
+            out.append(int(name))
+    return out
+
+
+def _kill_all(pids: list[int]) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        alive = []
+        for p in pids:
+            try:
+                os.kill(p, sig)
+                alive.append(p)
+            except OSError:
+                pass
+        if not alive:
+            return
+        deadline = time.time() + 1.0
+        while time.time() < deadline and any(_alive(p) for p in alive):
+            time.sleep(0.05)
+        pids = [p for p in alive if _alive(p)]
+
+
+def _owner_dead(env: str, cwd: str, cmd: str) -> bool:
+    """残留判定：进程的主人（起它的 pytest）已经不在了。只认测试沙箱里的进程。"""
+    tmp_root = "/pytest-of-"
+    if tmp_root not in cwd and tmp_root not in cmd:
+        return False
+    for item in env.split("\0"):
+        if item.startswith(_OWNER_ENV + "="):
+            owner = item.split("=", 1)[1]
+            return owner.isdigit() and not _alive(int(owner))
+    # 加标记之前的老残留：bot 名里带着当年 pytest 的 pid（utbot-<pid>-...）
+    m = _LEGACY_NAME.search(cmd)
+    return bool(m) and "/test_launcher" in cwd and not _alive(int(m.group(1)))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _sweep_stale_test_processes():
+    _kill_all(_pids_matching(lambda cwd, cmd, env: _owner_dead(env, cwd, cmd)))
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reap_sandbox_processes(tmp_path: Path, monkeypatch):
+    """用例里所有 env=dict(os.environ, ...) 都会带上主人标记；结束时把 tmp_path 里起的进程全收掉。"""
+    monkeypatch.setenv(_OWNER_ENV, str(os.getpid()))
+    yield
+    root = str(tmp_path)
+    _kill_all(_pids_matching(lambda cwd, cmd, env: root in cwd or root in cmd or root in env))
 
 
 def _make_exec(path: Path, content: str) -> Path:
@@ -90,7 +180,16 @@ def _setup_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         '  _ensure_cron_daemon\n'
         'fi\n'
         'trap "exit 0" INT TERM\n'
-        'while true; do sleep 0.2; done\n',
+        # launcher 用 `setsid nohup ... &` 起 run.sh：非交互 bash 的后台任务继承 SIGINT=SIG_IGN，
+        # bash 的 trap 接不住「进来时就被忽略」的信号，`launcher stop` 的 SIGINT 对它无效，
+        # 只能等 5 秒后 SIGKILL（每个用例白等 6 秒）。这里让同进程组里的 python 子进程
+        # 自己把 SIGINT 装回来：stop 发给整组的 SIGINT 让它退出，bash 随后 exit 0。
+        # PID / 命令行 / 进程组都不变。真 run.sh 的同一问题见 test_launcher_stop_sigint_reaches_run_sh。
+        'python3 -c "import signal, sys, time\n'
+        'signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n'
+        'signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n'
+        'while True: time.sleep(0.2)"\n'
+        'exit 0\n',
     )
     (proj / "run_helpers.sh").write_text(_extract_run_helpers(), encoding="utf-8")
     _make_exec(
@@ -567,10 +666,13 @@ def _real_user_systemd_available() -> bool:
     return r.returncode == 0
 
 
-@pytest.mark.skipif(not _real_user_systemd_available(), reason="real systemd --user unavailable")
+@pytest.mark.integration  # 真起 user systemd 的 transient unit，默认不跑
 @pytest.mark.parametrize("hub_exit_mode", ["stop", "exit42"])
 def test_real_cgroup_escape_from_control_group_service(tmp_path: Path, hub_exit_mode: str) -> None:
     import json
+    # 以前是模块级 skipif：收集阶段就真调一次 systemd-run，哪怕这个用例根本没选中
+    if not _real_user_systemd_available():
+        pytest.skip("real systemd --user unavailable")
     proj, home, _, _ = _setup_sandbox(tmp_path)
     bot = f"cc-cgtest-{os.getpid()}-{hub_exit_mode}"
     parent_unit = f"cc-fake-hub-{os.getpid()}-{hub_exit_mode}.service"
@@ -798,3 +900,34 @@ def test_can_use_user_systemd_identical_in_launcher_and_run() -> None:
         return m.group(1)
 
     assert _extract(LAUNCHER_SRC) == _extract(RUN_SRC)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="源码 bug：launcher.sh _local_stop（scripts/launcher.sh:111）发 SIGINT 让 bot 优雅退出，"
+    "但 _local_start（scripts/launcher.sh:315-326）用 `setsid nohup ./run.sh ... &` 起 run.sh，"
+    "非交互 bash 的后台任务继承 SIGINT=SIG_IGN（线上 run.sh 的 SigIgn=0x7），bash trap 和 python "
+    "都接不住，stop 实际总是 5 秒后 kill -9 整组，main.py 的 graceful shutdown 不会跑",
+)
+def test_launcher_stop_sigint_reaches_run_sh(tmp_path: Path) -> None:
+    proj, home, bin_dir, log_file = _setup_sandbox(tmp_path)
+    _install_fake_uname(bin_dir, "Linux")
+    _install_fake_loginctl(bin_dir, "yes")
+    _install_fake_systemd_run(bin_dir, log_file, probe_rc=1)   # 走 setsid 回退，和没开 linger 的机器一样
+    trapped = tmp_path / "trapped"
+    _make_exec(
+        proj / "run.sh",
+        "#!/usr/bin/env bash\n"
+        f"trap 'echo INT > {str(trapped)!r}; exit 130' INT\n"
+        "while true; do sleep 0.2; done\n",
+    )
+    bot = f"utbot-{os.getpid()}-sigint"
+    env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}")
+    launcher = str(proj / "scripts" / "launcher.sh")
+    pidfile = home / ".claude" / "closecrab" / bot / "bot.pid"
+    try:
+        subprocess.run(["bash", launcher, "_local_start", bot], env=env, check=True, capture_output=True)
+        subprocess.run(["bash", launcher, "stop", bot], env=env, check=True, capture_output=True)
+        assert trapped.exists(), "run.sh 没收到 launcher stop 的 SIGINT（被 kill -9 收的）"
+    finally:
+        _kill_pidfile(pidfile)

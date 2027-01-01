@@ -241,7 +241,10 @@ def test_prompt_has_rule():
     src = open("closecrab/main.py", encoding="utf-8").read()
     assert "`<ask-user/>` 举手标记" in src
     m = re.search(r'"\\n\\n## `<ask-user/>` 举手标记\\n"(.*?)\n    \)', src, re.S)
-    assert m and len(m.group(1)) < 400, "规则要写短（每个 bot 冷启动都付这些 token）"
+    # 预算原是 400（bb8b41b 时只有一句）。之后 75a7ca0 / 51a2d1e / 1f177b0 / 5824830 / 1691b00
+    # 按 Chris 的要求有意加了推荐答案、按钮字、第一个必须是推荐项、摆头选第一个，源码段落到了 435。
+    # 上限跟上到 480：仍然卡住「失控变长」，再要加规则先删旧的。
+    assert m and len(m.group(1)) < 480, "规则要写短（每个 bot 冷启动都付这些 token）"
 
 
 # ── 推荐答案（Chris 2026-10-06：「带两个最推荐的选项，推到屏幕上去选」）──────────

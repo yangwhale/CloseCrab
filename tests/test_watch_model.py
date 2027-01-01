@@ -1,6 +1,14 @@
 """模型分档的测试（design §6.5，用例编号 T241-T246）。
 
 不碰 Firestore、不起真 agent：db() 和 subprocess.run 都打桩，跑完是毫秒级。
+
+2027-01-01 跟上 scripts/watch-task.py 08-08 之后的有意改动（测试一直没跟，18 条挂着）：
+  9d6c25e 同名覆盖要先 get() 看旧文档；探针超时记 TIMEOUT 不再伪装成 SKIP
+  2082133 创建时要求本机有 claude（claude_bin()），探针用绝对路径
+  63f558d 探针退出码非零升级为错误（假 subprocess 结果要带 returncode）
+  a0308bc 每条任务必须有 host，没有的在 tick 里直接删（_is_mine({}) 变 False）
+  881943c 不守契约记 MALFORMED（仍然播报，连续 3 轮才终止）
+  b79d795 DONE 只写 inbox（跟标记 done 同一个事务 _finalize_done），不再另推 chat
 """
 import argparse
 import importlib.util
@@ -11,7 +19,7 @@ from unittest import mock
 
 import pytest
 
-_ROOT = Path(__file__).resolve().parent
+_ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("watch_task", _ROOT / "scripts" / "watch-task.py")
 wt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wt)
@@ -22,6 +30,10 @@ _spec.loader.exec_module(wt)
 class _FakeDoc:
     def __init__(self, sink):
         self.sink = sink
+
+    def get(self):
+        # 9d6c25e：create 先看同名文档在不在跑。假库里永远是空的
+        return types.SimpleNamespace(exists=False, to_dict=lambda: None)
 
     def set(self, doc):
         self.sink.update(doc)
@@ -46,10 +58,23 @@ def _create(argv_extra):
     sink = {}
     argv = ["watch-task.py", "create", "--name", "t", "--prompt", "p",
             "--notify-bot", "jarvis"] + argv_extra
+    # 2082133：本机没装 claude 就拒绝创建。测试不该看这台机器装没装
     with mock.patch.object(wt, "db", lambda: _fake_db(sink)), \
+         mock.patch.object(wt, "claude_bin", lambda: "/fake/bin/claude"), \
          mock.patch.object(sys, "argv", argv):
         wt.main()
     return sink
+
+
+def _proc(stdout="", returncode=0, stderr=""):
+    """假的 subprocess.run 结果。63f558d 起 run_probe 先看退出码。"""
+    return types.SimpleNamespace(stdout=stdout, returncode=returncode, stderr=stderr)
+
+
+def _snap(task):
+    """假的 stream() 元素。a0308bc 起没 host 的文档要走 s.reference.delete()。"""
+    return types.SimpleNamespace(to_dict=lambda: task,
+                                 reference=types.SimpleNamespace(delete=lambda: None))
 
 
 # ── T241 / T245：默认档 + 向后兼容 ──────────────────────────────────────────
@@ -73,7 +98,7 @@ def _tick_with(task: dict) -> dict:
 
     class _Q:
         def stream(self):
-            return [types.SimpleNamespace(to_dict=lambda: task)]
+            return [_snap(task)]
 
     class _C:
         def where(self, *a):
@@ -99,7 +124,7 @@ def _base_task(**over):
     t = {"name": "t", "prompt": "p", "last_report": "", "consecutive_skips": 0,
          "interval_sec": 120, "notify_bot": "jarvis", "status": "active",
          "created_at": wt.NOW(), "next_fire_at": wt.NOW() - wt.timedelta(seconds=1),
-         "max_age_sec": 0}
+         "max_age_sec": 0, "host": wt.this_host()}   # a0308bc：必须有归属机器
     t.update(over)
     return t
 
@@ -125,13 +150,13 @@ def test_t242_tier_reaches_cli(tier):
     def fake_run(cmd, **kw):
         captured["cmd"] = cmd
         captured["env"] = kw.get("env") or {}
-        return types.SimpleNamespace(stdout="SKIP")
+        return _proc("SKIP")
 
     with mock.patch.object(wt.subprocess, "run", fake_run):
         wt.run_probe("prompt", "", 0, tier)
 
     cmd = captured["cmd"]
-    assert cmd[0] == "claude"
+    assert Path(cmd[0]).name == "claude"   # 2082133 起是 claude_bin() 解析出的绝对路径
     assert "--model" in cmd and cmd[cmd.index("--model") + 1] == tier
 
 
@@ -167,7 +192,7 @@ def test_t244_anthropic_betas_stripped():
 
     def fake_run(cmd, **kw):
         captured["env"] = kw.get("env") or {}
-        return types.SimpleNamespace(stdout="SKIP")
+        return _proc("SKIP")
 
     with mock.patch.dict("os.environ", {"ANTHROPIC_BETAS": "context-1m-2025-08-07",
                                         "KEEP_ME": "1"}), \
@@ -184,23 +209,35 @@ def test_t244_anthropic_betas_stripped():
     ("SKIP", "SKIP"),
     ("REPORT\n第 3 层跑完了", "REPORT"),
     ("DONE: 训练结束，MFU 42%", "DONE"),
-    ("我觉得应该还在跑", "REPORT"),          # 没守契约 → 当成有话说，不吞
+    ("我觉得应该还在跑", "MALFORMED"),       # 没守契约 → 881943c 起单独记 MALFORMED（照样播报，不吞）
+    ("先自检一句\nSKIP", "SKIP"),             # 514bbde：最后一行恰好是 SKIP 按 SKIP 收
     ("", "SKIP"),                            # 空输出 → 静默
 ])
 def test_probe_contract_parsing(stdout, want_verdict):
     with mock.patch.object(wt.subprocess, "run",
-                           lambda cmd, **kw: types.SimpleNamespace(stdout=stdout)):
+                           lambda cmd, **kw: _proc(stdout)):
         verdict, _ = wt.run_probe("p", "", 0, "haiku")
     assert verdict == want_verdict
 
 
 def test_probe_timeout_degrades_to_skip():
-    """探针超时不能当成有进展去播报，也不能崩掉整个 tick。"""
+    """探针超时不能当成有进展去播报，也不能崩掉整个 tick。
+
+    9d6c25e 起单独记 TIMEOUT（不播报，跟 SKIP 一样安静，但连续 3 轮就终止交接），
+    不再伪装成 SKIP —— 那样每轮都超时的探针会一路静默到 max_age。"""
     def boom(cmd, **kw):
         raise wt.subprocess.TimeoutExpired(cmd, 1)
 
     with mock.patch.object(wt.subprocess, "run", boom):
-        assert wt.run_probe("p", "", 0, "haiku") == ("SKIP", "")
+        assert wt.run_probe("p", "", 0, "haiku") == ("TIMEOUT", "")
+
+
+def test_probe_nonzero_exit_is_an_error_not_a_report():
+    """63f558d：`Not logged in`（退出码 1）以前被当成一条正经播报。"""
+    with mock.patch.object(wt.subprocess, "run",
+                           lambda cmd, **kw: _proc("Not logged in", returncode=1)):
+        with pytest.raises(RuntimeError, match="退出码 1"):
+            wt.run_probe("p", "", 0, "haiku")
 
 
 # ── host 钉死（三台 daemon 抢同一张表时，执行必须落在对的机器）─────────────
@@ -219,8 +256,29 @@ def test_own_host_task_claimed():
 
 
 def test_legacy_task_without_host_still_runs():
-    """老任务没有 host 字段 → 不限机器，保持旧行为，不要突然停摆。"""
-    assert wt._is_mine({}) is True
+    """老任务没有 host 字段。原来的规矩是「不限机器照跑」；a0308bc 有意改成硬隔离：
+    没归属的是脏数据（实测三台各跑过一次），tick 里直接删，不认领、不跑探针。"""
+    assert wt._is_mine({}) is False
+    deleted, probed = [], []
+    task = _base_task()
+    task.pop("host")
+
+    class _Q:
+        def stream(self):
+            return [types.SimpleNamespace(
+                to_dict=lambda: task,
+                reference=types.SimpleNamespace(delete=lambda: deleted.append(1)))]
+
+    class _C:
+        def where(self, *a):
+            return _Q()
+
+    d = types.SimpleNamespace(collection=lambda _c: _C())
+    with mock.patch.object(wt, "db", lambda: d), \
+         mock.patch.object(wt, "_sweep", lambda *a: 0), \
+         mock.patch.object(wt, "run_probe", lambda *a: probed.append(1) or ("SKIP", "")):
+        wt.cmd_tick(argparse.Namespace(dry_run=False))
+    assert deleted == [1] and probed == []
 
 
 def test_host_filter_runs_before_claim():
@@ -238,7 +296,7 @@ def test_host_filter_runs_before_claim():
 
     class _Q:
         def stream(self):
-            return [types.SimpleNamespace(to_dict=lambda: task)]
+            return [_snap(task)]
 
     class _C:
         def where(self, *a):
@@ -291,7 +349,7 @@ def _tick_failure(task, probe=("DONE", "跑完了"), chat_raises=False, inbox_ra
 
     class _Q:
         def stream(self):
-            return [types.SimpleNamespace(to_dict=lambda: task)]
+            return [_snap(task)]
 
     class _C:
         def where(self, *a):
@@ -312,11 +370,23 @@ def _tick_failure(task, probe=("DONE", "跑完了"), chat_raises=False, inbox_ra
         if inbox_raises:
             raise RuntimeError("firestore 写失败")
 
+    def finalize_done(*a, **k):
+        # b79d795：DONE 的 inbox 交接和「标记 done」在同一个事务里（_finalize_done）
+        ev["inbox"] += 1
+        if inbox_raises:
+            raise RuntimeError("firestore 写失败")
+        ev["update"] = {"status": "done"}
+        return True
+
     with mock.patch.object(wt, "db", lambda: d), \
+         mock.patch.object(wt, "_sweep", lambda *a: 0), \
          mock.patch.object(wt, "_claim", lambda *a: task), \
          mock.patch.object(wt, "run_probe", lambda *a: probe), \
          mock.patch.object(wt, "notify_chat", chat), \
-         mock.patch.object(wt, "notify_inbox", inbox):
+         mock.patch.object(wt, "notify_voice", lambda *a, **k: None), \
+         mock.patch.object(wt, "notify_inbox", inbox), \
+         mock.patch.object(wt, "_finalize_done", finalize_done), \
+         mock.patch.object(wt, "_finalize_error", lambda *a, **k: True):
         try:
             wt.cmd_tick(argparse.Namespace(dry_run=False))
         except Exception as e:
@@ -328,7 +398,8 @@ def test_r3_done_does_handoff_before_chat():
     """先交接、后播报。反过来的话 chat 成功而 inbox 失败，用户已经看到
     「跑完了」但任务没标 done，下一轮重跑会把同一条结论再播一遍。"""
     ev = _tick_failure(_base_task())
-    assert ev["inbox"] == 1 and ev["chat"] == 1
+    # b79d795 起 DONE 只交接不播报：主进程消化完自己会说（以前一次 DONE 渲染四遍）
+    assert ev["inbox"] == 1 and ev["chat"] == 0
     assert ev["update"]["status"] == "done"
 
     # inbox 失败时，chat 一次都不该发出去
@@ -348,7 +419,7 @@ def test_r3_probe_crash_does_not_kill_the_round():
 
     class _Q:
         def stream(self):
-            return [types.SimpleNamespace(to_dict=lambda: _base_task())]
+            return [_snap(_base_task())]
 
     class _C:
         def where(self, *a):
@@ -359,8 +430,10 @@ def test_r3_probe_crash_does_not_kill_the_round():
 
     d = types.SimpleNamespace(collection=lambda _c: _C())
     with mock.patch.object(wt, "db", lambda: d), \
+         mock.patch.object(wt, "_sweep", lambda *a: 0), \
          mock.patch.object(wt, "_claim", lambda *a: _base_task()), \
          mock.patch.object(wt, "run_probe", boom), \
+         mock.patch.object(wt, "_finalize_error", lambda *a, **k: True), \
          mock.patch.object(wt, "notify_chat", lambda *a, **k: None):
         wt.cmd_tick(argparse.Namespace(dry_run=False))   # 不许抛
 
@@ -386,7 +459,7 @@ def test_test_fixtures_never_fire_for_real():
 
     class _Q:
         def stream(self):
-            return [types.SimpleNamespace(to_dict=lambda: _base_task(test_run_id="t1"))]
+            return [_snap(_base_task(test_run_id="t1"))]
 
     class _C:
         def where(self, *a):
@@ -408,7 +481,7 @@ def test_test_fixtures_still_visible_in_dry_run():
     """dry-run 什么都不写，看夹具正是它的用途 —— 别把排障工具也堵死。"""
     class _Q:
         def stream(self):
-            return [types.SimpleNamespace(to_dict=lambda: _base_task(test_run_id="t1"))]
+            return [_snap(_base_task(test_run_id="t1"))]
 
     class _C:
         def where(self, *a):

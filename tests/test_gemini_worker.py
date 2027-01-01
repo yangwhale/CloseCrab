@@ -13,14 +13,31 @@ import time
 import traceback
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest
 
 from closecrab.workers.gemini_cli import GeminiCLIWorker
+
+# 真起 gemini CLI、真调模型：要本机装了 gemini 且有凭据，默认不跑（-m integration 才跑）。
+# 注意 GeminiCLIWorker 已是死代码：BotCore 不再 import 它（closecrab/core/bot.py 里
+# `_workers` 上方的注释），线上 gemini 走的是 GeminiACPWorker。
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("test")
 
 RESULTS = []
+
+
+@pytest.fixture(autouse=True)
+def _record_must_pass():
+    """这些用例靠 record() 记结果、自己不 assert（为 `python3 test_gemini_worker.py` 的汇总写的）。
+    走 pytest 时把本用例里记下的 FAIL 变成真的失败，不然挂了也是绿的。"""
+    start = len(RESULTS)
+    yield
+    failed = [(n, d) for n, ok, d in RESULTS[start:] if not ok]
+    assert not failed, failed
 
 
 def record(name: str, passed: bool, detail: str = ""):

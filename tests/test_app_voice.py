@@ -272,8 +272,9 @@ def test_registered_on_cc_voice():
         room = FakeRoom()
         env.lk._register(room)
         assert room.byte["cc.voice"] == env.lk._on_voice_stream
-        # 2026-12-14 起同一处还挂 App 附件上行（cc.file.up），见 test_app_files.py
-        assert set(room.byte) == {"cc.voice", "cc.file.up"}
+        # 2026-12-14 起同一处还挂 App 附件上行（cc.file.up），见 test_app_files.py；
+        # 12-24 起再挂 App 诊断日志上行（cc.diag，fbcc14d，见 test_app_diag.py）
+        assert set(room.byte) == {"cc.voice", "cc.file.up", "cc.diag"}
         assert list(room.text) == ["lk.chat"]                  # 跟文字那条同一处注册
         env.lk._register(room)                                 # 重复注册不抛出来
     finally:

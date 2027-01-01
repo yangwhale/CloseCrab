@@ -178,6 +178,9 @@ def make_core(monkeypatch, worker, published):
     core._user_task_locks = {}
     core._workers = {"u1": worker}
     core._pending_ask = {}
+    # 跟上 52b3549 / 5ed751e：BotCore.__init__ 新增的两个属性，__new__ 造的假核心要自己补
+    core._open_ask = {}
+    core._interrupted_turns = set()
     core._worker_type = "claude"
     core._backbone_model = "claude-opus-4-8"
     core._save_active_sessions = lambda: None

@@ -224,7 +224,10 @@ def test_压根没调工具的空轮_不报警():
 
 def test_镜像那道检测器还在正常工作():
     """说了要派、却没调工具 —— 老规矩，照旧要响。"""
-    logged = _run([_transcript("我已经叫巴尼去查了，稍等"), _turn_complete()])
+    # 派活对象的叫法按进程的 BOT_NAME 取（bunny ⇒ 巴尼，其他 bot ⇒ 自己的名字，见
+    # gemini_live_bridge._BOT_SPOKEN_ALIASES）。原来写死「巴尼」，只在 BOT_NAME=bunny 下才绿。
+    name = glb._SPOKEN_NAMES[0]
+    logged = _run([_transcript(f"我已经叫{name}去查了，稍等"), _turn_complete()])
     assert "⚠️ [只说没派]" in _tags(logged)
 
 

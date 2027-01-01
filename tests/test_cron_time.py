@@ -18,7 +18,7 @@ import pytest
 
 # cron-tool.py has a hyphen, so it can't be imported normally.
 _spec = importlib.util.spec_from_file_location(
-    "cron_tool", Path(__file__).parent / "scripts" / "cron-tool.py"
+    "cron_tool", Path(__file__).parent.parent / "scripts" / "cron-tool.py"
 )
 cron_tool = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cron_tool)
@@ -320,8 +320,15 @@ def test_next_cron_fire_never_returns_none():
     "60 8 * * *",     # 分钟越界
     "0 8 0 * *",      # 日 0
     "0 8 * 13 *",     # 月 13
-    "0 8 * * 7",      # 周 7（我们只收 0-6，宁可报错也别猜）
+    "0 8 * * 8",      # 周 8 越界
 ])
 def test_malformed_expressions_are_loud(bad):
     with pytest.raises(ValueError):
         cron_tool.next_cron_fire(bad, _R1_NOW, "Asia/Hong_Kong")
+
+
+def test_dow_7_is_sunday_like_standard_cron():
+    """周 7 原来在上面的「必须报错」清单里。9d6c25e 有意改成标准 cron 的写法：0 和 7 都是周日
+    （cron-tool.py 里的注释：拒收 7 会让一条看着很正常的表达式在创建时硬报错）。测试跟上。"""
+    assert (cron_tool.next_cron_fire("0 8 * * 7", _R1_NOW, "Asia/Hong_Kong")
+            == cron_tool.next_cron_fire("0 8 * * 0", _R1_NOW, "Asia/Hong_Kong"))
