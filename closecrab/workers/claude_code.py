@@ -1215,6 +1215,12 @@ class ClaudeCodeWorker(Worker):
                             try:
                                 user_response = await on_input_needed(ctrl)
                             except asyncio.CancelledError:
+                                # 回调自己被取消（等用户回答的 future 被撤）＝ 没拿到回答，照常回 None；
+                                # 但要是**本轮 send() 自己**正在被取消，必须往上抛，不然取消被吞、
+                                # 这一轮接着等事件，取消它的一方一直等到本轮结束。
+                                _me = asyncio.current_task()
+                                if _me is not None and _me.cancelling():
+                                    raise
                                 log.info(f"on_input_needed cancelled for {tool_name}")
                                 user_response = None
                             except Exception as e:
