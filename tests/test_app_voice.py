@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App 的按住说话（LiveKit 字节流 `cc.voice`）→ STT → bot 自己的对话（`channels/livekit.py` 的 `_deliver_voice`）。
+"""App 的按住说话（LiveKit 字节流 `cc.voice`）→ STT → bot 自己的对话（`channels/app/` 的 `_deliver_voice`）。
 
 2026-12-07：App 上「按住说话」不再开麦给语音助手，改成按住录音、松手把这一段发给 bot，
 跟飞书直接推语音消息同一个 STT（`[channel: voice]` 进对话）。
@@ -27,7 +27,7 @@ import tempfile as _tf
 import time
 
 sys.path.insert(0, ".")
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import protocol as LP, voice_in as LV  # noqa: E402
 from _livekit_harness import GOOD, ByteReader, Env, FakeFeishu, FakeSTT  # noqa: E402
 
 AUDIO = b"\x00\x00\x00\x20ftypM4A " + b"\x11" * 4000
@@ -40,8 +40,8 @@ _CORPUS = []                                                            # STT_AB
 @pytest.fixture(autouse=True)
 def _sandbox(monkeypatch):
     """别往真语料目录里写。用 monkeypatch：import 时改模块会漏到同一进程里的别的测试文件。"""
-    monkeypatch.setattr(L, "_VOICE_ARCHIVE_ROOT", _tf.mkdtemp(prefix="cc-voice-archive-test-"))
-    monkeypatch.setattr(L, "archive_voice_corpus", lambda p: _CORPUS.append(p))
+    monkeypatch.setattr(LV, "_VOICE_ARCHIVE_ROOT", _tf.mkdtemp(prefix="cc-voice-archive-test-"))
+    monkeypatch.setattr(LV, "archive_voice_corpus", lambda p: _CORPUS.append(p))
 
 
 def deliver(env, data=AUDIO, sender=GOOD, **kw):
@@ -78,7 +78,7 @@ def test_too_small_dropped_silently():
 
 
 def test_too_big_dropped_and_told(monkeypatch):
-    monkeypatch.setattr(L, "_VOICE_MAX_BYTES", 3000)
+    monkeypatch.setattr(LV, "_VOICE_MAX_BYTES", 3000)
     env = Env()
     try:
         ok, r = deliver(env, b"y" * 3001)
@@ -101,7 +101,7 @@ def test_stream_id_dedup_and_separate_from_chat():
         assert deliver(env, sid="V2")[0] is True
         assert env.wait(lambda: len(env.feishu.calls) == 2)
         # 文字那条用的是另一本账：同一个 id 不互相挡
-        env.lk._chat_seen = L._SeenIds()
+        env.lk._chat_seen = LP._SeenIds()
         assert env.lk._chat_seen.admit("V1", time.monotonic())
     finally:
         env.close()
@@ -119,12 +119,12 @@ def test_rejected_does_not_burn_id_and_failed_delivery_returns_it(monkeypatch):
     try:
         # 投递那一刻失败（loop 被关之类）⇒ id 还回去、临时文件删掉
         made = []
-        real_mkstemp = L.tempfile.mkstemp
-        monkeypatch.setattr(L.tempfile, "mkstemp", lambda **kw: made.append(real_mkstemp(**kw)) or made[-1])
+        real_mkstemp = LV.tempfile.mkstemp
+        monkeypatch.setattr(LV.tempfile, "mkstemp", lambda **kw: made.append(real_mkstemp(**kw)) or made[-1])
 
         def _boom(coro, loop):
             raise RuntimeError("loop closed")
-        monkeypatch.setattr(L.asyncio, "run_coroutine_threadsafe", _boom)
+        monkeypatch.setattr(LV.asyncio, "run_coroutine_threadsafe", _boom)
         assert deliver(env, sid="F")[0] is False
         assert "F" not in env.lk._voice_seen._seen
         assert made and not os.path.exists(made[0][1])
@@ -136,13 +136,13 @@ def test_rejected_does_not_burn_id_and_failed_delivery_returns_it(monkeypatch):
 # ── 4. 后缀 ────────────────────────────────────────────────────────────
 
 def test_suffix():
-    assert L._voice_suffix("audio/mp4", "") == ".m4a"
-    assert L._voice_suffix("audio/x-m4a", "a.bin") == ".m4a"
-    assert L._voice_suffix("audio/ogg; codecs=opus", "") == ".ogg"
-    assert L._voice_suffix("application/octet-stream", "a.wav") == ".wav"
-    assert L._voice_suffix("", "a.WEBM") == ".webm"
-    assert L._voice_suffix("", "a.exe") == ".m4a"
-    assert L._voice_suffix("", "") == ".m4a"
+    assert LP._voice_suffix("audio/mp4", "") == ".m4a"
+    assert LP._voice_suffix("audio/x-m4a", "a.bin") == ".m4a"
+    assert LP._voice_suffix("audio/ogg; codecs=opus", "") == ".ogg"
+    assert LP._voice_suffix("application/octet-stream", "a.wav") == ".wav"
+    assert LP._voice_suffix("", "a.WEBM") == ".webm"
+    assert LP._voice_suffix("", "a.exe") == ".m4a"
+    assert LP._voice_suffix("", "") == ".m4a"
 
 
 # ── 5. 成功路径 ────────────────────────────────────────────────────────
@@ -174,7 +174,7 @@ def test_success_inject_and_echo_and_file_removed():
 
 
 def test_content_pure():
-    assert L._voice_content("先别", "2026-12-07 15:00 HKT") == (
+    assert LP._voice_content("先别", "2026-12-07 15:00 HKT") == (
         "[channel: voice]\n[当前时间: 2026-12-07 15:00 HKT]\n[from: CloseCrab App · 按住说话]\n先别")
 
 
@@ -199,9 +199,9 @@ def test_no_voice_text_only_not_spoken_not_injected():
 def test_too_short_not_transcribed_treated_as_no_voice(monkeypatch):
     """Chris 12-17 16:10：0.1″ / 0.2″ 近乎静音的两段被转写编出了「零点零分」和一大段 Coze 教程。
     不到 0.5 秒：**不调 STT**，按没人声处理（不注入、飞书写一行不念）；恰好 0.5 秒照常转写。"""
-    monkeypatch.setattr(L, "_archive_app_voice", lambda p: "/tmp/fake.wav")
+    monkeypatch.setattr(LV, "_archive_app_voice", lambda p: "/tmp/fake.wav")
     for secs, transcribed in ((0.1, False), (0.49, False), (0.5, True)):
-        monkeypatch.setattr(L, "_wav_seconds", lambda _p, s=secs: s)
+        monkeypatch.setattr(LV, "_wav_seconds", lambda _p, s=secs: s)
         stt = FakeSTT(text="在这个 AI 时代，拥有一个属于自己的 AI Agent……")
         env = Env(stt=stt)
         try:
@@ -225,9 +225,9 @@ def test_stt_failed_or_raises_is_told_not_swallowed():
             assert env.wait(lambda: env.vc.said and env.feishu.speech)
             assert env.feishu.calls == [] and env.handled == [] and env.feishu.spoken == []
             assert any("没识别出来" in t for _, t in env.feishu.sent)
-            assert env.vc.said[0][0] == L._VOICE_FAIL_SPOKEN               # 带情绪标签才会被念
+            assert env.vc.said[0][0] == LP._VOICE_FAIL_SPOKEN               # 带情绪标签才会被念
             assert re.fullmatch(r"[0-9a-f]+-[0-9a-f]{8}", env.vc.said[0][1])          # 正式那一档（带 fid）
-            assert env.feishu.speech[0][:3] == ("ou_chris", L._VOICE_FAIL_SPOKEN, env.vc.said[0][1])
+            assert env.feishu.speech[0][:3] == ("ou_chris", LP._VOICE_FAIL_SPOKEN, env.vc.said[0][1])
             assert env.wait(lambda: not os.path.exists(stt.paths[0][0]))
         finally:
             env.close()
@@ -283,7 +283,7 @@ def test_registered_on_cc_voice():
 
 
 def test_stt_wiring():
-    src = source_of("closecrab.channels.livekit")
+    src = source_of("closecrab.channels.app")
     seg = src[src.index("async def _transcribe"):src.index("async def _voice_to_bot")]
     assert "self._stt.transcribe_checked" in seg and "archive_voice_corpus" in seg
     fsrc = source_of("closecrab.channels.host")
@@ -308,7 +308,7 @@ def test_archive_keeps_last_n(tmp_path):
     _m4a(src)
     root = str(tmp_path / "arch")
     for _ in range(5):
-        assert L._archive_app_voice(src, root=root, keep=3)
+        assert LV._archive_app_voice(src, root=root, keep=3)
         time.sleep(0.02)
     metas = sorted(glob.glob(os.path.join(root, "app-*", "*.json")))
     assert len(metas) == 3
@@ -323,7 +323,7 @@ def test_archive_keeps_last_n(tmp_path):
 def test_archive_failure_is_none(tmp_path):
     p = tmp_path / "bad.m4a"
     p.write_bytes(b"junk")
-    assert L._archive_app_voice(str(p), root=str(tmp_path / "a")) is None
+    assert LV._archive_app_voice(str(p), root=str(tmp_path / "a")) is None
 
 
 def test_contract_doc():
@@ -338,7 +338,7 @@ def test_transcript_sent_back_for_each_status(monkeypatch):
                       (FakeSTT(text="", status="no_voice"), ("no_voice", "")),
                       (FakeSTT(text="", status="failed"), ("failed", ""))]:
         got = []
-        monkeypatch.setattr(L, "_publish_transcript", lambda s, i, st, tx: got.append((s, i, st, tx)))
+        monkeypatch.setattr(LV, "_publish_transcript", lambda s, i, st, tx: got.append((s, i, st, tx)))
         env = Env(stt=stt)
         try:
             assert deliver(env, sid="CLIP-1")[0] is True
@@ -350,16 +350,16 @@ def test_transcript_sent_back_for_each_status(monkeypatch):
 
 def test_transcript_payload_shape():
     import json as _j
-    assert _j.loads(L._transcript_payload("A", "ok", "你好")) == {"id": "A", "status": "ok", "text": "你好"}
-    assert _j.loads(L._transcript_payload("A", "no_voice", "幻觉")) == {"id": "A", "status": "no_voice", "text": ""}
-    assert L._TRANSCRIPT_TOPIC == "cc.voice.transcript"
+    assert _j.loads(LP._transcript_payload("A", "ok", "你好")) == {"id": "A", "status": "ok", "text": "你好"}
+    assert _j.loads(LP._transcript_payload("A", "no_voice", "幻觉")) == {"id": "A", "status": "no_voice", "text": ""}
+    assert LP._TRANSCRIPT_TOPIC == "cc.voice.transcript"
 
 
 def test_publish_transcript_noop_when_not_connected():
     from closecrab.voice import livekit_out as M
     M._connected = False
-    L._publish_transcript(GOOD, "A", "ok", "x")          # 不抛
-    L._publish_transcript(GOOD, "", "ok", "x")
+    LV._publish_transcript(GOOD, "A", "ok", "x")          # 不抛
+    LV._publish_transcript(GOOD, "", "ok", "x")
 
 
 def test_publish_transcript_goes_through_the_one_room(monkeypatch):
@@ -380,8 +380,8 @@ def test_publish_transcript_goes_through_the_one_room(monkeypatch):
     room.local_participant = LP()
     ran = []
     monkeypatch.setattr(M, "run_in_room", lambda fn: ran.append(asyncio.run(fn(room))) or True)
-    L._publish_transcript(GOOD, "CLIP", "ok", "你好")
-    L._publish_transcript(GOOD, "", "failed", "")
+    LV._publish_transcript(GOOD, "CLIP", "ok", "你好")
+    LV._publish_transcript(GOOD, "", "failed", "")
     lp = room.local_participant
     assert len(ran) == 2
     assert lp.data[0][1]["topic"] == "cc.voice.transcript" and lp.data[0][1]["destination_identities"] == [GOOD]

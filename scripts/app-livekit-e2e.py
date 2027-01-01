@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""App ⇄ bot 的 LiveKit 端到端冒烟：真 SFU、真 `livekit_out` ＋ `LiveKitChannel`，假 BotCore。
+"""App ⇄ bot 的 LiveKit 端到端冒烟：真 SFU、真 `livekit_out` ＋ `AppChannel`，假 BotCore。
 
 用一个**独立的测试房间** `cc-app-e2e-<时间>`（脚本里断言了前缀，进不了任何 bot 的房间），
-bot 一侧是本进程里真的 `voice/livekit_out.py`（`<bot>-speaker`）＋ 真的 `channels/livekit.py`，
+bot 一侧是本进程里真的 `voice/livekit_out.py`（`<bot>-speaker`）＋ 真的 `channels/app/`，
 App 一侧是本进程里另一个参与者（identity 照 App 的格式 `voice_assistant_user_<uuid>`）。
 
 旁路全部换成本地的：不写 LiveKit 名单库、不写聊天影子 Firestore、不写 ~/voice-regression、
@@ -73,7 +73,7 @@ def _load_shared_cfg() -> dict:
 
 def setup_bot(room: str, tmp: str):
     """装好 bot 一侧并连上测试房间。返回 (core, channel, livekit_out 模块)。"""
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import channel as LC, voice_in as LV
     from closecrab.app import history_audio as app_audio, chat_shadow as app_chat_shadow
     from closecrab.voice import avatar_link, livekit_out
     from closecrab.livekit import registry as livekit_registry
@@ -92,15 +92,15 @@ def setup_bot(room: str, tmp: str):
         app_files.FILES_ROOT = os.path.join(tmp, "app-files")
     except ImportError:
         pass
-    L._archive_app_voice = lambda *a, **k: None
-    L.archive_voice_corpus = lambda *a, **k: None
+    LV._archive_app_voice = lambda *a, **k: None
+    LV.archive_voice_corpus = lambda *a, **k: None
 
     from closecrab.infra.secrets import livekit_api_secret
     shared = _load_shared_cfg()
     cfg = {"url": shared["url"], "api_key": shared["api_key"],
            "api_secret": livekit_api_secret(), "room": room}
     core = FakeCore()
-    ch = L.LiveKitChannel(core, stt=FakeSTT(), bot_name=BOT)
+    ch = LC.AppChannel(core, stt=FakeSTT(), bot_name=BOT)
     ch.attach()
     assert livekit_out.start(BOT, config=cfg)
     app_chat_shadow.get()._loaded.set()

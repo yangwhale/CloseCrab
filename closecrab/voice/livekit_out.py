@@ -840,7 +840,7 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
 #
 # 2026-12-09 App 解耦（设计文档第 2 步）：App 的文字（`lk.chat`）和按住说话（`cc.voice`）
 # 原来就在这个文件里处理、经 main.py 那座桥直接注入飞书频道。现在那一半搬到了
-# `closecrab/channels/livekit.py`（LiveKit 通道，交给 BotCore，不依赖飞书）。
+# `closecrab/channels/app/`（LiveKit 通道，交给 BotCore，不依赖飞书）。
 #
 # 但**房间连接仍然只有这一条**：LiveKit 通道不自己连房间，只往这里挂 handler ——
 # 每次连上（含重连）`_session` 会把新的 room 交给每个 handler，由它们在 room 上注册

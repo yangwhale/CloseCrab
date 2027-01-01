@@ -86,7 +86,7 @@ INCOMING_STALE = 3600
 IMAGE_MAX_BYTES = 20 * 1024 * 1024
 FILE_MAX_BYTES = 50 * 1024 * 1024
 MAX_ATTS = 9
-TEXT_MAX_CHARS = 2000            # 同 channels/livekit._CHAT_MAX_CHARS
+TEXT_MAX_CHARS = 2000            # 同 channels/app/protocol._CHAT_MAX_CHARS
 POST_WAIT = 30.0                 # cc.post 最多等附件到齐这么久（App 侧 RPC 超时 40 秒）
 
 THUMB_EDGE = 512

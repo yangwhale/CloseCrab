@@ -144,9 +144,9 @@ def test_line_status():
 
 
 def test_post_ack():
-    from closecrab.channels import livekit as L
-    assert L.post_ack("cca-c", None) == {"ok": True, "id": "cca-c"}
-    a = L.post_ack("cca-c", {"oseq": 5, "trev": 6, "ts": 1.5, "state": "received"})
+    from closecrab.channels.app import channel as LC, protocol as LP
+    assert LP.post_ack("cca-c", None) == {"ok": True, "id": "cca-c"}
+    a = LP.post_ack("cca-c", {"oseq": 5, "trev": 6, "ts": 1.5, "state": "received"})
     assert a == {"ok": True, "id": "cca-c", "oseq": 5, "trev": 6, "ts": 1.5, "state": "received"}
 
 
@@ -171,7 +171,7 @@ def test_turn_stop_rpc():
     """cc.turn.stop：走 interrupt_worker（会话主人那把 key），回包 stopped；非 App 调用拒绝；投递不出去 not_ready。"""
     import asyncio
     import types
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import channel as LC, protocol as LP
 
     calls = []
 
@@ -188,7 +188,7 @@ def test_turn_stop_rpc():
 
     async def run():
         loop = asyncio.get_running_loop()
-        ch = L.LiveKitChannel(Core(loop))
+        ch = LC.AppChannel(Core(loop))
         ch._core_loop = lambda: loop
         ok = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"))
         bad = await ch._rpc_turn_stop(types.SimpleNamespace(caller_identity="someone"))
@@ -323,7 +323,7 @@ def test_voice_line_get_pending_while_receiving_and_resend_dedup(monkeypatch):
     import json
     import threading
     import types
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import channel as LC, protocol as LP
     from closecrab.app import quote as app_quote
     from _livekit_harness import GOOD, ByteReader, Env
 
@@ -357,7 +357,7 @@ def test_voice_line_get_pending_while_receiving_and_resend_dedup(monkeypatch):
         assert env.wait(lambda: "V1" not in env.lk._voice_inflight, 3)
         assert get("ccv-NEVER")["status"] == "gone"                       # ③ 根本没收到
         # ④ 去重表过期后再补发：影子里已有这行 ⇒ 不再投递
-        env.lk._voice_seen = L._SeenIds()
+        env.lk._voice_seen = LP._SeenIds()
         n = len(env.handled)
         assert asyncio.run(env.lk._deliver_voice(ByteReader(audio, sid="V1"), GOOD)) is False
         assert "V1" not in env.lk._voice_inflight and len(env.handled) == n
@@ -377,7 +377,7 @@ def test_requeue_and_line_resubmit_rpc(monkeypatch):
     import asyncio
     import json
     import types
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import channel as LC, protocol as LP
     from closecrab.core import app_queue as Q
     from closecrab.app import quote as app_quote
     from _livekit_harness import GOOD, ByteReader, Env
@@ -414,7 +414,7 @@ def test_requeue_and_line_resubmit_rpc(monkeypatch):
 
     async def run():
         loop = asyncio.get_running_loop()
-        ch = L.LiveKitChannel(Core(loop))
+        ch = LC.AppChannel(Core(loop))
         ch._core_loop = lambda: loop
 
         async def again():

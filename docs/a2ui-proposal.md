@@ -68,12 +68,12 @@ bot 进程里有一条 LiveKit 房间连接，参与者 identity 是 `<bot名>-s
 
 | 推什么 | 走哪条 | 服务端函数 | App 端 |
 |---|---|---|---|
-| 回复文字 | 文本流 `lk.transcription`，段 id 前缀决定画法（`ccr-` 回复、`ccn-` 提示、`ccf-` 文件…） | `closecrab/voice/livekit_out.py` `publish_reply_text`；别的通道同步过来的行走 `closecrab/channels/livekit.py` `_publish_line` | `CCChatFeed`（`registerTextStreamHandler(for: "lk.transcription")`），气泡正文 `CCChatType` 里 `AttributedString(markdown:)` |
+| 回复文字 | 文本流 `lk.transcription`，段 id 前缀决定画法（`ccr-` 回复、`ccn-` 提示、`ccf-` 文件…） | `closecrab/voice/livekit_out.py` `publish_reply_text`；别的通道同步过来的行走 `closecrab/channels/app/` `_publish_line` | `CCChatFeed`（`registerTextStreamHandler(for: "lk.transcription")`），气泡正文 `CCChatType` 里 `AttributedString(markdown:)` |
 | 回复语音 | 音轨直播 ＋ 字节流 `cc.reply-audio`（整段 ALAC） | `publish_reply_audio` / `publish_reply_turn` | `CCReplyAudioStore`、`CCReplyQueue` |
 | bot 状态 | 参与者属性 `cc.bot.state`（含 `wait` / `opts` / `optl`）、`cc.status` | `livekit_out.publish_state` / `publish_status`，内容来自 `closecrab/core/agent_state.py` `AgentState.snapshot()` | `CCBotStatus`（`ingest`）→ 各视图 |
-| 图片 / 文件 | 数据消息 `cc.line.atts` ＋ 字节流 `cc.file`（缩略图主动推、原件按 RPC `cc.file.get` 拉） | `closecrab/app/files.py`、`LiveKitChannel.send_files` | `CCFileStore`、`CCFileViewer` |
+| 图片 / 文件 | 数据消息 `cc.line.atts` ＋ 字节流 `cc.file`（缩略图主动推、原件按 RPC `cc.file.get` 拉） | `closecrab/app/files.py`、`AppChannel.send_files` | `CCFileStore`、`CCFileViewer` |
 
-App → bot：文字走文本流 `lk.chat`（`closecrab/channels/livekit.py` 收、只认 token 服务签的 App identity），
+App → bot：文字走文本流 `lk.chat`（`closecrab/channels/app/` 收、只认 token 服务签的 App identity），
 带附件的消息走 RPC `cc.post`，其余动作全是 RPC（`cc.playback.*`、`cc.turn.stop`、`cc.react` …）。
 所有在 App 上出现过的行进 Firestore 聊天影子 `bots/{name}/app_chat/{room}/lines`，断线用 `cc.history` 补拉。
 

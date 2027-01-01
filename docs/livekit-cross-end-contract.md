@@ -11,7 +11,7 @@
 
 > **App 聊天页消息流重写（2026-12-16 起，`feat/chat-pipeline`）**：消息编号、`cc.post` 回执、影子 `oseq` / `trev` / `rrev` / `state`、`cc.line.get`、`lk.transcription` 的 `cc.*` 属性等改动的设计与服务端改动清单见 [`app-chat-pipeline-design.md`](app-chat-pipeline-design.md)（§0.1、§5.1）。服务端第一批已落地（`pipeline2`）：`lk.transcription` 每行带属性 `cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log?` / `cc.state?`（字符串），2027-01-01 起另带 `cc.source`（app / voice / feishu / inbox，同影子 `source`）和 `cc.spoken?`（`"1"` 这一行进了 TTS / `"0"` 没有，同影子 `spoken`，老行没有就不带）；影子行字段 `oseq`（第一次记下时的 seq，之后不变，**排序用它**）、`trev`（正文 / 状态版本）、`rrev`（表情版本，没点过 0）、`state`（用户行：received / submitted / failed …）；`seq` 仍是同步游标。服务端起的 id 主体统一成 `<毫秒 hex>-<8 位随机 hex>`。
 
-相关仓库：服务端 `closecrab/voice/livekit_out.py`（房间连接、bot → App）、`closecrab/channels/livekit.py`（App → bot）；
+相关仓库：服务端 `closecrab/voice/livekit_out.py`（房间连接、bot → App）、`closecrab/channels/app/`（App → bot）；
 语音助手 agent（独立仓库）；客户端 `agent-starter-swift`。
 
 ---
@@ -148,9 +148,9 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `cc.bot.state` | `<房间名>-speaker` | 客户端 | bot 在忙什么（任务/步骤/耗时）；`wait` ＝在等你回话的那句、`opts` ＝ bot 推荐的 0~4 个答案（点了原样发回）、`optl` ＝ 与之一一对应的按钮短标签（均 2026-10-06 加，客户端缺省当空）；`log` ＝这一轮的日志 id、`tasks[]` 加 `tu` / `bg` / `n` / `last` / `par`（2026-12-14，步骤详情页，字段表见 `bot-state-protocol.md`）、`tasks[].log` ＝该子 agent 的步骤记在哪一轮（2026-12-30，App 本机没有那一轮时用它拉 `cc.turn.steps`）；`title` ＝这一轮的概括式短标题（Haiku 后台生成，晚到 1 秒左右、可能没有；空串 / 缺键 App 用截断兜底，2026-12-14 晚加） |
 | `cc.status` | `<房间名>-speaker` | 客户端（聊天页底部那行小灰字） | 跟飞书进度卡片底部那行同一份信息，JSON `{"busy": bool, "started_at": epoch秒\|null, "ctx_pct": int, "turns": int, "worker": "CC", "model": "Opus 5.5"}`。**谁写什么时候写**：LiveKit 通道挂上时一份空闲的（没连上先记下，连上补发）；BotCore 每一轮开始写 `busy=true` ＋ `started_at`，过程中 ctx / 轮次变了再写（3 秒限频），结束（含异常 / 打断）写 `busy=false`、`started_at=null`。**耗时不发**，客户端拿 `started_at` 本地每秒算。`worker` / `model` 是服务端缩好的简称（`shorten_worker_name` / `shorten_model_name`）。老服务端没有这个键，客户端整行不显示（2026-12-13 加） |
-| `cc.caps` | `<房间名>-speaker`（`LiveKitChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | **LiveKit 参与者属性（Participant Attributes）**，宣告服务端支持的能力（JSON 数组，仅宣告能力不存运行时开关值），现在是 `["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui","voice","lecture_mode","live_stage"]`（`live_stage` 2027-01-01 加：`show` 卡在聊天影子 `row.ui["stage"]` 与文本流 topic `cc.ui` 的消息 `attributes` 上带 `cc.log`/`cc.fid`/`cc.stage_idx`/`cc.stage_total`，并支持 `cc.playback.skip(scope:"section")` 与 `cc.playback.replay(queue:[…])`，见 **§5g**）（`lecture_mode` 2027-01-01 加：多媒体讲课模式开关，`cc.profile.set` 收 `lecture_media`、`/api/rooms` 带 `lecture_media`、LiveKit 参与者属性 `cc.lecture_media`，见 **§5f**）（`voice` 12-31 加：`cc.profile.set` 收 `voice` 键、`/api/rooms` 每项带 `voice`，App 看到它才出「换声音」入口，见 **§5f**）（`a2ui` 12-29 加：有 `cc.ui` 卡片流和 `cc.ui.action`，卡片是影子里的 `cck-` 行、`cc.history` 带回，见 **§5g**）（`voiceatts` 12-21 加：`cc.voice` 认 attributes `cc.atts` / `cc.text`，新 App 看到它才把输入框里的附件和字随按住说话那段一起带上，见下面 `cc.voice` 那行；没有它就跟原来一样，语音单独发、托盘留在输入框里；`resubmit` 12-17 15 点加：有 `cc.line.resubmit`，App 才给已取消的那条出「重发」（同一个编号原样再交给 bot）；`voiceack` 12-17 下午加：语音流在收 / 在转写、影子里还没那一行时 `cc.line.get ccv-<clip>` 回 `pending`，App 凭它把「服务端在处理」和「根本没收到」分开，过 15 秒还是 `gone` 才标「没有送达」；`cancel` 12-17 加：有 `cc.line.cancel`，App 才给排队中的气泡出「取消发送」；`stop` 12-17 加：有 `cc.turn.stop`，App 长按「处理中」卡片才出「停止这一轮」；`react` 2026-12-16 加：有它 App 才出「表情回应」入口；`pipeline2` 同日晚加：行带 `oseq`/`trev`/`rrev`、`cc.history` latest、`cc.line.get`、`cc.post` 回执带序号、`lk.transcription` 带 `cc.*` 属性，新 App 见不到它就只读）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
+| `cc.caps` | `<房间名>-speaker`（`AppChannel._register`，每次连上房间写一次） | 客户端（App 引用第一期） | **LiveKit 参与者属性（Participant Attributes）**，宣告服务端支持的能力（JSON 数组，仅宣告能力不存运行时开关值），现在是 `["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui","voice","lecture_mode","live_stage"]`（`live_stage` 2027-01-01 加：`show` 卡在聊天影子 `row.ui["stage"]` 与文本流 topic `cc.ui` 的消息 `attributes` 上带 `cc.log`/`cc.fid`/`cc.stage_idx`/`cc.stage_total`，并支持 `cc.playback.skip(scope:"section")` 与 `cc.playback.replay(queue:[…])`，见 **§5g**）（`lecture_mode` 2027-01-01 加：多媒体讲课模式开关，`cc.profile.set` 收 `lecture_media`、`/api/rooms` 带 `lecture_media`、LiveKit 参与者属性 `cc.lecture_media`，见 **§5f**）（`voice` 12-31 加：`cc.profile.set` 收 `voice` 键、`/api/rooms` 每项带 `voice`，App 看到它才出「换声音」入口，见 **§5f**）（`a2ui` 12-29 加：有 `cc.ui` 卡片流和 `cc.ui.action`，卡片是影子里的 `cck-` 行、`cc.history` 带回，见 **§5g**）（`voiceatts` 12-21 加：`cc.voice` 认 attributes `cc.atts` / `cc.text`，新 App 看到它才把输入框里的附件和字随按住说话那段一起带上，见下面 `cc.voice` 那行；没有它就跟原来一样，语音单独发、托盘留在输入框里；`resubmit` 12-17 15 点加：有 `cc.line.resubmit`，App 才给已取消的那条出「重发」（同一个编号原样再交给 bot）；`voiceack` 12-17 下午加：语音流在收 / 在转写、影子里还没那一行时 `cc.line.get ccv-<clip>` 回 `pending`，App 凭它把「服务端在处理」和「根本没收到」分开，过 15 秒还是 `gone` 才标「没有送达」；`cancel` 12-17 加：有 `cc.line.cancel`，App 才给排队中的气泡出「取消发送」；`stop` 12-17 加：有 `cc.turn.stop`，App 长按「处理中」卡片才出「停止这一轮」；`react` 2026-12-16 加：有它 App 才出「表情回应」入口；`pipeline2` 同日晚加：行带 `oseq`/`trev`/`rrev`、`cc.history` latest、`cc.line.get`、`cc.post` 回执带序号、`lk.transcription` 带 `cc.*` 属性，新 App 见不到它就只读）。**新 App 发引用前先看它**：有 `quote` 才走 `cc.post.quote` / `cc.voice` 的 `cc.quote`；没有（老服务端会悄悄忽略不认识的字段，bot 就答非所问）就把引用折进正文，用 `[引用消息 · …]\n> …\n\n正文` 的格式。以后加能力往数组里加（2026-12-15 加） |
 | `cc.lecture_media` | `<房间名>-speaker`（`bot_profile.register` 连上房间写一次，`cc.profile.set` 或 `/lecture` 切换时立刻补写） | 客户端（⏳ 待接，2027-01-01 加） | **LiveKit 参与者属性（Participant Attributes）**，跟随 bot 状态的多媒体讲课模式开关实时值：`"1"` ＝ 多媒体讲课模式（默认），`"0"` ＝ 普通纯语音模式。让在线多端（iPhone / Mac）开关状态秒级同步；离线端回来由 `/api/rooms` 的 `lecture_media` 兜底。注意勿与文本流 topic `cc.ui` 的消息 `attributes` 混淆。老 App 忽略 |
-| `cc.boot` | `<房间名>-speaker`（`LiveKitChannel._publish_caps`，跟 `cc.caps` 同一次写） | 客户端（⏳ 待接，12-30 加） | **启动批次号**：bot 进程启动时的毫秒时刻（字符串），进程活着就不变。App 记住上一次看到的值，**变了 ＝ 服务端重启过** → 自己做一次重连会做的事：`cc.history` 补拉 ＋ 重新确认各接收处理器。起因：12-30 服务端重启后新进程以同一 identity 秒进房，App 看不到 bot 离开，「bot 进房间」补拉不触发，Mac 不重连就看不到新消息。缺这个键（老服务端）⇒ 照旧只靠「bot 进房间」 |
+| `cc.boot` | `<房间名>-speaker`（`AppChannel._publish_caps`，跟 `cc.caps` 同一次写） | 客户端（⏳ 待接，12-30 加） | **启动批次号**：bot 进程启动时的毫秒时刻（字符串），进程活着就不变。App 记住上一次看到的值，**变了 ＝ 服务端重启过** → 自己做一次重连会做的事：`cc.history` 补拉 ＋ 重新确认各接收处理器。起因：12-30 服务端重启后新进程以同一 identity 秒进房，App 看不到 bot 离开，「bot 进房间」补拉不触发，Mac 不重连就看不到新消息。缺这个键（老服务端）⇒ 照旧只靠「bot 进房间」 |
 | `cc.attention` | `<房间名>-speaker`（`app_attention`，2026-12-19 加） | 客户端（手机闲置休眠 `CCIdleSleep`，经 `CCBotStatus` → `CCAttention`） | **用户最后活跃时刻**：`{"t": <毫秒，服务端钟>}`。收到 RPC `cc.attention`，以及 `lk.chat` / `cc.voice` / `cc.post` / `cc.react` / `cc.turn.stop` / `cc.playback.*`（这些本身就是用户动作）时更新；**写入限频 20 秒**（窗口内的只抬高值，到点补写最后那份）；每次连上房间补写。手机把闲置计时起点取成 max(本机最后互动, t)（t 晚于本机现在按现在算）。**跨房间不做服务端共享**：手机同时连着全部勾选的房间、计时是全局一份，任何一个房间的 t 都复位它；Mac 上操作的房间手机没连时收不到。**手机已经休眠（房间断开）时收不到，叫不醒它**（没有推送），只能等用户把手机 App 拿回前台。老 App 不读，忽略 |
 | `lk.agent.state` | 语音助手 agent | 客户端 | `listening` / `thinking` / `speaking` |
 
@@ -165,10 +165,10 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `cc.line.state` | `<房间名>-speaker`（`livekit_out.publish_line_state`，状态变了时，reliable，发给所有 App） | 客户端（新聊天页 `CCChatFeed`） | `{"v":1, "id", "state", "trev"}`：App 一行的状态——`queued`（收下 1 秒还没开跑）/ `submitted`（交给 bot）/ `cancelled`（排队时被取消）。按 `trev` 判新旧；老 App 没有这个 topic 的处理器，直接丢（12-17 加） |
 | `cc.reply.stop` | `<房间名>-speaker`（`livekit_out.publish_reply_stop`，打断 / 「停」时，`discord_voice_sidecar._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
-| `cc.file.ack` | `<房间名>-speaker`（`LiveKitChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |
+| `cc.file.ack` | `<房间名>-speaker`（`AppChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |
 | `cc.line.atts` | `<房间名>-speaker`（`app_files.publish_atts_line`，紧挨在对应那条 `lk.transcription` **之前**发，reliable；发给在线 App —— `cca-` 那行不回给发送方） | 客户端 | 一行聊天带的附件：`{"v":1, "id":<段 id>, "atts":[{id, kind, name, mime, size, w?, h?, cap?}]}`。**没有服务器路径**；`kind` ＝ `image` / `file`；`w` / `h` 只有图片有；`cap` 是 bot `<send-file caption=…>` 的说明。之后每张图的缩略图走字节流 `cc.file`（`variant=thumb`）。9 个附件约 2 KB，单包放得下（2026-12-14 加） |
-| `cc.line.quote` | `<房间名>-speaker`（`channels/livekit._publish_line_quote`，紧挨在对应那条 `lk.transcription`（和 `cc.line.atts`）**之前**发，reliable；发给除发送方以外的在线 App） | 客户端（App 引用第一期） | 一行聊天带的引用：`{"v":1, "id":<段 id，cca-<cid> / ccv-<clip>>, "quote":{id, from, name, kind, part?, text?, att?}}`，字段同影子 `quote`（§5d，text ≤ 200 字预览、无服务器路径）。老 App 没这个 topic 的处理器，直接丢，只是看不到引用块（2026-12-15 加） |
-| `cc.line.react` | `<房间名>-speaker`（`channels/livekit._rpc_react`，`cc.react` 成功后发，reliable；**发给所有在线 App，包括点的那台**） | 客户端（App 表情回应第一期） | 一行 bot 回复上的表情：`{"v":1, "id":<段 id>, "reactions":{emoji: ts}}`，**整份状态**（不是增量），收两遍无妨；`{}` ＝ 全撤了。老 App 没这个 topic 的处理器，直接丢（2026-12-16 加）。**第二期同日**：bot 回点用户的消息也走它，多两个键 `"by":"bot"`、`"hint":<那行正文前 40 字>`，`id` 是用户那行（`cca-` / `ccv-` / `ccu-`），发送方 `BotCore.dispatch_react` → `LiveKitChannel.react_to_user`；本机打字那行是 SDK 的 UUID、对不上 `cca-<流 id>`，App 按 `hint` 找自己那一侧最近一行。老 App 把它当 bot 行处理，本地找不到这个 id 就丢 |
+| `cc.line.quote` | `<房间名>-speaker`（`channels/app/publish._publish_line_quote`，紧挨在对应那条 `lk.transcription`（和 `cc.line.atts`）**之前**发，reliable；发给除发送方以外的在线 App） | 客户端（App 引用第一期） | 一行聊天带的引用：`{"v":1, "id":<段 id，cca-<cid> / ccv-<clip>>, "quote":{id, from, name, kind, part?, text?, att?}}`，字段同影子 `quote`（§5d，text ≤ 200 字预览、无服务器路径）。老 App 没这个 topic 的处理器，直接丢，只是看不到引用块（2026-12-15 加） |
+| `cc.line.react` | `<房间名>-speaker`（`channels/app/rpcs.py` `_rpc_react`，`cc.react` 成功后发，reliable；**发给所有在线 App，包括点的那台**） | 客户端（App 表情回应第一期） | 一行 bot 回复上的表情：`{"v":1, "id":<段 id>, "reactions":{emoji: ts}}`，**整份状态**（不是增量），收两遍无妨；`{}` ＝ 全撤了。老 App 没这个 topic 的处理器，直接丢（2026-12-16 加）。**第二期同日**：bot 回点用户的消息也走它，多两个键 `"by":"bot"`、`"hint":<那行正文前 40 字>`，`id` 是用户那行（`cca-` / `ccv-` / `ccu-`），发送方 `BotCore.dispatch_react` → `AppChannel.react_to_user`；本机打字那行是 SDK 的 UUID、对不上 `cca-<流 id>`，App 按 `hint` 找自己那一侧最近一行。老 App 把它当 bot 行处理，本地找不到这个 id 就丢 |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
 
@@ -177,7 +177,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
 | `lk.chat` attributes `cc.gesture` / `cc.optl` | 客户端（AirPods 头部手势回答，2026-12-22 22:47） | `<房间名>-speaker` | 可缺。bot 在等回话（`cc.bot.state` 有 `wait` 和 ≥2 个 `opts`）时 App 武装 10 秒：点头发 `opts[0]`、摇头发 `opts[1]`，`cc.gesture`=`nod`/`shake`/`wobble`（12-23 加摆头：三选项时点头＝左、摆头＝中、摇头＝右；两选项时摇头＝右），`cc.optl`=对应按钮短标签；服务端照常交给 bot，并按中间提示那一档念「好，<短标签>」（`livekit._say_gesture_confirm`）。不带 ⇒ 跟原来一样 |
 | `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；**讲课投屏分段：语音模式下 `show` 卡在前一段播完时才记影子并推**（§5g，开关 `ui_card_sync`）；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了）/`picked`（table 点了按钮））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`/`table`/`show`，12-29 第二、三批及讲课投屏，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
-| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/livekit.py` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「⚠️ 没发」警告行都在（2026-12-30 起 App 显示去掉「📎 已发到 App：…」成功提示行，直接看附件气泡或卡片）；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）；另带影子那一套 `cc.*`，其中 `cc.source`、`cc.spoken`（2027-01-01）：`ccr-` 行播放器收下的是 `"1"`，BotCore 自己跑那一轮没念、只发文字的是 `"0"`。**`<display>…</display>` 块（2027-01-01，Chris 13:03「念」和「显示」分开）**：bot 回复里的技术细节放进这个块，块内内容留在这一行文字里（标签本身剥掉，不显示），但不进 TTS —— 所以这一行照样是 `cc.spoken="1"`（块外念了）；整段回复都是块时不念，按没进播放器那条路发 `ccr-`，`cc.spoken="0"`。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
+| `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/app/` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「⚠️ 没发」警告行都在（2026-12-30 起 App 显示去掉「📎 已发到 App：…」成功提示行，直接看附件气泡或卡片）；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）；另带影子那一套 `cc.*`，其中 `cc.source`、`cc.spoken`（2027-01-01）：`ccr-` 行播放器收下的是 `"1"`，BotCore 自己跑那一轮没念、只发文字的是 `"0"`。**`<display>…</display>` 块（2027-01-01，Chris 13:03「念」和「显示」分开）**：bot 回复里的技术细节放进这个块，块内内容留在这一行文字里（标签本身剥掉，不显示），但不进 TTS —— 所以这一行照样是 `cc.spoken="1"`（块外念了）；整段回复都是块时不念，按没进播放器那条路发 `ccr-`，`cc.spoken="0"`。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 `lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
 
@@ -190,7 +190,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `ccv-<clip id>` | 主人在**另一台设备**上按住说话的转写（`🎤 …`，发给除发送方以外的 App，12-10）；老版 App（不带 clip id）的语音转写回显 | 右边 | — |
 | `cca-<字节流 id>` | 主人在**另一台设备**上打的字，发给除发送方以外的 App（12-10，手机和 Mac 同步） | 右边 | — |
 | `cca-<cid>` | 主人在一台设备上发的**带附件的消息**（`cc.post`），发给除发送方以外的 App（先 `cc.line.atts`，后缩略图）；App 本机发送时就用这个 id 记了一行 | 右边，附件气泡 | user |
-| `ccf-` | **bot 发的图 / 文件**（回复里的 `<send-file>`，`LiveKitChannel.send_files`），发给所有 App；文字是「[图片] 名」「[文件] 名」每个一行，有说明另起一行 | 左边，附件气泡 | bot |
+| `ccf-` | **bot 发的图 / 文件**（回复里的 `<send-file>`，`AppChannel.send_files`），发给所有 App；文字是「[图片] 名」「[文件] 名」每个一行，有说明另起一行 | 左边，附件气泡 | bot |
 | `cck-` | **A2UI 卡片**（bot 回复里的 `<ask-form>` / `<confirm-action>` / `<ui-card>`，2026-12-29，§5g）：不走 `lk.transcription`，走文本流 `cc.ui`（attributes 带同一个段 id）；影子行带 `ui` | 按 `ui.msgs` 画原生卡片（`place=sheet` 弹出） | bot |
 
 App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送方以外**的其他 App（`_publish_to_other_devices`），发送方自己不收：打字 `cca-<字节流 id>`（side user，source app），
@@ -206,7 +206,7 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 ⚠️ **2026-10-05 起：文字给 bot，语音给语音助手。** 之前 `lk.chat` 是语音助手接的
 （livekit-agents 的 RoomIO 默认 `text_input` 开着）；现在语音助手那边
 `RoomOptions(text_input=False)` 关掉了，由 bot 进程里的 **LiveKit 通道**
-（`closecrab/channels/livekit.py`，挂在 `livekit_out` 那条房间连接上）接收，交给 BotCore，
+（`closecrab/channels/app/`，挂在 `livekit_out` 那条房间连接上）接收，交给 BotCore，
 落到**主人的会话**（头部 `[from: CloseCrab App]`）。BotCore 先同步给其他通道显示
 （飞书私聊里一行 `📱 CloseCrab：…`），主通道 host 在时由它照私聊流程跑这一轮（`host_turn`；
 回复卡片、语音双推，跟 12-09 之前逐字一样）。
@@ -237,7 +237,7 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
   或整段音频到了（`cc.reply-audio`）换回四颗按钮。
 - 回复属于哪一轮：服务端 `BotCore._handle_message_locked` 把日志 id 记进 `msg.metadata["turn_log"]`，
   `speak_text` → `say_route(turn_log=)` → `stream_speak_text(turn_log=)` → `publish_reply_text(log=)`；
-  BotCore 自己跑 App 那轮的回复经 `LiveKitChannel._make_msg` 的闭包带上。
+  BotCore 自己跑 App 那轮的回复经 `AppChannel._make_msg` 的闭包带上。
   App 有明说的就按它挂（`CCTurnSteps.assign(explicit:)`），没有的（老服务端、老行）才按先后猜。
 
 ## 3c. 字节流（LiveKit byte stream，带 topic）
@@ -274,7 +274,7 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 
 ⚠️ **2026-12-07 起：手机上的「按住说话」不再开麦给语音助手，改成录一段发给 bot。**
 跟飞书里直接推一条语音消息一个意思：bot 进程里的 LiveKit 通道
-（`channels/livekit.py` 的 `_deliver_voice`）收下、落临时文件，在 BotCore 的 loop 里用
+（`channels/app/` 的 `_deliver_voice`）收下、落临时文件，在 BotCore 的 loop 里用
 **飞书语音消息同一个 STT 引擎**（共用的 `speech/stt.py`，按 bot 配置的
 `stt_engine`）转文字，交给 BotCore：飞书里回显一行 `📱🎤 CloseCrab 语音：…`，
 飞书照 `inject_synthetic_text(..., voice=True)` 那条路跑这一轮，头部
@@ -300,7 +300,7 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 **问题**：上面 `lk.transcription` 那一路是「在场才收得到」—— App 锁屏、切后台、没网那段时间里 bot 回的话、
 别的 bot 发来的 inbox，回来以后聊天框里没有。
 
-**做法**：服务端在**同一个出口**（`livekit_out.publish_reply_text`、`channels/livekit.py` 的 `_publish_line`，
+**做法**：服务端在**同一个出口**（`livekit_out.publish_reply_text`、`channels/app/` 的 `_publish_line`，
 以及 App 打字 / 语音转写的接收处）每发一行就记一份影子（`closecrab/app/chat_shadow.py`），
 App 连上 / 回到前台时调 `cc.history` 要缺的行。**先记影子再判连没连上** —— 没连上时发不出去，影子照记。
 
@@ -366,7 +366,7 @@ App 照常落盘、播放。合成不全什么都不发，App 等超时后仍是
   - **本地两处缓存都只留最近 20 段，按最后取回 / 播放时间**（超出删最旧的，Chris 12-10）。
 
 
-## 5c. 图片和文件（服务端 `closecrab/app/files.py` ＋ `channels/livekit.py` ＋ `core/send_file.py`，2026-12-14）
+## 5c. 图片和文件（服务端 `closecrab/app/files.py` ＋ `channels/app/` ＋ `core/send_file.py`，2026-12-14）
 
 设计文档（协议以它为准）：App 仓库 `docs/attachments-design.md`。两个方向都走 LiveKit 字节流，不经 GCS。
 
@@ -410,7 +410,7 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 
 冒烟：`scripts/app-livekit-e2e.py`（独立测试房间，扮 App 走一遍上传 / 提交 / 下发 / 取回 / 补拉）。
 
-## 5d. 引用（服务端 `closecrab/app/quote.py` ＋ `channels/livekit.py`，2026-12-15）
+## 5d. 引用（服务端 `closecrab/app/quote.py` ＋ `channels/app/`，2026-12-15）
 
 设计稿（协议以它为准）：App 仓库 `docs/quote-design.md`（R1–R16，第一期）。**没有新 RPC**：`cc.post` 加字段 `quote`、
 `cc.voice` 加 attribute `cc.quote`、影子行加字段 `quote`、新数据包 `cc.line.quote`、新属性 `cc.caps`。
@@ -457,7 +457,7 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
 
 ---
 
-## 5e. 表情回应（服务端 `closecrab/app/react.py` ＋ `channels/livekit.py`，2026-12-16）
+## 5e. 表情回应（服务端 `closecrab/app/react.py` ＋ `channels/app/`，2026-12-16）
 
 设计稿：App 仓库 `docs/quote-design.md` §13（最小可用）。RPC `cc.react` → 改影子行 `reactions`（新 seq）→ 数据包
 `cc.line.react`（整份状态）发给所有 App；不在线的靠 `cc.history` 补拉。属性 `cc.caps` 带 `react`。

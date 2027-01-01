@@ -29,7 +29,7 @@
   卡片引用的 `<send-file id="…">` 成功时全端不印。失败 / 拦截警告「⚠️ 没发 …」全端保留。
 - 路径校验用**黑名单**（拍板第 8 条）：凭据、密钥这类一律拒发，命中在回复里说明。
 
-纯函数，不碰网络；真正拷进附件仓库、推给 App 的是 LiveKit 通道（`LiveKitChannel.send_files`）。
+纯函数，不碰网络；真正拷进附件仓库、推给 App 的是 LiveKit 通道（`AppChannel.send_files`）。
 """
 
 from __future__ import annotations

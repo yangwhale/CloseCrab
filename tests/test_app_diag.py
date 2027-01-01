@@ -5,7 +5,7 @@ import types
 
 sys.path.insert(0, ".")
 
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import channel as LC, publish as LPub, diag as LD  # noqa: E402
 
 
 class _Reader:
@@ -21,10 +21,10 @@ class _Reader:
 
 
 def _lk(monkeypatch, tmp_path):
-    monkeypatch.setattr(L, "DIAG_DIR", str(tmp_path))
-    monkeypatch.setattr(L, "DIAG_REQUEST", str(tmp_path / "REQUEST"))
-    monkeypatch.setattr(L, "_app_sender_ok", lambda who: who == "app-user")
-    return L.LiveKitChannel.__new__(L.LiveKitChannel)
+    monkeypatch.setattr(LD, "DIAG_DIR", str(tmp_path))
+    monkeypatch.setattr(LD, "DIAG_REQUEST", str(tmp_path / "REQUEST"))
+    monkeypatch.setattr(LPub, "_app_sender_ok", lambda who: who == "app-user")
+    return LC.AppChannel.__new__(LC.AppChannel)
 
 
 def test_saves_app_diag(monkeypatch, tmp_path):
@@ -36,14 +36,14 @@ def test_saves_app_diag(monkeypatch, tmp_path):
 def test_rejects_non_app_and_oversize(monkeypatch, tmp_path):
     lk = _lk(monkeypatch, tmp_path)
     assert asyncio.run(lk._deliver_diag(_Reader([b"x"]), "someone")) == ""
-    monkeypatch.setattr(L, "DIAG_MAX_BYTES", 4)
+    monkeypatch.setattr(LD, "DIAG_MAX_BYTES", 4)
     assert asyncio.run(lk._deliver_diag(_Reader([b"12345"]), "app-user")) == ""
 
 
 def test_take_request(monkeypatch, tmp_path):
     _lk(monkeypatch, tmp_path)
-    assert L._take_diag_request() == 0
+    assert LD._take_diag_request() == 0
     (tmp_path / "REQUEST").write_text("45")
-    assert L._take_diag_request() == 45 and not (tmp_path / "REQUEST").exists()
+    assert LD._take_diag_request() == 45 and not (tmp_path / "REQUEST").exists()
     (tmp_path / "REQUEST").write_text("99999")
-    assert L._take_diag_request() == 1440
+    assert LD._take_diag_request() == 1440

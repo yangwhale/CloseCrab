@@ -398,12 +398,12 @@ def shadow(monkeypatch):
 
 
 def test_publish_line_records_with_side_from_prefix(shadow, monkeypatch):
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import publish as LPub, voice_in as LV
     from closecrab.voice import livekit_out as M
     monkeypatch.setattr(M, "run_in_room", lambda fn: False)       # 没连上
-    L._publish_line("💬 飞书：喂", "ccu-1", source="feishu")
-    L._publish_line("好的", "ccm-2", source="inbox")
-    L._publish_line("📬 tommy 回报", "ccn-3", source="inbox")
+    LPub._publish_line("💬 飞书：喂", "ccu-1", source="feishu")
+    LPub._publish_line("好的", "ccm-2", source="inbox")
+    LPub._publish_line("📬 tommy 回报", "ccn-3", source="inbox")
     got = [(l["id"], l["side"], l["source"]) for l in shadow.since(0)["lines"]]
     assert got == [("ccu-1", "user", "feishu"), ("ccm-2", "bot", "inbox"), ("ccn-3", "notice", "inbox")]
 
@@ -428,18 +428,18 @@ def test_sidecar_publishes_reply_text_regardless_of_livekit_outlet():
 
 
 def test_app_text_and_voice_recorded_on_receive(shadow):
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import publish as LPub, voice_in as LV
     from _livekit_harness import GOOD, ByteReader, Env, FakeSTT, TextReader
     env = Env(stt=FakeSTT(text="打开灯"))
     try:
-        L._archive_app_voice, orig_arch = (lambda p, root=None, keep=None: None), L._archive_app_voice
-        L.archive_voice_corpus, orig_corpus = (lambda p: None), L.archive_voice_corpus
+        LV._archive_app_voice, orig_arch = (lambda p, root=None, keep=None: None), LV._archive_app_voice
+        LV.archive_voice_corpus, orig_corpus = (lambda p: None), LV.archive_voice_corpus
         try:
             assert asyncio.run(env.lk._deliver_chat(TextReader("几点了", "S9"), GOOD)) is True
             assert asyncio.run(env.lk._deliver_voice(ByteReader(b"\x00" * 2000, sid="CLIP7"), GOOD)) is True
             assert env.wait(lambda: len(shadow._lines) >= 2)
         finally:
-            L._archive_app_voice, L.archive_voice_corpus = orig_arch, orig_corpus
+            LV._archive_app_voice, LV.archive_voice_corpus = orig_arch, orig_corpus
         by_id = {l["id"]: l for l in shadow._lines}
         assert by_id["cca-S9"]["side"] == "user" and by_id["cca-S9"]["source"] == "app"
         assert by_id["cca-S9"]["text"] == "几点了"

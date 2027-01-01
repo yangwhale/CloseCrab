@@ -20,7 +20,7 @@ Chris 12-10：后上线的 App 用 `cc.history` 补出来的语音行只有文�
 
 ## 两种音频
 
-    kind=voice  App 按住说话的原件。收到时（`channels/livekit.py` 的 `_voice_to_bot`，转写成功的那段）
+    kind=voice  App 按住说话的原件。收到时（`channels/app/` 的 `_voice_to_bot`，转写成功的那段）
                 原样存一份到 `VOICE_ROOT/<房间>/<clip id>.<后缀>` —— **文件名就是索引**，不另建表。
                 跟 `~/voice-regression/audio` 那份 STT 复盘语料（只留 20 段、按序号命名）是两回事。
     kind=reply  bot 念的回复。播放器本来就把整段 PCM 落在 `/tmp/jarvis-tts-buf/<fid>.pcm`
@@ -83,7 +83,7 @@ VOICE_ROOT = os.path.expanduser("~/.closecrab/app-voice")
 KEEP_MAX = 2000
 KEEP_DAYS = 30
 KEEP_BYTES = 1024 * 1024 * 1024
-#: 单段上限跟收 `cc.voice` 时一样（`channels/livekit._VOICE_MAX_BYTES`）。
+#: 单段上限跟收 `cc.voice` 时一样（`channels/app/protocol._VOICE_MAX_BYTES`）。
 VOICE_MAX_BYTES = 5 * 1024 * 1024
 
 #: 回复音频的重播缓存（`player._BUF_DIR` / sidecar `_BUF_DIR`，三处同一个目录）。

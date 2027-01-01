@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App「引用」第一期（`app/quote.py` ＋ `channels/livekit.py` ＋ 影子 `quote` 字段）。
+"""App「引用」第一期（`app/quote.py` ＋ `channels/app/` ＋ 影子 `quote` 字段）。
 
 设计稿以 App 仓库 `docs/quote-design.md` 为准（R1–R16，Chris 12-15 23:25 拍板全按推荐）。要钉住的：
   1. 纯逻辑：`quote` 白名单、标题行（谁的什么）、截断 2000 → 前 1500 ＋ 后 400、`> ` 块、预览无路径、飞书回显行
@@ -22,7 +22,7 @@ sys.path.insert(0, ".")
 
 import pytest  # noqa: E402
 
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import channel as LC, voice_in as LV  # noqa: E402
 from closecrab.app import history_audio as app_audio  # noqa: E402
 from closecrab.app import chat_shadow as S  # noqa: E402
 from closecrab.app import files as AF  # noqa: E402
@@ -271,7 +271,7 @@ def test_post_bad_quote_still_delivers_body(store, room, shadow):
 
 
 def test_parse_post_keeps_old_shape_without_quote():
-    req, err = L.LiveKitChannel.parse_post(json.dumps({"cid": "c1", "text": "hi"}))
+    req, err = LC.AppChannel.parse_post(json.dumps({"cid": "c1", "text": "hi"}))
     assert err == "" and req == {"cid": "c1", "atts": [], "text": "hi", "quote": None}
 
 
@@ -281,8 +281,8 @@ AUDIO = b"\x00\x00\x00\x20ftypM4A " + b"\x11" * 4000
 
 
 def test_voice_with_quote_attribute(store, room, shadow, monkeypatch, tmp_path):
-    monkeypatch.setattr(L, "_VOICE_ARCHIVE_ROOT", str(tmp_path / "arch"))
-    monkeypatch.setattr(L, "archive_voice_corpus", lambda p: None)
+    monkeypatch.setattr(LV, "_VOICE_ARCHIVE_ROOT", str(tmp_path / "arch"))
+    monkeypatch.setattr(LV, "archive_voice_corpus", lambda p: None)
     monkeypatch.setattr(app_audio, "save_voice", lambda *a, **k: None)
     shadow.record("ccr-1a27375d56c", "bot", "voice", "原回复全文")
     env = Env(feishu=None, stt=FakeSTT(text="这个很好，再改一下"))
@@ -303,8 +303,8 @@ def test_voice_with_quote_attribute(store, room, shadow, monkeypatch, tmp_path):
 
 
 def test_voice_without_quote_unchanged(store, room, shadow, monkeypatch, tmp_path):
-    monkeypatch.setattr(L, "_VOICE_ARCHIVE_ROOT", str(tmp_path / "arch"))
-    monkeypatch.setattr(L, "archive_voice_corpus", lambda p: None)
+    monkeypatch.setattr(LV, "_VOICE_ARCHIVE_ROOT", str(tmp_path / "arch"))
+    monkeypatch.setattr(LV, "archive_voice_corpus", lambda p: None)
     monkeypatch.setattr(app_audio, "save_voice", lambda *a, **k: None)
     env = Env(feishu=None, stt=FakeSTT(text="普通一句"))
     try:

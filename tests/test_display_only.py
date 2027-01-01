@@ -342,7 +342,7 @@ def test_publish_reply_text_passes_spoken(shadow, monkeypatch):
 
 
 def test_livekit_publish_line_attrs_carry_source_spoken(shadow, monkeypatch):
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import publish as LPub
     from closecrab.voice import livekit_out as M
     sent = []
 
@@ -357,7 +357,7 @@ def test_livekit_publish_line_attrs_carry_source_spoken(shadow, monkeypatch):
         asyncio.run(fn(Room()))
         return True
     monkeypatch.setattr(M, "run_in_room", run_in_room)
-    L._publish_line("收件箱回复", "ccm-abc", source="inbox")
+    LPub._publish_line("收件箱回复", "ccm-abc", source="inbox")
     assert sent[0]["cc.source"] == "inbox" and sent[0]["cc.spoken"] == "0"
 
 

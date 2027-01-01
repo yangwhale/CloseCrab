@@ -1,6 +1,6 @@
 """App（LiveKit 通道）测试共用的假环境。不是测试文件（不以 test_ 开头）。
 
-真东西：`LiveKitChannel`、`BotCore.submit_from_channel / notify_session / session_key`、
+真东西：`AppChannel`、`BotCore.submit_from_channel / notify_session / session_key`、
 `HostChannel` 的 `session_owner / show_user_message / show_notice / host_turn`。
 假东西：读流的 reader、STT、飞书的网络出口（send_message / inject_synthetic_text 只记账）、
 BotCore 的 handle_message（不起 worker）。
@@ -14,7 +14,7 @@ import threading
 import time
 import types
 
-from closecrab.channels import livekit as L
+from closecrab.channels.app import channel as LC
 from closecrab.channels.host import HostChannel
 from closecrab.core.auth import Auth
 from closecrab.bot.botcore import BotCore
@@ -151,7 +151,7 @@ class Env:
         self.vc = FakeVoiceClient()
         self._restore_vc = install_voice_client(self.vc)
         self.stt = stt or FakeSTT()
-        self.lk = L.LiveKitChannel(self.core, stt=self.stt, bot_name="jarvis")
+        self.lk = LC.AppChannel(self.core, stt=self.stt, bot_name="jarvis")
 
         self.reply_logs = []      # _reply 收到的 log（这一轮的日志 id）
         async def _reply(text, log=None):

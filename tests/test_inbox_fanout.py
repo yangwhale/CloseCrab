@@ -32,7 +32,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 import pytest  # noqa: E402
 
 from closecrab.channels import host as F  # noqa: E402
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import channel as LC, publish as LPub  # noqa: E402
 from closecrab.channels.base import Channel  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
 from closecrab.bot.botcore import BotCore  # noqa: E402
@@ -109,12 +109,12 @@ def test_broadcast_without_other_channels_is_noop():
 @pytest.fixture
 def lk_lines(monkeypatch):
     got = []
-    monkeypatch.setattr(L, "_publish_line", lambda line, sid, **kw: got.append((line, sid, kw.get("source"))))
+    monkeypatch.setattr(LPub, "_publish_line", lambda line, sid, **kw: got.append((line, sid, kw.get("source"))))
     return got
 
 
 def test_livekit_show_external_rendering(lk_lines):
-    ch = L.LiveKitChannel(types.SimpleNamespace(loop=None))
+    ch = LC.AppChannel(types.SimpleNamespace(loop=None))
 
     async def go():
         await ch.show_external("k", "incoming", "帮我查天气", sender="tommy", origin="inbox")
@@ -140,7 +140,7 @@ def test_livekit_lines_land_in_shadow_with_inbox_source(monkeypatch):
     sh = S.AppChatShadow("jarvis", "jarvis", db_factory=lambda: None, start_thread=False)
     monkeypatch.setattr(S, "_shadow", sh)
     monkeypatch.setattr(M, "run_in_room", lambda fn: False)
-    ch = L.LiveKitChannel(types.SimpleNamespace(loop=None))
+    ch = LC.AppChannel(types.SimpleNamespace(loop=None))
 
     async def go():
         await ch.show_external("k", "incoming", "帮我查天气", sender="tommy", origin="inbox")
@@ -206,7 +206,7 @@ class Env:
         self.core.handle_message = _h
         self.feishu = InboxFeishu(self.core, self.loop)
         asyncio.run_coroutine_threadsafe(self.core.on_channel_ready(self.feishu), self.loop).result(2)
-        self.lk = L.LiveKitChannel(self.core)
+        self.lk = LC.AppChannel(self.core)
         self.core.attach_channel(self.lk)
         self.vc = FakeVoiceClient(route=route)
         self._restore = install_voice_client(self.vc)
@@ -424,7 +424,7 @@ def test_discord_inbox_task_fans_out(lk_lines):
         dc._send_long = _long
         dc._make_input_callback = lambda *a, **kw: None
         await core.on_channel_ready(dc)
-        core.attach_channel(L.LiveKitChannel(core))
+        core.attach_channel(LC.AppChannel(core))
         await dc._on_inbox_message("tommy", "帮我查天气", "doc1")
         await dc._on_inbox_message("tommy", "✅ 任务完成: 查天气\n结果: 晴", "doc2")
         return sent
@@ -490,7 +490,7 @@ def test_discord_inbox_restart_rejected_and_chris_is_a_bot(lk_lines):
         dc._send_long = _long
         dc._make_input_callback = lambda *a, **kw: None
         await core.on_channel_ready(dc)
-        core.attach_channel(L.LiveKitChannel(core))
+        core.attach_channel(LC.AppChannel(core))
         await dc._on_inbox_message("control-board", "[system:restart] channel switched", "doc1")
         await dc._on_inbox_message("chris", "今晚几点开会", "doc2")
         return dc, inbox

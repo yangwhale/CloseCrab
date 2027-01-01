@@ -15,7 +15,7 @@
 """App「引用」第一期的纯逻辑（2026-12-15，Chris 23:25 拍板「6 点全按推荐」）。
 
 设计稿：App 仓库 `docs/quote-design.md`（R1–R16）。这里只放不碰网络、不碰房间的部分，
-`channels/livekit.py` 调它：
+`channels/app/` 调它：
 
     parse_quote      App 送来的 `quote` 对象（`cc.post` 的字段 / `cc.voice` 的 attribute `cc.quote`）→ 白名单后的 dict
     title            `[引用消息 · 你的回复]` 那一行（R8：比飞书多写「谁的什么」）

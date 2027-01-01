@@ -25,7 +25,7 @@ sys.path.insert(0, ".")
 os.environ.pop("STT_AB_DEBUG", None)
 
 from closecrab.channels import host as F  # noqa: E402
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import channel as LC, publish as LPub, voice_in as LV  # noqa: E402
 from closecrab.channels.base import Channel  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
 from closecrab.bot.botcore import BotCore  # noqa: E402
@@ -40,8 +40,8 @@ import pytest  # noqa: E402
 @pytest.fixture(autouse=True)
 def _no_archive(monkeypatch):
     """别往真语料目录里写（用 monkeypatch，别在 import 时改模块，会漏到同一进程里的别的测试文件）。"""
-    monkeypatch.setattr(L, "_archive_app_voice", lambda p, root=None, keep=None: None)
-    monkeypatch.setattr(L, "archive_voice_corpus", lambda p: None)
+    monkeypatch.setattr(LV, "_archive_app_voice", lambda p, root=None, keep=None: None)
+    monkeypatch.setattr(LV, "archive_voice_corpus", lambda p: None)
 
 OWNER, CHAT = "ou_owner", "oc_dm"
 REPLY = "[casually] 好的。\n\n<voice-summary>[happily] 搞定</voice-summary>"
@@ -95,7 +95,7 @@ class Pipeline:
         self.core.handle_message = _capture
         self.feishu = PipelineFeishu(self.core, self.loop, voice_mode=voice_mode)
         asyncio.run_coroutine_threadsafe(self.core.on_channel_ready(self.feishu), self.loop).result(2)
-        self.lk = L.LiveKitChannel(self.core, stt=FakeSTT(text="帮我看下天气"))
+        self.lk = LC.AppChannel(self.core, stt=FakeSTT(text="帮我看下天气"))
         self.core.attach_channel(self.lk)
         self.vc = FakeVoiceClient()
         self._restore_vc = install_voice_client(self.vc)
@@ -373,7 +373,7 @@ def _feishu_event(text, message_id="om_real1"):
 def test_feishu_owner_message_and_reply_mirrored_to_app(monkeypatch):
     """Chris 12-09 20:55：飞书私聊里说的话和没念出来的回复，App 聊天框里也要有（ccu- 右边，ccm- 左边）。"""
     got = []
-    monkeypatch.setattr(L, "_publish_line", lambda line, sid, **kw: got.append((line, sid)))
+    monkeypatch.setattr(LPub, "_publish_line", lambda line, sid, **kw: got.append((line, sid)))
     p = Pipeline()
     p.vc.route = ""      # 一个出口都不在线 ⇒ 播放器没推文字，由同步补上
     try:
@@ -388,7 +388,7 @@ def test_feishu_owner_message_and_reply_mirrored_to_app(monkeypatch):
 
 def test_app_message_not_mirrored_back_to_app(monkeypatch):
     got = []
-    monkeypatch.setattr(L, "_publish_line", lambda line, sid, **kw: got.append((line, sid)))
+    monkeypatch.setattr(LPub, "_publish_line", lambda line, sid, **kw: got.append((line, sid)))
     p = Pipeline()
     p.vc.route = ""
     try:
@@ -405,7 +405,7 @@ def test_livekit_reply_publishes_to_app(monkeypatch):
     from closecrab.voice import livekit_out as M
     got = []
     monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
-    ch = L.LiveKitChannel(types.SimpleNamespace(loop=None))
+    ch = LC.AppChannel(types.SimpleNamespace(loop=None))
     asyncio.run(ch._reply("[casually] 好"))
     assert got and got[0][0] == "[casually] 好" and re.fullmatch(r"[0-9a-f]+-[0-9a-f]{8}", got[0][1])
 
@@ -415,7 +415,7 @@ def test_livekit_reply_carries_turn_log(monkeypatch):
     from closecrab.voice import livekit_out as M
     got = []
     monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append(kw))
-    ch = L.LiveKitChannel(types.SimpleNamespace(loop=None, session_key=lambda: "closecrab-app"))
+    ch = LC.AppChannel(types.SimpleNamespace(loop=None, session_key=lambda: "closecrab-app"))
     m = ch._make_msg("x", "x", voice=False, source="closecrab-app")
     m.metadata["turn_log"] = "LOGa"
     asyncio.run(m.reply("好"))
@@ -437,15 +437,15 @@ def test_publish_to_other_devices_skips_sender_and_bots(monkeypatch):
     room = types.SimpleNamespace(local_participant=_LP(),
                                  remote_participants={phone: 1, mac: 2, "jarvis-speaker": 3, "agent-x": 4})
     monkeypatch.setattr(M, "run_in_room", lambda fn: asyncio.run(fn(room)))
-    monkeypatch.setattr(L, "_app_sender_ok", lambda ident: ident.startswith("voice_assistant_user_"))
-    L._publish_to_other_devices("hi", "cca-1", phone)
+    monkeypatch.setattr(LPub, "_app_sender_ok", lambda ident: ident.startswith("voice_assistant_user_"))
+    LPub._publish_to_other_devices("hi", "cca-1", phone)
     assert len(sent) == 1
     line, kw = sent[0]
     assert line == "hi" and kw["destination_identities"] == [mac]
     assert kw["attributes"]["lk.segment_id"] == "cca-1"
     sent.clear()
     room.remote_participants = {phone: 1, "jarvis-speaker": 3}
-    L._publish_to_other_devices("hi", "cca-2", phone)
+    LPub._publish_to_other_devices("hi", "cca-2", phone)
     assert sent == []
 
 

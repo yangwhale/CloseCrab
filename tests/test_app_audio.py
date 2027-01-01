@@ -275,12 +275,12 @@ def test_reply_buf_dir_matches_player():
 # ── 5. 接线 ──────────────────────────────────────────────────────────────
 
 def test_voice_to_bot_saves_original_by_clip_id(store):
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import voice_in as LV
     from _livekit_harness import GOOD, ByteReader, Env, FakeSTT
     env = Env(stt=FakeSTT(text="打开灯"))
-    orig_arch, orig_corpus = L._archive_app_voice, L.archive_voice_corpus
-    L._archive_app_voice = lambda p, root=None, keep=None: None
-    L.archive_voice_corpus = lambda p: None
+    orig_arch, orig_corpus = LV._archive_app_voice, LV.archive_voice_corpus
+    LV._archive_app_voice = lambda p, root=None, keep=None: None
+    LV.archive_voice_corpus = lambda p: None
     try:
         audio = b"\x00\x00\x00\x20ftypM4A " + b"\x33" * 2000
         assert asyncio.run(env.lk._deliver_voice(ByteReader(audio, sid=CLIP), GOOD)) is True
@@ -288,23 +288,23 @@ def test_voice_to_bot_saves_original_by_clip_id(store):
         with open(A.find_voice(CLIP), "rb") as f:
             assert f.read() == audio
     finally:
-        L._archive_app_voice, L.archive_voice_corpus = orig_arch, orig_corpus
+        LV._archive_app_voice, LV.archive_voice_corpus = orig_arch, orig_corpus
         env.close()
 
 
 def test_failed_transcript_not_saved(store):
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import voice_in as LV
     from _livekit_harness import GOOD, ByteReader, Env, FakeSTT
     env = Env(stt=FakeSTT(text="", status="no_voice"))
-    orig_arch, orig_corpus = L._archive_app_voice, L.archive_voice_corpus
-    L._archive_app_voice = lambda p, root=None, keep=None: None
-    L.archive_voice_corpus = lambda p: None
+    orig_arch, orig_corpus = LV._archive_app_voice, LV.archive_voice_corpus
+    LV._archive_app_voice = lambda p, root=None, keep=None: None
+    LV.archive_voice_corpus = lambda p: None
     try:
         assert asyncio.run(env.lk._deliver_voice(ByteReader(b"\x00" * 2000, sid="NOVOICE1"), GOOD)) is True
         time.sleep(0.5)
         assert A.find_voice("NOVOICE1") is None
     finally:
-        L._archive_app_voice, L.archive_voice_corpus = orig_arch, orig_corpus
+        LV._archive_app_voice, LV.archive_voice_corpus = orig_arch, orig_corpus
         env.close()
 
 

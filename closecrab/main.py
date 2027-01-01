@@ -607,8 +607,8 @@ def main():
     # BotCore 把它同步给会话挂着的其他通道显示（飞书里那行「📱 CloseCrab：…」），再决定谁跑这一轮。
     # 它不自己连房间：挂在 livekit_out 那条唯一的房间连接上，所以要在语音 client 连房间之前挂好。
     try:
-        from .channels.livekit import LiveKitChannel
-        _lk_channel = LiveKitChannel(core, stt=stt, bot_name=bot_name)
+        from .channels.app import AppChannel
+        _lk_channel = AppChannel(core, stt=stt, bot_name=bot_name)
         core.attach_channel(_lk_channel)
         _lk_channel.attach()
     except Exception as e:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App 外接麦模式的提示音与理解复述。`channels/livekit.py` 的 `_voice_extmic` / `_say_understand_ack`。
+"""App 外接麦模式的提示音与理解复述。`channels/app/` 的 `_voice_extmic` / `_say_understand_ack`。
 
 12-22 12:00 起插外接麦时从词库挑一句即时应答；20:44 Chris 定词库那句不要了（理解复述更准、两句重叠），
 只留没人声 / 没听清两句提示，以及转写后并行要的理解复述（不分模式）。
@@ -23,7 +23,7 @@ sys.path.insert(0, ".")
 
 import pytest  # noqa: E402
 
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import protocol as LP, voice_in as LV  # noqa: E402
 from closecrab.voice import instant_ack as IA  # noqa: E402
 from _livekit_harness import GOOD, ByteReader, Env, FakeSTT  # noqa: E402
 from test_app_files import room, shadow, store  # noqa: E402,F401
@@ -34,9 +34,9 @@ ALL_ACKS = set(IA.APP_ACKS)
 
 @pytest.fixture(autouse=True)
 def _sandbox(monkeypatch):
-    monkeypatch.setattr(L, "_VOICE_ARCHIVE_ROOT", _tf.mkdtemp(prefix="cc-voice-archive-test-"))
-    monkeypatch.setattr(L, "archive_voice_corpus", lambda p: None)
-    monkeypatch.setattr(L.app_audio, "save_voice", lambda *a, **k: None)
+    monkeypatch.setattr(LV, "_VOICE_ARCHIVE_ROOT", _tf.mkdtemp(prefix="cc-voice-archive-test-"))
+    monkeypatch.setattr(LV, "archive_voice_corpus", lambda p: None)
+    monkeypatch.setattr(LV.app_audio, "save_voice", lambda *a, **k: None)
 
 
 def voice(env, sid, attrs=None):
@@ -46,11 +46,11 @@ def voice(env, sid, attrs=None):
 
 
 def test_parse_flag():
-    assert L._VOICE_EXTMIC_ATTR == "cc.extmic"
-    assert L._voice_extmic({"cc.extmic": "1"}) is True
-    assert L._voice_extmic({"cc.extmic": " 1 "}) is True
+    assert LP._VOICE_EXTMIC_ATTR == "cc.extmic"
+    assert LP._voice_extmic({"cc.extmic": "1"}) is True
+    assert LP._voice_extmic({"cc.extmic": " 1 "}) is True
     for bad in (None, {}, {"cc.extmic": "0"}, {"cc.extmic": ""}, {"cc.extmic": "true"}):
-        assert L._voice_extmic(bad) is False
+        assert LP._voice_extmic(bad) is False
 
 
 def _fake_understand(monkeypatch, reply="行，我看看明天天气。"):
@@ -102,8 +102,8 @@ def test_without_flag_no_ack(store, room, shadow, attrs):
 
 
 @pytest.mark.parametrize("stt,want", [
-    (FakeSTT(text="", status="no_voice"), [L._VOICE_NO_VOICE_SPOKEN]),
-    (FakeSTT(text="   ", status="ok"), [L._VOICE_NO_VOICE_SPOKEN]),
+    (FakeSTT(text="", status="no_voice"), [LP._VOICE_NO_VOICE_SPOKEN]),
+    (FakeSTT(text="   ", status="ok"), [LP._VOICE_NO_VOICE_SPOKEN]),
     (FakeSTT(text="", status="failed"), []), (FakeSTT(raises=True), [])])
 def test_no_voice_says_so_failed_no_ack(store, room, shadow, stt, want):
     env = Env(feishu=None, stt=stt)
@@ -122,7 +122,7 @@ def test_voiced_but_empty_transcript_says_unclear(store, room, shadow):
     try:
         voice(env, "EM9", {"cc.extmic": "1"})
         assert env.wait(lambda: len(env.vc.hints) == 1)
-        assert env.vc.hints[0][0] == L._VOICE_UNCLEAR_SPOKEN
+        assert env.vc.hints[0][0] == LP._VOICE_UNCLEAR_SPOKEN
         assert env.handled == []
     finally:
         env.close()
@@ -206,14 +206,14 @@ def test_hint_is_flushed_by_reply_in_real_queue():
 def test_gesture_confirm():
     """头部手势回答（12-22 22:47）：`lk.chat` 带 cc.gesture 时念「好，<短标签>」；不带不念。"""
     said = []
-    orig = L._say_extmic_hint
-    L._say_extmic_hint = lambda line: said.append(line) or line
+    orig = LP._say_extmic_hint
+    LP._say_extmic_hint = lambda line: said.append(line) or line
     try:
-        assert L._say_gesture_confirm({"cc.gesture": "nod", "cc.optl": "就这么改"}) == "好，就这么改"
-        assert L._say_gesture_confirm({"cc.gesture": "shake"}) == "好的"
-        assert L._say_gesture_confirm({"cc.gesture": "wobble", "cc.optl": "中间"}) == "好，中间"
-        assert L._say_gesture_confirm({"cc.gesture": "wink"}) == ""
-        assert L._say_gesture_confirm(None) == ""
+        assert LP._say_gesture_confirm({"cc.gesture": "nod", "cc.optl": "就这么改"}) == "好，就这么改"
+        assert LP._say_gesture_confirm({"cc.gesture": "shake"}) == "好的"
+        assert LP._say_gesture_confirm({"cc.gesture": "wobble", "cc.optl": "中间"}) == "好，中间"
+        assert LP._say_gesture_confirm({"cc.gesture": "wink"}) == ""
+        assert LP._say_gesture_confirm(None) == ""
         assert said == ["好，就这么改", "好的", "好，中间"]
     finally:
-        L._say_extmic_hint = orig
+        LP._say_extmic_hint = orig

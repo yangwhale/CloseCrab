@@ -229,9 +229,9 @@ def test_status_failure_does_not_break_the_turn(monkeypatch):
 # ── 5. LiveKit 通道挂上时先给一份空闲的 ─────────────────────────────────
 
 def test_channel_attach_publishes_idle(monkeypatch):
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import channel as LC
     calls = []
     core = types.SimpleNamespace(publish_app_status=lambda **kw: calls.append(kw))
     monkeypatch.setattr(M, "_room_handlers", [])
-    L.LiveKitChannel(core).attach()
+    LC.AppChannel(core).attach()
     assert calls == [{"busy": False}]

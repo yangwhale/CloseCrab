@@ -151,7 +151,7 @@ App：CCVisualFeed（nonisolated 处理器 → MainActor）
 |---|---|---|
 | 场景内容、cue 表 | **文本流 topic `cc.visual`**，服务端 → App，发给所有 App identity | 可靠、按块切；接收方默认上限 5 GB【已核实：LiveKit 文档 Sending text】。数据包可靠模式每包只有 15 KiB【已核实：LiveKit 文档 Data packets】，一张大表就超 |
 | 回看取内容 | **RPC `cc.visual.get`** 只回执，内容走 `cc.visual` 文本流只发给调用方 | RPC 载荷上限 15 KiB【已核实：LiveKit 文档 RPC】；照抄 `cc.audio` / `cc.file.get` 的「RPC 回执 ＋ 流送内容」模式 |
-| 服务端能力 | `cc.caps` 加 `"visual1"` | 现有机制（`LiveKitChannel._publish_caps`） |
+| 服务端能力 | `cc.caps` 加 `"visual1"` | 现有机制（`AppChannel._publish_caps`） |
 
 文本流不留存、断线重连会丢掉还没收完的流【已核实：LiveKit 文档 No message persistence】，所以丢了靠影子补拉（§8.2）。
 

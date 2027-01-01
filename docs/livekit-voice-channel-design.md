@@ -36,7 +36,7 @@
 - 否决原因：LLM 是 LiveKit 自己起的，无法复用 CloseCrab 的 Skills、MCP、Permissions、Memory、Wiki 等能力
 
 ### v1 — LiveKit 作为独立 channel + BotCore 多 channel 路由
-- 思路：LiveKitChannel 跟 FeishuChannel 平级，BotCore 改成 dict[channel_type, Channel]，按"用户最近活跃 channel"路由 bg callback
+- 思路：AppChannel 跟 FeishuChannel 平级，BotCore 改成 dict[channel_type, Channel]，按"用户最近活跃 channel"路由 bg callback
 - 否决原因：
   - BotCore 要改 ~50 行（多 channel + 路由决策）
   - voice 挂断后对话历史散落（既不在飞书也不在 voice）
@@ -67,7 +67,7 @@ CloseCrab 已支持飞书 / Discord / 钉钉 三种 channel，每条消息会被
 
 这是 v2 跟 v1 最大的区别。
 
-- ❌ v1：LiveKitChannel 跟 FeishuChannel 平级，BotCore 同时持有两个
+- ❌ v1：AppChannel 跟 FeishuChannel 平级，BotCore 同时持有两个
 - ✅ v2：voice IO 是飞书的"音频 IO 适配器"，BotCore 只看到飞书一个 channel
 
 **架构含义**：

@@ -16,12 +16,12 @@
 
 设计稿：App 仓库 `docs/quote-design.md` §13。只给 bot 回复点表情，一人可以点多个不同的，再点一下撤回。
 
-    RPC      `cc.react` `{v:1, id, emoji, on}` → `{ok, id, reactions}`（`channels/livekit.py` 注册）
+    RPC      `cc.react` `{v:1, id, emoji, on}` → `{ok, id, reactions}`（`channels/app/` 注册）
     数据包    `cc.line.react` `{v:1, id, reactions}`：整份状态，发给房间里所有 App
     影子      行上可缺字段 `reactions: {emoji: ts}`（`app_chat_shadow.set_reaction`）
 
 第二期（12-16 16:02）：常用排里的 7 个会让 bot 开一轮（语义表 `core/reactions.py`，同一条回复 2 秒内连点合并、
-撤回不触发，`channels/livekit.py`）；bot 也能回点用户的消息（`<react emoji="…"/>`，影子 user 行的 `reactions`、
+撤回不触发，`channels/app/`）；bot 也能回点用户的消息（`<react emoji="…"/>`，影子 user 行的 `reactions`、
 同一个 `cc.line.react` 数据包，多一个 `by:"bot"` 和 `hint`）。飞书原消息仍不同步用户在 App 上点的表情。
 """
 

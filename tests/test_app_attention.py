@@ -204,7 +204,7 @@ def test_not_connected_does_not_wedge(monkeypatch):
 # ── 5. 入口都接上了 ────────────────────────────────────────────────────────
 
 def test_user_action_entry_points_note_attention():
-    lk = source_of("closecrab.channels.livekit")
+    lk = source_of("closecrab.channels.app")
     for src in ("lk.chat", "cc.voice", "cc.post", "cc.react", "cc.turn.stop"):
         assert f'app_attention.note("{src}"' in lk, src
     out = source_of("closecrab.voice.livekit_out")

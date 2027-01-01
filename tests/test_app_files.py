@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App 收发图片和文件（第一期，`app/files.py` ＋ `channels/livekit.py` ＋ `core/send_file.py`）。
+"""App 收发图片和文件（第一期，`app/files.py` ＋ `channels/app/` ＋ `core/send_file.py`）。
 
 协议以 App 仓库 `docs/attachments-design.md` 为准。要钉住的：
   1. 上传 `cc.file.up`：大小上限（图 20 MB / 文件 50 MB）、读完再丢、发送方校验、重传幂等、ack 载荷
@@ -25,7 +25,7 @@ sys.path.insert(0, ".")
 
 import pytest  # noqa: E402
 
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import channel as LC  # noqa: E402
 from closecrab.core import send_file as SF  # noqa: E402
 from closecrab.app import chat_shadow as S  # noqa: E402
 from closecrab.app import files as AF  # noqa: E402
@@ -621,7 +621,7 @@ def test_show_card_without_app_marks_both_undeliverable(tmp_path):
 def test_livekit_text_and_mirror_drop_sent_only_no_empty_bubble(store, room, shadow, monkeypatch):
     """App 纯文字回复与飞书同步：去掉成功提示、保留失败警告；剥完变空时不发气泡不记影子。"""
     monkeypatch.setattr(LO, "_connected", False)
-    ch = L.LiveKitChannel(types.SimpleNamespace(loop=None), bot_name="jarvis")
+    ch = LC.AppChannel(types.SimpleNamespace(loop=None), bot_name="jarvis")
 
     async def go():
         await ch.send_to_user("u", "📎 已发到 App：only.png")

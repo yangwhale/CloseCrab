@@ -445,7 +445,7 @@ def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
     飞书主人私聊直接发的 `/lstatus` 亦同步镜像回执到 App。
     """
     from closecrab.channels import host as F
-    from closecrab.channels import livekit as L
+    from closecrab.channels.app import channel as LC, publish as LPub
     from closecrab.core import app_queue as AQ
     from closecrab.core.auth import Auth
     from closecrab.bot.botcore import BotCore
@@ -458,7 +458,7 @@ def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
         AQ.reset()
         published: list[tuple[str, str, str]] = []
         monkeypatch.setattr(
-            L, "_publish_line",
+            LPub, "_publish_line",
             lambda line, sid, source="", **kw: published.append((line, sid, source)),
         )
         monkeypatch.setattr(P, "sync_lecture_media", lambda *a, **kw: None)
@@ -496,7 +496,7 @@ def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
             fch._async_send_card_with_id = _noop
             fch._finalize_progress_card = _noop
 
-        lk = L.LiveKitChannel(core, stt=FakeSTT())
+        lk = LC.AppChannel(core, stt=FakeSTT())
         vc = FakeVoiceClient()
         restore_vc = install_voice_client(vc)
         try:
@@ -504,7 +504,7 @@ def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
                 await core.on_channel_ready(fch)
                 core.attach_channel(lk)
 
-                # 1) inject_synthetic_text（模拟 LiveKitChannel → host_turn → Feishu）：
+                # 1) inject_synthetic_text（模拟 AppChannel → host_turn → Feishu）：
                 #    依次测试 /lecture status、/lecture off、/lstatus、/lon、/loff、/cardsync status
                 cases = [
                     ("/lecture status", "lecture_media=on", "cca-st1"),

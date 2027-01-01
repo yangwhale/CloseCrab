@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""App 的文字消息（LiveKit `lk.chat`）→ bot 自己的对话（`channels/livekit.py` 的 `_deliver_chat`）。
+"""App 的文字消息（LiveKit `lk.chat`）→ bot 自己的对话（`channels/app/` 的 `_deliver_chat`）。
 
 2026-10-05 分工：文字交给 bot（bunny / jarvis），语音照旧走语音助手。
 app 的 `session.send(text:)`（聊天框和锁屏快捷回复都走它）发的是 `lk.chat` 文本流；
@@ -28,7 +28,7 @@ import sys
 import time
 
 sys.path.insert(0, ".")
-from closecrab.channels import livekit as L  # noqa: E402
+from closecrab.channels.app import protocol as LP, publish as LPub  # noqa: E402
 from closecrab.voice import livekit_out as M  # noqa: E402
 from _livekit_harness import GOOD, Env, FakeFeishu, TextReader  # noqa: E402
 
@@ -43,7 +43,7 @@ def deliver(env, text, sender=GOOD, sid=None):
 
 def test_sender_identity_exact_match():
     assert M._app_sender_ok(GOOD)
-    assert L._app_sender_ok is M._app_sender_ok          # 同一条规则（回复音频挑接收方也用它）
+    assert LPub._app_sender_ok is M._app_sender_ok          # 同一条规则（回复音频挑接收方也用它）
     for bad in [
         "bunny-speaker", "jarvis-speaker",                     # bot 自己的嘴
         "agent-AJ_x8Kd2", "agent-" + GOOD,                     # 语音助手
@@ -106,13 +106,13 @@ def test_stream_id_dedup():
 
 
 def test_seen_ids_ttl_boundaries():
-    g = L._SeenIds(ttl=600)
+    g = LP._SeenIds(ttl=600)
     assert g.admit("a", 1000.0)
     assert not g.admit("a", 1599.9)
     assert g.admit("a", 1600.0)        # 到点 ⇒ 过期，可再用
     assert g.admit("b", 5000.0)
     assert g.admit("b", 10.0)          # 时钟往回 ⇒ 旧记录作废
-    assert L._CHAT_DEDUP_TTL == 600.0
+    assert LP._CHAT_DEDUP_TTL == 600.0
 
 
 def test_rejected_does_not_burn_stream_id():
@@ -170,7 +170,7 @@ def test_multiline_text_kept():
 
 
 def test_content_pure():
-    assert L._chat_content("先别", "2026-10-05 21:30 HKT") == (
+    assert LP._chat_content("先别", "2026-10-05 21:30 HKT") == (
         "[channel: text]\n[当前时间: 2026-10-05 21:30 HKT]\n[from: CloseCrab App]\n先别")
 
 
@@ -242,7 +242,7 @@ def test_registered_on_lk_chat_via_livekit_out():
     assert "    _register_playback_rpc(room)\n" in src and "    _run_room_handlers(room)\n" in src
     assert src.index("_register_playback_rpc(room)\n    #") < src.index("    _run_room_handlers(room)\n")
     # 房间连接只有 livekit_out 一条：通道里不许自己 connect
-    lsrc = source_of("closecrab.channels.livekit")
+    lsrc = source_of("closecrab.channels.app")
     assert "rtc.Room(" not in lsrc and ".connect(" not in lsrc
 
 
@@ -266,12 +266,12 @@ def test_on_chat_stream_spawns_reader_task():
 def test_main_wires_livekit_channel():
     src = source_of("closecrab.main")
     assert "set_chat_bridge" not in src and "_feishu_chat_target" not in src
-    assert "from .channels.livekit import LiveKitChannel" in src
+    assert "from .channels.app import AppChannel" in src
     assert "core.attach_channel(_lk_channel)" in src and "_lk_channel.attach()" in src
     # 要在语音 client 连房间之前挂好
     assert src.index("_lk_channel.attach()") < src.index("init_client(bot_name")
     # 不再借飞书：通道代码里不 import 飞书
-    lsrc = source_of("closecrab.channels.livekit")
+    lsrc = source_of("closecrab.channels.app")
     assert "feishu" not in re.sub(r'""".*?"""|#[^\n]*', "", lsrc, flags=re.S).lower()
 
 
