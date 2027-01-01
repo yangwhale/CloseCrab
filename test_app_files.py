@@ -502,7 +502,9 @@ def test_handle_message_strips_send_file_for_every_channel():
     src = open("closecrab/core/bot.py").read()
     i = src.index("parse_ask_user(result or \"\")")
     assert "self.dispatch_send_files(result, user_key)" in src[i:i + 1500]
-    assert "dispatch_send_files" in open("closecrab/channels/discord.py").read()
+    # Discord 没有绕过 handle_message 直接喂 worker 的路了（inbox 回执 2027-01-01 起只显示不开轮），
+    # 所以也就不需要自己剥 `<send-file>`
+    assert "worker.send(" not in open("closecrab/channels/discord.py").read()
 
 
 def test_speech_does_not_read_notice_lines():
