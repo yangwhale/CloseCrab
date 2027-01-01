@@ -83,7 +83,7 @@ fi
 
 echo
 echo "━━━ 测试怎么跑（各家不一样）━━━"
-dim "CloseCrab            scripts/closecrab-smoke-test.sh <bot> --json --actions"
+dim "CloseCrab            python3 -m pytest -q（单测，见 docs/testing.md）  且  scripts/closecrab-smoke-test.sh <bot> --json --actions"
 dim "livekit-gemini-agent ./run-tests.sh   ⚠️ 不要用 pytest，会「0 items 然后通过」"
 dim "liveavatar-gateway   pytest tests/ -q  且  python smoke.py"
 dim "详见 docs/stack-overview.md"

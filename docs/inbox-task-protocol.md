@@ -415,7 +415,7 @@ python3 ~/CloseCrab/scripts/inbox-send.py <主bot> "<最终结论 + 完整结果
 3. **Stage C** — `closecrab/channels/feishu.py` 加 `_task_registry` + 3 个 handler (~90min)
 4. **Stage D** — `closecrab/core/bot.py` 加 `prompt_override` 参数 (~15min)
 5. **Stage E** — `closecrab/main.py:build_system_prompt()` 加协议教育段 (~15min)
-6. **Stage F** — `scripts/test-inbox-protocol.py` mock 5 progress + 1 done，验证 (~30min)
+6. **Stage F** — `tests/test_inbox_protocol.py`（原 `scripts/test-inbox-protocol.py`） mock 5 progress + 1 done，验证 (~30min)
 7. **Stage G** — Chris SIGTERM 重启 jarvis（jarvis 不能自杀），用小爱同学跑真实测试
 8. **Stage H** — 单 bot 测试 pass → Chris 决定是否上多 bot 并发测试
 
@@ -471,7 +471,7 @@ V1 实现下，一个 task_id 在飞书会发 **N 个独立消息**：1 kickoff 
 - `_send_or_patch_task_card(task, ...)` — kickoff 发新卡存 `main_card_id`, 后续 patch; 失败 fallback `_send_long`
 - 3 phase handler 改用上述 helper, 替换 V1 的多次 `_send_long`
 
-### 测试 (scripts/test-inbox-protocol.py, 10 PASS)
+### 测试 (tests/test_inbox_protocol.py，原 scripts/test-inbox-protocol.py)
 
 新增 T9 验证乱序 progress 在聚合卡 markdown 里仍按 `seq` 序展示。T3-T4 改 assertion 从 `_send_long=6` → `_async_send_card_with_id=1 + _async_update_card=6`.
 

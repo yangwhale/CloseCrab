@@ -226,8 +226,8 @@ result      subtype=success              num_turns=2
 | 这一半 | 仓库 | 文件 |
 |---|---|---|
 | 攒状态（纯逻辑，无 IO） | CloseCrab | `closecrab/core/agent_state.py` |
-| 测试（19 例，杀 5 个变异体） | CloseCrab | `test_agent_state.py` |
-| 步骤详情页服务端测试（17 例，7 条变异全杀） | CloseCrab | `test_turn_steps.py` |
+| 测试（19 例，杀 5 个变异体） | CloseCrab | `tests/test_agent_state.py` |
+| 步骤详情页服务端测试（17 例，7 条变异全杀） | CloseCrab | `tests/test_turn_steps.py` |
 | 一条事件 → 几行 / 短钥匙 / 头尾截断 | CloseCrab | `closecrab/core/step_format.py` |
 | 最近几轮的步骤 ＋ `cc.turn.steps` | CloseCrab | `closecrab/core/turn_steps.py` |
 | 发出去 | CloseCrab | `closecrab/voice/livekit_out.py` |

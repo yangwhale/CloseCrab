@@ -840,7 +840,7 @@ class GeminiLiveBridge:
             #     ⚠️ 但**那条是 prompt 压 prompt，压不死**，所以另外补了一道
             #     确定性检查：turn_complete 时「调了工具 + 一声没出」就打
             #     ⚠️ [干完活没出声]（跟「说了要派其实没派」是同一个病的两半）。
-            #     压不住至少日志里查得到。见 test_voice_silent_completion.py。
+            #     压不住至少日志里查得到。见 tests/test_voice_silent_completion.py。
             #  3. **它会用工具去落实一个记忆里的答案。** 3.1 有一次「搜版本号再写
             #     进文件」，一个搜索都没发，直接 echo 一个背出来的版本号进文件，
             #     还宣称是最新版。轨迹上看它"用了工具"，实际没查 —— 所以

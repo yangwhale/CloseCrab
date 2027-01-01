@@ -41,7 +41,7 @@ globs: closecrab/channels/*.py
 
 **为什么飞书多选走文字回复**：飞书卡片没有「checkbox + 独立提交按钮」的简洁原生组件，要做得在 `tag: form` 容器里嵌 `tag: checker`，复杂度高。而 `_pending_input` 早已承接文字消息，多选直接复用文字路径只需 ~15 行改动。文字消息比 form 提交更灵活（LLM 能理解 `234` / `1,3,4` / `A、C、D` / `第一个和第三个`）。
 
-**测试**：`test_feishu_card.py` 覆盖 single/multi/mixed/empty/default 5+ 个场景。改动 `_build_ask_question_card` 前先跑一遍，改完再跑一遍。
+**测试**：`tests/test_feishu_card.py` 覆盖 single/multi/mixed/empty/default 5+ 个场景。改动 `_build_ask_question_card` 前先跑一遍，改完再跑一遍。
 
 ## Channel 基类
 继承 `closecrab/channels/base.py` 的 `Channel` ABC，必须实现：
@@ -57,7 +57,7 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 ```
 
 ## 急停（打字 vs inbox）
-- 打字急停：各 channel 的 `_STOP_KEYWORDS` + `_extract_stop_and_rest()`，三份要一样（`test_stop_commands.py` 会查）。
+- 打字急停：各 channel 的 `_STOP_KEYWORDS` + `_extract_stop_and_rest()`，三份要一样（`tests/test_stop_commands.py` 会查）。
   「停一下」「先停一下」**不进**急停表 —— 那是暂停播放（`core/playback_commands.py`）。
 - inbox **不能急停**（2027-01-01 起）：inbox 的 `from` 是写入方自填的，以前认的 `<bot>-voice`
   谁都能冒充，已删。任何发件人（chris、`-voice`、别的 bot）的 inbox 消息一律按 bot 派活处理：
@@ -66,7 +66,7 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 - App（LiveKit 通道）进来的消息开头带 `[channel: …][当前时间: …][from: …]` 头。判急停 / `/命令` / 退出词
   **先 `core/step_format.split_channel_header()` 剥头再看正文**（host `_handle_message_async`）；
   没有通道接、BotCore 自己跑 App 那一轮时，急停词和 `/stop` 由 `BotCore._try_app_stop` 在拿 lock 前拦
-  （`test_app_typed_control.py`）。
+  （`tests/test_app_typed_control.py`）。
 
 ## 语音消息
 语音在 Channel 层完成 STT 转换（调用 `closecrab/utils/stt.py` 的 `STTEngine`），转成文字后再构造 `UnifiedMessage`。BotCore 不处理音频。
@@ -123,6 +123,6 @@ Firestore `bots/{name}.channels.web = {host, port, auth_token_env?}`，`active_c
 令牌 = `auth_token_env` 指的环境变量（Firestore 里只存变量名），没配就读 `CLOSECRAB_WEB_TOKEN`；
 配了令牌 ⇒ 所有请求（含静态页）要 `Authorization: Bearer <令牌>`，由反代注入。回环监听另查 `Host` 头
 只能是回环地址（挡 DNS rebinding）—— 反代要把 Host 改写成回环（nginx 默认就是，Caddy 默认**透传**原 Host，
-要 `header_up Host {upstream_hostport}`）。测试 `test_web_auth.py`。
+要 `header_up Host {upstream_hostport}`）。测试 `tests/test_web_auth.py`。
 `config-manage.py create <bot> --channel web --web-port <p>`。
 风格指南在 `channels/web_static/style.md`，前端单文件 `web_static/index.html`。

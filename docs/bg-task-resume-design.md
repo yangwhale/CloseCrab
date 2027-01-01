@@ -31,7 +31,7 @@ Chris 已定：
 
 | 零件 | 现在做什么 | 这次怎么用 |
 |---|---|---|
-| stream-json 任务事件 | `assistant tool_use name=Agent`（`input` 里有完整 `prompt` / `description` / `run_in_background`）→ `system/task_started`（CLI 2.1.280 起带 `tool_use_id` / `is_backgrounded` / `subagent_type`，后台 Bash 也发但不带 `subagent_type`）→ `task_progress`（带 `usage.tool_uses`）→ `task_notification`（`status` / `summary`） | **自动登记与自动更新的唯一数据源**。字段形状见 `closecrab/core/agent_state.py` 开头的实测记录和 `test_agent_state.py` |
+| stream-json 任务事件 | `assistant tool_use name=Agent`（`input` 里有完整 `prompt` / `description` / `run_in_background`）→ `system/task_started`（CLI 2.1.280 起带 `tool_use_id` / `is_backgrounded` / `subagent_type`，后台 Bash 也发但不带 `subagent_type`）→ `task_progress`（带 `usage.tool_uses`）→ `task_notification`（`status` / `summary`） | **自动登记与自动更新的唯一数据源**。字段形状见 `closecrab/core/agent_state.py` 开头的实测记录和 `tests/test_agent_state.py` |
 | `BotCore._on_step` / `_on_idle_sub_event` | 一轮内 / 两轮之间的子 agent 事件都已经接到 BotCore（`core/bot.py`） | 在这两处各加一个钩子喂登记表 |
 | `agent_state.AgentState.tasks` | 给 App 大屏的实时任务快照（内存） | 不动；登记表是它的**持久化补充**，不是替代 |
 | `turn_steps.note_task_started` | 记 agentId → 派它的 Agent 调用；已经处理了「**重启后** SendMessage 恢复子 agent」这种情况 | 说明「重启后 SendMessage 续接」这条路代码侧已有铺垫（§5.3） |

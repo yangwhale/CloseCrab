@@ -333,7 +333,7 @@ async def run_case(client, cfg, case: Case, rep: int, timeout: float) -> Run:
         ok, note = False, f"check 自己炸了: {e}"
 
     # 两道生产检测器在这里**复用生产的判据本体**，不重写一遍条件。
-    # （抄一遍的测试只能证明「我抄对了我自己」—— test_ssrc_rotation.py 第一版
+    # （抄一遍的测试只能证明「我抄对了我自己」—— tests/test_ssrc_rotation.py 第一版
     #  就是那么写的，永远绿。）
     promised = glb._promised_dispatch(text) and not _dispatched(calls)
     silent = bool(_dispatched(calls)) and not text
