@@ -125,7 +125,8 @@ def build():
     client = BotVoiceClient("test")
     client._pb = lambda: pb
     ns = {"_json": json, "log": types.SimpleNamespace(
-        info=lambda *a, **k: None, exception=lambda *a, **k: None)}
+        info=lambda *a, **k: None, debug=lambda *a, **k: None,
+        warning=lambda *a, **k: None, exception=lambda *a, **k: None)}
     body = _m.group(0).replace("from .bot_voice_client import get_client",
                                "get_client = _GET_CLIENT")
     assert body != _m.group(0), "RPC handler 不再从 bot_voice_client 取 client 了"
