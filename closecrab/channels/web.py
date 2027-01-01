@@ -300,6 +300,7 @@ class WebChannel(Channel):
         try:
             body = await req.json()
         except Exception:
+            log.debug("/chat 请求体不是合法 JSON，回 400", exc_info=True)
             return aioweb.json_response({"error": "bad json"}, status=400)
 
         text = (body.get("text") or "").strip()

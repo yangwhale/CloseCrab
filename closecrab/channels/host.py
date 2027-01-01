@@ -548,7 +548,7 @@ class _LogBuffer:
         try:
             await asyncio.sleep(self._interval)
         except asyncio.CancelledError:
-            return
+            return      # 是 flush() 提前刷新时取消的定时器：本任务就此结束，没人 await 它
         await self._do_flush()
         self._task = None
 
@@ -903,6 +903,10 @@ class HostChannel(Channel):
                 await self._async_send_text(chat_id, "⏰ 等待回复超时（5 分钟），自动继续。")
                 return "继续"
             except asyncio.CancelledError:
+                # 等的 future 被取消（/stop、新消息顶掉）＝ 没有回答，返回 None；
+                # 当前任务自己被取消（worker 关停）必须往上抛，不能吞成「没回答」接着跑
+                if asyncio.current_task().cancelling():
+                    raise
                 return None
             finally:
                 self._pending_input.pop(user_key, None)
@@ -1994,6 +1998,7 @@ class HostChannel(Channel):
                     from ..voice.discord_voice_sidecar import set_broadcast_reply
                     set_broadcast_reply(True)
                 except Exception:
+                    log.debug("语音模块不可用，不设 LiveKit 正式回复旗标", exc_info=True)
                     set_broadcast_reply = None  # type: ignore[assignment]
                 try:
                     await self._voice_io.say_to_user(open_id, text, wait_for_playout=True)
@@ -2131,6 +2136,7 @@ class HostChannel(Channel):
                 sender_id = data.event.sender.sender_id.open_id if data.event and data.event.sender and data.event.sender.sender_id else "?"
                 chat_id = data.event.message.chat_id if data.event and data.event.message else "?"
             except Exception:
+                log.debug("事件里取不到发送者 / 会话 ID（只影响这条日志）", exc_info=True)
                 sender_id, chat_id = "?", "?"
             log.error(f"Event loop not ready, dropping message from {sender_id} in chat {chat_id}")
             return
@@ -2150,6 +2156,7 @@ class HostChannel(Channel):
                 return None
             return f"{chat}::{sender}"
         except Exception:
+            log.debug("事件结构不全，取不到防抖 key，这条不防抖", exc_info=True)
             return None
 
     def _should_debounce_msg(self, data: P2ImMessageReceiveV1) -> bool:
@@ -2176,9 +2183,10 @@ class HostChannel(Channel):
                     if text.startswith("/") or is_stop:
                         return False
                 except Exception:
-                    pass
+                    log.debug("解析消息文本失败，按普通消息防抖", exc_info=True)
             return True
         except Exception:
+            log.debug("判断要不要防抖出错，这条不防抖", exc_info=True)
             return False
 
     async def _on_debounced_flush(self, items: list) -> None:
@@ -2202,9 +2210,7 @@ class HostChannel(Channel):
                 try:
                     await self._handle_message_async(item)
                 except Exception:
-                    pass
-                except Exception:
-                    pass
+                    log.warning("防抖合并失败后逐条重放也失败，这条消息没处理", exc_info=True)
 
     def _on_card_action(self, data: P2CardActionTrigger) -> P2CardActionTriggerResponse:
         """卡片回调事件（在 SDK 线程中执行）。
@@ -2481,7 +2487,7 @@ class HostChannel(Channel):
                             timeout=10,
                         )
                     except Exception:
-                        pass
+                        log.debug("inbox 进度卡刷新失败（下一帧再试）", exc_info=True)
             except asyncio.CancelledError:
                 pass
 
@@ -3352,6 +3358,7 @@ class HostChannel(Channel):
                         if ok:
                             _prog_history.append(formatted)
                     except Exception:
+                        log.debug("进度卡更新失败，跳过这一帧", exc_info=True)
                         pass  # 更新失败就跳过，不删旧发新
                     return
                 # 首次发送
@@ -3359,7 +3366,7 @@ class HostChannel(Channel):
                     _card_id[0] = await self._async_send_card_with_id(chat_id, card)
                     _prog_history.append(formatted)
                 except Exception:
-                    pass
+                    log.debug("首次发送进度卡失败，本轮没有进度卡", exc_info=True)
 
             reply_fn_local = lambda text: self._send_long(chat_id, text)
 
@@ -3397,7 +3404,7 @@ class HostChannel(Channel):
                         error_card = self._build_error_card(str(e), "处理卡片选择时发生异常")
                         await self._async_update_card(_card_id[0], error_card)
                     except Exception:
-                        pass
+                        log.debug("卡片选择出错后更新错误卡也失败了", exc_info=True)
                 return
 
             # 删除 progress card
@@ -3405,7 +3412,7 @@ class HostChannel(Channel):
                 try:
                     await self._async_delete_message(_card_id[0])
                 except Exception:
-                    pass
+                    log.debug("删除进度卡失败", exc_info=True)
 
             if is_control_reply(result):
                 # 播放口令：只发文字，不进 TTS（见 _handle_message_async 同名分支）
@@ -3473,6 +3480,7 @@ class HostChannel(Channel):
             try:
                 return self._core.get_context_usage(user_key) or {}
             except Exception:
+                log.debug("读 context 用量失败，进度卡不显示用量", exc_info=True)
                 return {}
 
         async def on_progress(text: str):
@@ -3551,7 +3559,7 @@ class HostChannel(Channel):
                             timeout=10,
                         )
                     except Exception:
-                        pass
+                        log.debug("voice 进度卡刷新失败（下一帧再试）", exc_info=True)
             except asyncio.CancelledError:
                 pass
 
@@ -3603,8 +3611,10 @@ class HostChannel(Channel):
                 _anim_task[0].cancel()
                 try:
                     await _anim_task[0]
-                except (asyncio.CancelledError, Exception):
+                except asyncio.CancelledError:
                     pass
+                except Exception:
+                    log.debug("voice 进度卡更新循环收尾出错（不影响回复）", exc_info=True)
             # 删除 progress card（失败 fallback 到 ✅ 完成态）
             await self._finalize_progress_card(_progress_card_id[0], log_context="voice")
 
@@ -3784,7 +3794,7 @@ class HostChannel(Channel):
                     try:
                         await self._async_send_text(chat_id, f"⏳ {self._bot_name} 正在启动，请稍后再试～")
                     except Exception:
-                        pass
+                        log.debug("启动中提示发送失败", exc_info=True)
                 return
 
             # 解析基本信息
@@ -4079,6 +4089,7 @@ class HostChannel(Channel):
                 try:
                     return self._core.get_context_usage(user_key) or {}
                 except Exception:
+                    log.debug("读 context 用量失败，进度卡不显示用量", exc_info=True)
                     return {}
 
             async def on_progress(text: str):
@@ -4145,6 +4156,10 @@ class HostChannel(Channel):
                     await self._async_send_text(chat_id, "⏰ 等待回复超时（5 分钟），自动继续。")
                     return "继续"
                 except asyncio.CancelledError:
+                    # 等的 future 被取消（/stop、新消息顶掉）＝ 没有回答，返回 None；
+                    # 当前任务自己被取消（worker 关停）必须往上抛，不能吞成「没回答」接着跑
+                    if asyncio.current_task().cancelling():
+                        raise
                     return None
                 finally:
                     self._pending_input.pop(user_key, None)
@@ -4277,7 +4292,7 @@ class HostChannel(Channel):
                                 timeout=10,
                             )
                         except Exception:
-                            pass
+                            log.debug("进度卡刷新失败（下一帧再试）", exc_info=True)
                 except asyncio.CancelledError:
                     pass
 
@@ -4310,7 +4325,7 @@ class HostChannel(Channel):
                 try:
                     await asyncio.wait_for(_card_bg_task, timeout=10)
                 except Exception:
-                    pass
+                    log.debug("等进度卡建好超时 / 出错，直接收尾", exc_info=True)
                 await self._finalize_progress_card(
                     _progress_card_id[0], log_context="playback-cmd",
                 )
@@ -4433,13 +4448,13 @@ class HostChannel(Channel):
                             await self._async_update_card(card_id, error_card)
                             return
                         except Exception:
-                            pass
+                            log.debug("把进度卡改成错误卡失败，改发新的错误卡", exc_info=True)
                     # fallback: 发新 error card
                     sent = await self._async_send_card_with_id(chat_id, error_card)
                     if not sent:
                         await self._async_send_text(chat_id, f"⚠️ Error: {e}")
             except Exception:
-                pass
+                log.warning("出错后给用户报错（错误卡和文字）也失败了，用户看不到这次的错误", exc_info=True)
 
     async def _check_self_restart(self, user_key: str, chat_id: str):
         """turn 结束 + 回复已发出后调用：检测模型写下的 .self_restart marker。
@@ -4555,13 +4570,13 @@ class HostChannel(Channel):
             try:
                 marker.unlink()
             except Exception:
-                pass
+                log.debug("删坏掉的 .restart_greet 失败", exc_info=True)
             return
         # 先删 marker，避免 turn 中途崩溃导致下次 boot 重复报到
         try:
             marker.unlink()
         except Exception:
-            pass
+            log.warning("删 .restart_greet 失败，下次启动可能重复报到", exc_info=True)
 
         user_key = info.get("user_key") or ""
         chat_id = info.get("chat_id") or ""
@@ -4767,6 +4782,7 @@ class HostChannel(Channel):
                                 chat_id, f"🗜 还在压缩... ({elapsed}s elapsed)"
                             )
                         except Exception:
+                            log.debug("压缩心跳消息发送失败，停止心跳", exc_info=True)
                             return  # send 失败就停
 
             hb_task = asyncio.create_task(_heartbeat())
@@ -4776,8 +4792,12 @@ class HostChannel(Channel):
                 _stop.set()
                 try:
                     await asyncio.wait_for(hb_task, timeout=2.0)
-                except (asyncio.TimeoutError, asyncio.CancelledError):
+                except asyncio.TimeoutError:
                     hb_task.cancel()
+                except asyncio.CancelledError:
+                    hb_task.cancel()
+                    if asyncio.current_task().cancelling():
+                        raise       # 本任务被取消：别再发「Compacted」
             elapsed = int(_time.monotonic() - _start)
             await self._async_send_text(
                 chat_id, f"✅ Compacted in {elapsed}s | {result[:400]}"
@@ -5053,7 +5073,7 @@ class HostChannel(Channel):
                 dur_out, _ = await dur_proc.communicate()
                 duration = int(float(dur_out.decode().strip()) * 1000)
             except Exception:
-                pass
+                log.debug("ffprobe 读语音时长失败，时长按 0 上传", exc_info=True)
 
             # 上传文件到飞书获取 file_key
             loop = asyncio.get_running_loop()
@@ -5155,7 +5175,7 @@ class HostChannel(Channel):
                 dur_out, _ = await dur_proc.communicate()
                 duration = int(float(dur_out.decode().strip()) * 1000)
             except Exception:
-                pass
+                log.debug("ffprobe 读音频时长失败，时长按 0 上传", exc_info=True)
 
             loop = asyncio.get_running_loop()
             with open(file_path, "rb") as f:
@@ -5440,7 +5460,8 @@ class HostChannel(Channel):
             if proc.returncode != 0:
                 return None
             return json.loads(stdout.decode())
-        except (asyncio.TimeoutError, json.JSONDecodeError, Exception):
+        except Exception:
+            log.debug("读 cold-start 用量审计失败，卡片不带这部分", exc_info=True)
             return None
 
     def _build_context_card(
@@ -6286,7 +6307,7 @@ class HostChannel(Channel):
             from ..voice.zello_voice_sidecar import set_feishu_bridge as zello_set_bridge
             zello_set_bridge(self, loop, _voice_open_id, chat_id=_voice_chat_id)
         except Exception:
-            pass
+            log.debug("Zello 桥没挂上（Zello 没装或没开）", exc_info=True)
 
         # 上线通知
         if self._log_chat_id:

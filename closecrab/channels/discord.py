@@ -181,7 +181,7 @@ class _LogBuffer:
         try:
             await asyncio.sleep(self._interval)
         except asyncio.CancelledError:
-            return
+            return      # 是 flush() 提前刷新时取消的定时器：本任务就此结束，没人 await 它
         await self._do_flush()
         self._task = None
 
@@ -293,6 +293,10 @@ class DiscordChannel(Channel):
                 await channel.send("⏰ 等待回复超时（5 分钟），自动继续。")
                 return "继续"
             except asyncio.CancelledError:
+                # 等的 future 被取消（/stop、新消息顶掉）＝ 没有回答，返回 None；
+                # 当前任务自己被取消（worker 关停）必须往上抛，不能吞成「没回答」接着跑
+                if asyncio.current_task().cancelling():
+                    raise
                 return None
             finally:
                 self._pending_input.pop(user_key, None)
@@ -323,7 +327,7 @@ class DiscordChannel(Channel):
                     try:
                         await ch.send(f"🟢 **{self._bot_name}** 上线")
                     except Exception:
-                        pass
+                        log.debug("日志频道上线通知发送失败", exc_info=True)
                 else:
                     log.warning(f"Log channel {self._log_channel_id} not found")
 
@@ -589,7 +593,7 @@ class DiscordChannel(Channel):
                 try:
                     await ctx.respond(f"Error: {e}")
                 except Exception:
-                    pass
+                    log.debug("/sessions 出错后回报错误也失败了", exc_info=True)
 
     async def _deferred_sync(self):
         """延迟同步 slash commands，避免在 on_connect 阶段阻塞 event loop。"""
@@ -863,6 +867,7 @@ class DiscordChannel(Channel):
                     user = await self._bot.fetch_user(uid)
                     dm = await user.create_dm()
                 except Exception:
+                    log.warning("补收漏掉的私信：拿不到这位用户的私信频道，跳过", exc_info=True)
                     continue
                 async for msg in dm.history(limit=5, after=cutoff):
                     if msg.author.bot or msg.id in self._seen_message_ids:
@@ -902,7 +907,7 @@ class DiscordChannel(Channel):
             try:
                 await message.reply(f"⏳ {self._bot_name} 正在启动，请稍后再试～")
             except Exception:
-                pass
+                log.debug("启动中提示回复失败", exc_info=True)
             return
 
         # Siri 中转消息：Bot 自己发的 DM，两种形式：
@@ -951,6 +956,7 @@ class DiscordChannel(Channel):
                         siri_user = await self._bot.fetch_user(uid)
                         break
                     except Exception:
+                        log.debug("Siri 私信：这位白名单用户取不到，试下一个", exc_info=True)
                         continue
             if siri_user is None:
                 log.error("Siri DM: failed to resolve target user, ignoring message")
@@ -1181,7 +1187,7 @@ class DiscordChannel(Channel):
                 else:
                     await _tui_msg[0].edit(content=content)
             except Exception:
-                pass
+                log.debug("进度消息发送 / 编辑失败（只影响进度显示）", exc_info=True)
 
         # 交互式工具回调：ExitPlanMode / AskUserQuestion
         # 把提示转发到 Discord，等用户回复后返回。
@@ -1198,6 +1204,10 @@ class DiscordChannel(Channel):
                 await message.channel.send("⏰ 等待回复超时（5 分钟），自动继续。")
                 return "继续"
             except asyncio.CancelledError:
+                # 等的 future 被取消（/stop、新消息顶掉）＝ 没有回答，返回 None；
+                # 当前任务自己被取消（worker 关停）必须往上抛，不能吞成「没回答」接着跑
+                if asyncio.current_task().cancelling():
+                    raise
                 return None
             finally:
                 self._pending_input.pop(user_key, None)
@@ -1230,7 +1240,7 @@ class DiscordChannel(Channel):
                 try:
                     await _tui_msg[0].delete()
                 except Exception:
-                    pass
+                    log.debug("删除进度消息失败", exc_info=True)
 
             if is_control_reply(result):
                 # 播放口令（暂停/后退…）的回执：只发文字，不走 voice-file / voice-summary ——
@@ -1282,7 +1292,7 @@ class DiscordChannel(Channel):
             try:
                 await message.reply(f"⚠️ Error: {e}")
             except Exception:
-                pass
+                log.debug("出错后回复错误提示也失败了", exc_info=True)
 
     async def _process_attachments(self, message: discord.Message):
         """处理消息附件：语音转文字 + 普通文件引用。"""
