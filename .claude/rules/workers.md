@@ -15,7 +15,7 @@ CloseCrab 支持多种 Worker 实现，通过 Firestore `bots/{name}.worker_type
 - `agy` → `AgyACPWorker` — 公开版 Antigravity CLI `agy acp`，继承自 `JetskiACPWorker`
 
 `BotCore._create_worker()` 根据 `worker_type` 实例化对应 Worker
-（`closecrab/core/bot.py` 里搜 `_create_worker`，七个分支）。
+（`closecrab/bot/worker_pool.py` 里搜 `_create_worker`，七个分支）。
 
 ## ClaudeCodeWorker（claude_code.py）
 

@@ -168,7 +168,7 @@ class FakeWorker:
 
 
 def make_core(monkeypatch, worker, published):
-    from closecrab.core import bot as B
+    from closecrab.bot import botcore as B
     monkeypatch.setattr(M, "publish_state", lambda p: None)
     monkeypatch.setattr(M, "publish_status", lambda p: published.append(dict(p)))
     core = B.BotCore.__new__(B.BotCore)

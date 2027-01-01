@@ -120,7 +120,7 @@ class FakeWorker:
 
 
 def make_core(monkeypatch, reply, published):
-    from closecrab.core import bot as B
+    from closecrab.bot import botcore as B
     from closecrab.voice import livekit_out
     monkeypatch.setattr(livekit_out, "publish_state", lambda p: published.append(dict(p)))
     core = B.BotCore.__new__(B.BotCore)
@@ -203,7 +203,7 @@ def test_inbox_turn_keeps_unanswered_wait(monkeypatch):
 
 
 def test_bg_result_stripped_and_sets_wait(monkeypatch):
-    from closecrab.core import bot as B
+    from closecrab.bot import botcore as B
     from closecrab.voice import livekit_out
     pub, sent = [], []
     monkeypatch.setattr(livekit_out, "publish_state", lambda p: pub.append(dict(p)))

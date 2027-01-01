@@ -209,7 +209,7 @@ def test_botcore_turn_reply_carries_its_log_id():
 def test_botcore_reply_without_turn_gets_empty_log():
     """后台子 agent 跑完的回报：飞书 send_to_user 现造一个 msg 去念，没跑过一轮 ⇒ 空串（App 不拿它猜）。"""
     from closecrab.core.auth import Auth
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     from closecrab.core.session import SessionManager
     from closecrab.core.types import UnifiedMessage
     from _livekit_harness import FakeVoiceClient, install_voice_client

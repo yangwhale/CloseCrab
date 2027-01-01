@@ -8,7 +8,7 @@ import tempfile
 
 from closecrab.channels import discord as D
 from closecrab.core.auth import Auth
-from closecrab.core.bot import BotCore
+from closecrab.bot.botcore import BotCore
 from closecrab.core.session import SessionManager
 
 

@@ -527,7 +527,7 @@ def test_user_message_hooks_are_wired():
     i_hook = src.find("get_client().user_message(raw_content")
     i_pending = src.find("# 交互式工具回复拦截")
     assert 0 < i_hook < i_pending, "点选项（交互式回复）也算人回来了：钩子要在拦截之前"
-    core = source_of("closecrab.core.bot")
+    core = source_of("closecrab.bot")  # BotCore 拆成 mixin，整个包一起查
     assert "user_message(msg.content" in core
 
 

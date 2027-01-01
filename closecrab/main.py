@@ -724,7 +724,7 @@ def main():
     # 组装组件
     from .core.auth import Auth
     from .core.session import SessionManager
-    from .core.bot import BotCore
+    from .bot.botcore import BotCore
     from .speech.stt import STTEngine
 
     # 这份是 Discord 的名单：只有 Discord 通道拿它鉴权，别的通道名单空着是正常的，不打「全部拒绝」警告

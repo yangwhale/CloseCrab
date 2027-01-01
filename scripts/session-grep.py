@@ -6,7 +6,7 @@ Usage:
   scripts/session-grep.py -b jarvis "TPU v7x" --days 30 --user chris
   scripts/session-grep.py -b bunny --stats
 
-The index is built by BotCore on each turn finalize (closecrab/core/bot.py).
+The index is built by BotCore on each turn finalize (closecrab/bot/turn_meta.py).
 Database: ~/.closecrab/sessions/{bot}.db
 """
 

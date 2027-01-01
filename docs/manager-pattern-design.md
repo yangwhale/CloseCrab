@@ -77,7 +77,7 @@ python3 scripts/manager.py list | status laowang | fire laowang
 - 你亲口告诉用户、或请用户拍板过的事，用 `manager.py mark` 记一笔。
 - 用户对汇报方式提要求时，用 `manager.py learn` 写进经理的经验。
 
-### 3.4 bot 侧改动（`closecrab/core/bot.py`）
+### 3.4 bot 侧改动（`closecrab/bot/botcore.py`）
 
 1. **后台回复静默**：`_deliver_bg_result` 现在只拦空字符串。加一条：去掉空白后为空，或正文只有约定的静默标记 `<silent/>`，就不发。子线完成通知没有新内容时，主 bot 回 `<silent/>`，用户不再看到「·」。
 2. **（可选）完成通知节流**：同一个 task 在 N 秒内的重复完成通知，只交给主 bot 一次。先不做，看第 1 条够不够。

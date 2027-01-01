@@ -18,7 +18,7 @@
 
 ## 底下的模块一律懒加载
 
-`closecrab.core.bot` 这类所有 bot 都会走的地方也要拿 client，而不是每个 bot 都装了
+`closecrab.bot`（BotCore） 这类所有 bot 都会走的地方也要拿 client，而不是每个 bot 都装了
 livekit / py-cord。所以本模块顶层不 import 任何语音模块，每个方法用到时现取 ——
 测试里 monkeypatch `livekit_out.publish_state` 这种写法也照样生效。
 

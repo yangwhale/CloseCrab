@@ -26,7 +26,7 @@ sys.path.insert(0, ".")
 from closecrab.channels.base import Channel  # noqa: E402
 from closecrab.core import speech as S  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
-from closecrab.core.bot import BotCore  # noqa: E402
+from closecrab.bot.botcore import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
 from _livekit_harness import FakeFeishu, FakeVoiceClient, install_voice_client  # noqa: E402
@@ -377,7 +377,7 @@ def test_feishu_does_not_call_voice_client_speak():
 
 
 def test_botcore_is_the_one_calling_say():
-    src = source_of("closecrab.core.bot")
+    src = source_of("closecrab.bot")  # BotCore 拆成 mixin，整个包一起查
     assert "vc.say_route(text, fid=fid, turn_log=turn_log, display=display)" in src and "get_client().say(text, zello_fallback=False)" in src
 
 

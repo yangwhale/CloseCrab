@@ -417,7 +417,7 @@ def test_singleton_shared(monkeypatch):
 
 
 def test_module_import_is_light():
-    """顶层不 import 任何语音模块 —— core/bot.py 所有 bot 都会走它。"""
+    """顶层不 import 任何语音模块 —— bot/botcore.py 所有 bot 都会走它。"""
     import ast
     src = source_of("closecrab.bot.voice_client")
     top = [n for n in ast.parse(src).body if isinstance(n, (ast.Import, ast.ImportFrom))]

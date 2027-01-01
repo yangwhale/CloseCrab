@@ -98,7 +98,7 @@ from ..core import app_queue, line_ids
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
 if TYPE_CHECKING:
-    from ..core.bot import BotCore
+    from ..bot.botcore import BotCore
     from ..speech.stt import STTEngine
 
 log = logging.getLogger("closecrab.channels.livekit")

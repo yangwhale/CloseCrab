@@ -231,7 +231,7 @@ result      subtype=success              num_turns=2
 | 一条事件 → 几行 / 短钥匙 / 头尾截断 | CloseCrab | `closecrab/core/step_format.py` |
 | 最近几轮的步骤 ＋ `cc.turn.steps` | CloseCrab | `closecrab/core/turn_steps.py` |
 | 发出去 | CloseCrab | `closecrab/voice/livekit_out.py` |
-| 接进事件流 | CloseCrab | `closecrab/core/bot.py` 的 `_on_step` ＋ `finally` |
+| 接进事件流 | CloseCrab | `closecrab/bot/botcore.py` 的 `_on_step` ＋ `finally` |
 | 收 | agent-starter-swift | `VoiceAgent/CloseCrab/CCBotStatus.swift` |
 | 画 | agent-starter-swift | `VoiceAgent/CloseCrab/CCBotStatusStrip.swift` |
 

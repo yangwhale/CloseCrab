@@ -1559,7 +1559,7 @@ EOF
     echo "[Bot] 验证 imports..."
     cd "$SCRIPT_DIR"
     python3 -c '
-from closecrab.core.bot import BotCore
+from closecrab.bot.botcore import BotCore
 from closecrab.workers.claude_code import ClaudeCodeWorker
 from closecrab.speech.stt import STTEngine
 print("  核心模块 OK")

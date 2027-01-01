@@ -232,7 +232,7 @@ def test_handle_message_skips_cancelled_line():
     import asyncio
     import types
     from closecrab.core import app_queue as Q
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     from closecrab.core.playback_intent import is_control_reply
     Q.reset()
     Q.enqueue("cca-k")
@@ -261,7 +261,7 @@ def test_cancelled_line_is_silent_on_app_path():
     import asyncio
     import types
     from closecrab.core import app_queue as Q
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     Q.reset()
     Q.enqueue("cca-s")
     Q.cancel("cca-s")

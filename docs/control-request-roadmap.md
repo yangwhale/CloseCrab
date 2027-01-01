@@ -14,7 +14,7 @@
 
 每个能力三层落地，照 `set_effort` 抄：
 1. **worker 层**（`workers/claude_code.py`）：`async def <action>()` 发 control_request 到 `sock_in`
-2. **core 层**（`core/bot.py`）：`async def <action>(user_key, ...)` 找 worker 调用
+2. **core 层**（`bot/botcore.py`）：`async def <action>(user_key, ...)` 找 worker 调用
 3. **channel 层**（`channels/feishu.py`）：`_TEXT_COMMANDS` 注册 + `_handle_text_command` 分支
 
 fire-and-forget 类（set/apply/interrupt）直接发即可。

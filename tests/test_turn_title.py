@@ -178,7 +178,7 @@ class _Ref:
 
 
 def _core():
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     return BotCore.__new__(BotCore)
 
 

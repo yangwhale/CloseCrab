@@ -91,7 +91,7 @@ from ..core.model_display import shorten_worker_name as _shorten_worker_name
 FEISHU_TEXT_CHUNK_LIMIT = 4000
 
 if TYPE_CHECKING:
-    from ..core.bot import BotCore
+    from ..bot.botcore import BotCore
     from ..voice.livekit_io import LiveKitVoiceIO
 
 log = logging.getLogger("closecrab.channels.host")

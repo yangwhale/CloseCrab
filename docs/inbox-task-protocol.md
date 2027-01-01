@@ -331,7 +331,7 @@ def _assemble_done_prompt(self, task: _TaskState, done_text: str) -> str:
 需要在 `BotCore.handle_message()` 接受 `prompt_override` 参数 — 当 inbox done 已经组装好 prompt 时，直接用，不再用 `instruction` 字段生成默认 prompt。
 
 ```python
-# closecrab/core/bot.py
+# closecrab/bot/botcore.py
 async def handle_message(
     self, message: UnifiedMessage,
     prompt_override: Optional[str] = None,  # 新增
@@ -413,7 +413,7 @@ python3 ~/CloseCrab/scripts/inbox-send.py <主bot> "<最终结论 + 完整结果
 1. **Stage A** — `scripts/inbox-send.py` 加 CLI flag + 自动 task_id 生成 (~30min)
 2. **Stage B** — `closecrab/infra/firestore_inbox.py` 扩展 schema 读取 + callback 签名 (~20min)
 3. **Stage C** — `closecrab/channels/feishu.py` 加 `_task_registry` + 3 个 handler (~90min)
-4. **Stage D** — `closecrab/core/bot.py` 加 `prompt_override` 参数 (~15min)
+4. **Stage D** — `closecrab/bot/botcore.py` 加 `prompt_override` 参数 (~15min)
 5. **Stage E** — `closecrab/main.py:build_system_prompt()` 加协议教育段 (~15min)
 6. **Stage F** — `tests/test_inbox_protocol.py`（原 `scripts/test-inbox-protocol.py`） mock 5 progress + 1 done，验证 (~30min)
 7. **Stage G** — Chris SIGTERM 重启 jarvis（jarvis 不能自杀），用小爱同学跑真实测试

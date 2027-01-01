@@ -81,7 +81,7 @@ def test_caps_include_lecture_mode_and_live_stage():
 
 
 def test_profile_lecture_media_parse_apply_rpc_and_attr(monkeypatch, tmp_path):
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     # 严格 bool 校验
     assert P.parse_request('{"v":1,"lecture_media":false}') == ({"if_unset": False, "lecture_media": False}, None)
     assert P.parse_request('{"lecture_media":true}') == ({"if_unset": False, "lecture_media": True}, None)
@@ -176,7 +176,7 @@ def test_register_publishes_lecture_media_attr_on_connect(monkeypatch):
 
 def test_firestore_direct_toggle_not_overwritten_by_avatar_rpc(monkeypatch, tmp_path):
     """必须改 3 回归：直接在 Firestore 关掉 lecture_media 后，换头像 RPC 不覆写库里值；refresh 也会立刻同步名片/rooms/属性。"""
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
 
     main_doc = {"avatar": "🐰", "lecture_media": False}
     rooms_updates: list[tuple[str, dict]] = []
@@ -256,7 +256,7 @@ def test_lecture_media_sync_nonblocking_and_race_safe(monkeypatch, tmp_path):
     """
     import threading
     import time
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
 
     slow_sync_calls: list[tuple[str, bool, bool]] = []
 
@@ -448,7 +448,7 @@ def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
     from closecrab.channels import livekit as L
     from closecrab.core import app_queue as AQ
     from closecrab.core.auth import Auth
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     from closecrab.core.session import SessionManager
     from _livekit_harness import FakeSTT, FakeVoiceClient, install_voice_client
 
@@ -701,7 +701,7 @@ def test_lecture_media_off_directive_and_hard_guard_preserve_other_cards(store, 
 def test_handle_message_locked_injects_directive_only_for_worker_not_log(store, tmp_path):  # noqa: F811
     """端到端验 `_handle_message_locked`：关闭多媒体讲课模式时，发给 worker.send 的 content 带纯语音约束，
     但写进 Firestore 对话日志的 `user` 仍是未污染的原话。"""
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     sent_to_worker: list[str] = []
     logged_docs: list[dict] = []
 

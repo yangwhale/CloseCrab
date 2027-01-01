@@ -17,7 +17,7 @@ import types
 from closecrab.channels import livekit as L
 from closecrab.channels.host import HostChannel
 from closecrab.core.auth import Auth
-from closecrab.core.bot import BotCore
+from closecrab.bot.botcore import BotCore
 from closecrab.core.session import SessionManager
 
 GOOD = "voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"

@@ -32,7 +32,7 @@ import pytest  # noqa: E402
 from closecrab.channels.base import Channel  # noqa: E402
 from closecrab.core import speech as S  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
-from closecrab.core.bot import BotCore  # noqa: E402
+from closecrab.bot.botcore import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
 from closecrab.voice import discord_voice_sidecar as D  # noqa: E402

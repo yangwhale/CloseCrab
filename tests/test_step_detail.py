@@ -371,7 +371,7 @@ def test_summary_line_cut_on_whitespace_with_ellipsis():
 # ── 8. BotCore 把详情记进去 ─────────────────────────────────────────────
 
 def test_botcore_record_sub_step_stores_details(monkeypatch):
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     st = TS.TurnStepStore()
     monkeypatch.setattr(TS, "_store", st)
     st.begin("L")

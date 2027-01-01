@@ -28,7 +28,7 @@ from closecrab.channels import host as F  # noqa: E402
 from closecrab.channels import livekit as L  # noqa: E402
 from closecrab.channels.base import Channel  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
-from closecrab.core.bot import BotCore  # noqa: E402
+from closecrab.bot.botcore import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
 from _livekit_harness import (GOOD, ByteReader, Env, FakeSTT, FakeVoiceClient, TextReader,  # noqa: E402

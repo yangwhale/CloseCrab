@@ -24,7 +24,7 @@ import pytest  # noqa: E402
 from closecrab.core import display_tags as D  # noqa: E402
 from closecrab.core import speech as SP  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
-from closecrab.core.bot import BotCore  # noqa: E402
+from closecrab.bot.botcore import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
 from closecrab.app import chat_shadow as S  # noqa: E402

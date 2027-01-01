@@ -78,7 +78,7 @@ messages 集合（inbox）
 `scheduled_jobs` 的语义是「到点发这句话」。没有目标、没有状态机、没有进度累积、没有执行历史。用户心智里的「任务清单」需要的是有生命周期的对象。
 
 **G3 — 定时 turn 与用户对话抢锁。**
-`BotCore._user_task_locks`（`closecrab/core/bot.py:99`）把同一 `user_key` 的 turn 串行化。定时任务触发的 turn 和用户正在进行的对话争同一把锁。虽有超时强制驱逐兜底（`_acquire_user_task_lock`，`bot.py:116`），但用户打字时后台任务到点会互相卡。
+`BotCore._user_task_locks`（`closecrab/bot/botcore.py:99`）把同一 `user_key` 的 turn 串行化。定时任务触发的 turn 和用户正在进行的对话争同一把锁。虽有超时强制驱逐兜底（`_acquire_user_task_lock`，`bot.py:116`），但用户打字时后台任务到点会互相卡。
 
 **G4 — cron 表达式按 UTC 求值。**
 `cron-tool.py:140` 的 `croniter(expr, after)` 中 `after` 是 UTC，结果也 `.astimezone(timezone.utc)`。CLI help 明写 `cron expr "M H DOM MON DOW" UTC`。
@@ -724,7 +724,7 @@ watch 的身份信息放在 instruction 正文里已经够了。
 | `scripts/cron-tool.py` | 加 `kind=every`、`tz`、`anchor`、`max_lateness`；`tick` 里 job_id 拼进 instruction（修 G1）；cron 求值改用 tz（修 G4） |
 | `scripts/cron-daemon.py` | **就是 §6.0 说的那个 daemon**。30s tick 保留，驱动 cron-tool 与 watch-task 两个调度器。不要再起第三个 |
 | `scripts/watch-task.py` | `create --model` 存档位；`run_probe` 按任务的档位选模型（§6.5），保留 `ANTHROPIC_BETAS` 剥离 |
-| `closecrab/core/bot.py` | inbox 消息按 `sched:` 前缀走 isolated session，绕开 `_user_task_locks`（修 G3） |
+| `closecrab/bot/botcore.py` | inbox 消息按 `sched:` 前缀走 isolated session，绕开 `_user_task_locks`（修 G3） |
 | `closecrab/infra/firestore_inbox.py` | 透传新的 task 字段 |
 | 新增 `scripts/task-tool.py` | Task 的 CRUD，给 agent 在 bash 里调 |
 | `closecrab/main.py` | system prompt 里加 task 工具的用法说明 |

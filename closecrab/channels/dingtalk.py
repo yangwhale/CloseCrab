@@ -49,7 +49,7 @@ from ..core.playback_intent import is_control_reply
 from ..speech.stt import STTEngine
 
 if TYPE_CHECKING:
-    from ..core.bot import BotCore
+    from ..bot.botcore import BotCore
 
 log = logging.getLogger("closecrab.channels.dingtalk")
 

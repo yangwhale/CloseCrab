@@ -195,7 +195,7 @@ def test_tag_parse_and_strip():
 
 
 def test_botcore_dispatch_react_strips_and_calls_channels():
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     got = []
 
     class Ch:
@@ -224,7 +224,7 @@ def test_botcore_dispatch_react_strips_and_calls_channels():
 def test_all_exits_strip_tag():
     from closecrab.voice.livekit_io import strip_voice_summary_and_file
     assert strip_voice_summary_and_file('念这句<react emoji="❤️"/>') == "念这句"
-    src = source_of("closecrab.core.bot")
+    src = source_of("closecrab.bot")  # BotCore 拆成 mixin，整个包一起查
     assert "result = self.dispatch_react(result, msg)" in src           # 主出口
     assert "text = _strip_react(text)" in src                           # 后台回复
     assert src.count("_strip_react(_strip_send_file(") == 2             # 语音开场白两处

@@ -500,7 +500,7 @@ def test_botcore_send_file_with_id_keeps_att_id(store, room, shadow, tmp_path):
 
 def test_handle_message_strips_send_file_for_every_channel():
     """BotCore 统一出口（同 <ask-user/>）：飞书 / Discord 拿到的是剥干净的文字。"""
-    src = source_of("closecrab.core.bot")
+    src = source_of("closecrab.bot")  # BotCore 拆成 mixin，整个包一起查
     i = src.index("parse_ask_user(result or \"\")")
     assert "self.dispatch_send_files(result, user_key)" in src[i:i + 1500]
     # Discord 没有绕过 handle_message 直接喂 worker 的路了（inbox 回执 2027-01-01 起只显示不开轮），

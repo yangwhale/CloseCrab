@@ -229,7 +229,7 @@ def test_voice_opening_collects_whole_chunked_paragraph(monkeypatch):
     async def tool_hint(name, inp):
         pass
 
-    import closecrab.core.bot as B
+    import closecrab.bot.botcore as B
     orig = B.BotCore._voice_hint_callbacks
     monkeypatch.setattr(B.BotCore, "_voice_hint_callbacks", lambda self, msg: (tool_hint, opening))
     try:

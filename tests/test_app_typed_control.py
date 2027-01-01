@@ -223,7 +223,7 @@ def test_team_msg_header_not_stripped():
 # ── 4：BotCore 自己跑 App 那一轮 ────────────────────────────────────────
 
 def _core_for_app(busy):
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
 
     core = BotCore.__new__(BotCore)
     core.handled = []

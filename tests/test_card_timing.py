@@ -398,7 +398,7 @@ def test_shadow_order_seg_card_seg_card_seg(lk_env, room, shadow, af_store, tmp_
 
 
 def test_clean_segment_hides_card_file_and_keeps_failure(tmp_path):
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     from test_app_files import _jpeg
     fig = tmp_path / "fig.png"
     other = tmp_path / "other.png"
@@ -537,7 +537,7 @@ def test_no_preface_card_goes_out_before_first_section(lk_env, room, shadow, af_
 def test_section_audio_attaches_into_card(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
     """这一节合成完：录音进 App 附件仓库（id 由 fid 派生）、卡片原地更新（同一个 surface、同一行、oseq 不变），
     带 AudioPlayer ＋ cc-file，过 STRICT；还没推的卡（第 2 节提前合成好了）推的时候直接带着。cc.history 也带着。"""
-    from closecrab.core.bot import card_audio_id
+    from closecrab.bot.lecture import card_audio_id
     from closecrab.ui import a2ui
     from closecrab.app import files as AF
     from test_a2ui_livekit import _ui_texts

@@ -132,7 +132,7 @@ def test_multimodal_aggregation_debouncer_flow():
 def test_parse_single_message_content():
     async def run():
         channel = HostChannel.__new__(HostChannel)
-        from closecrab.core.bot import BotCore
+        from closecrab.bot.botcore import BotCore
         core = MagicMock(_worker_type="dsh", _backbone_model="gemini-3-pro")
         core.supports_native_audio = BotCore.supports_native_audio.__get__(core)
         channel._core = core

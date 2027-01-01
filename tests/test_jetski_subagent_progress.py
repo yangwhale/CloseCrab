@@ -21,7 +21,7 @@ import pytest  # noqa: E402
 
 from closecrab.core import turn_steps as TS  # noqa: E402
 from closecrab.core.agent_state import AgentState  # noqa: E402
-from closecrab.core.bot import BotCore  # noqa: E402
+from closecrab.bot.botcore import BotCore  # noqa: E402
 from closecrab.core.step_format import short_tu  # noqa: E402
 from closecrab.workers import jetski_acp as J  # noqa: E402
 from closecrab.workers import jetski_subagents as JS  # noqa: E402

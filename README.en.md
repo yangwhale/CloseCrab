@@ -48,7 +48,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 | Layer | Path | Implementation |
 |---|---|---|
 | **Entry point** | `closecrab/main.py` | CLI parsing, config loading, system prompt building, TTS voice loading, signal handling |
-| **Core** | `closecrab/core/bot.py` | BotCore: message routing, per-user worker, Firestore logs, emergency stop |
+| **Core** | `closecrab/bot/` | BotCore (`botcore.py` plus one mixin per concern): message routing, per-user worker, Firestore logs, emergency stop |
 | **Channels (4)** | `closecrab/channels/` | `host.py` (the host channel — the main pipeline every bot shares; formerly `feishu.py`, which remains as a compatibility shim) · `discord.py` · `dingtalk.py` · `web.py` (**not a platform adapter** — a self-hosted aiohttp request/response entrance; outbound text goes through `sanitize_outbound()`) |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
 | **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, three dumb sinks) · `discord_voice_sidecar.py` (live stream + DAVE E2EE) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `zello_voice_sidecar.py` (PTT) · `instant_ack.py` / `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/` (built-in web voice client + Live2D) |

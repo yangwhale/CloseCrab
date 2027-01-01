@@ -90,7 +90,7 @@ App → bot：文字走文本流 `lk.chat`（`closecrab/channels/livekit.py` 收
    （因为用户可能用摆头直接选第一个）。
 2. **解析**：`closecrab/core/ask_user.py` `parse_ask_user()` —— 全仓库只有这一份正则。
    上限：摘要 40 字、最多 4 个、完整答案 80 字、按钮字 10 字。
-3. **统一出口剥离**：`closecrab/core/bot.py` 主路径在 `_handle_message_locked` 收尾处调 `parse_ask_user`，
+3. **统一出口剥离**：`closecrab/bot/botcore.py` 主路径在 `_handle_message_locked` 收尾处调 `parse_ask_user`，
    `finally` 里置 `agent_state.waiting_for / wait_options / wait_labels`；后台回复走 `_send_bg_result`。
    语音那边 `closecrab/voice/livekit_io.py` 再兜底剥一次，TTS 不会念出标签。
 4. **下发**：`AgentState.snapshot()` 的 `wait` / `opts` / `optl` → 参与者属性 `cc.bot.state`。

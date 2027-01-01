@@ -397,7 +397,7 @@ class _FakeApp:
 
 
 def _core(channels):
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     c = BotCore.__new__(BotCore)
     c.bot_name = "testbot"
     c._channels = list(channels)

@@ -27,7 +27,7 @@ import pytest
 
 from closecrab.bot import self_restart as SR
 from closecrab.core.auth import Auth
-from closecrab.core.bot import BotCore
+from closecrab.bot.botcore import BotCore
 from closecrab.core.session import SessionManager
 from closecrab.core.types import UnifiedMessage
 
@@ -363,8 +363,8 @@ def _fn(mod: str, name: str):
     ("closecrab.channels.discord", "_handle_message", "check_self_restart"),
     ("closecrab.channels.discord", "_on_inbox_message", "check_self_restart"),
     ("closecrab.channels.dingtalk", "_handle_message_async", "check_self_restart"),
-    ("closecrab.core.bot", "_deliver_bg_result", "after_turn"),
-    ("closecrab.core.bot", "submit_from_channel", "after_turn"),
+    ("closecrab.bot.background", "_deliver_bg_result", "after_turn"),
+    ("closecrab.bot.routing", "submit_from_channel", "after_turn"),
 ])
 def test_每条轮次收尾都挂了自重启检查(path, fname, callee):
     assert callee in _awaited_attrs(_fn(path, fname)), (

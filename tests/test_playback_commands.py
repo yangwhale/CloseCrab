@@ -247,7 +247,7 @@ def test_real_playback_not_instantiated_by_lookup():
 # ── BotCore 接入点：命中口令不拿 lock、不进 worker ─────────────────────
 
 def _bare_core():
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
 
     core = BotCore.__new__(BotCore)
 

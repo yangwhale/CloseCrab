@@ -53,7 +53,7 @@ KiloWorker 用 SSE 做实时进度回调，用 POST 响应取最终结果。
 | 文件 | 类型 | 行数 | 说明 |
 |------|------|------|------|
 | `closecrab/workers/kilo.py` | 新建 | ~700 | KiloWorker 完整实现 |
-| `closecrab/core/bot.py` | 修改 | +10 | `_create_worker()` 加 kilo 分支 |
+| `closecrab/bot/botcore.py` | 修改 | +10 | `_create_worker()` 加 kilo 分支 |
 | `scripts/config-manage.py` | 修改 | +1 | `VALID_WORKER_TYPES` 加 "kilo" |
 
 ### KiloWorker 类结构

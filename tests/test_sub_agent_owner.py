@@ -76,7 +76,7 @@ def transcript(monkeypatch):
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps({"type": "queue-operation", "operation": "enqueue"}) + "\n")
         f.write(json.dumps(TRANSCRIPT_LINE, ensure_ascii=False) + "\n")
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     monkeypatch.setattr(BotCore, "_transcript_agent_lookup",
                         lambda self, w: (lambda aid: TS.agent_tool_use_from_transcript(path, aid)))
     yield path
@@ -202,7 +202,7 @@ def test_1623_sendmessage_resume_counts_with_original_desc(fresh_store, transcri
 
 
 def test_unclaimed_sub_between_turns_not_recorded(fresh_store):
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     d = _bash("ls", "toolu_s3", parent=ORIG)
     assert BotCore._sub_step_owned(d) is False
     assert BotCore._sub_step_owned(_bash("ls", "m")) is True
@@ -210,7 +210,7 @@ def test_unclaimed_sub_between_turns_not_recorded(fresh_store):
 
 def test_record_sub_step_never_falls_back_to_running_turn(fresh_store):
     """`_record_sub_step` 本身也不退回正在跑的这一轮（两条入口都靠它兜底）。"""
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     fresh_store.begin("aY8oDviY8BYHjMkRoNI4")
     d = _bash("ls", "toolu_s4", parent=ORIG)
     assert BotCore._record_sub_step(None, d, ["⚡ Bash: `ls`"], "aY8oDviY8BYHjMkRoNI4") is None

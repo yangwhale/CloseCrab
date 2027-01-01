@@ -401,7 +401,7 @@ class _DB:
 
 def _turn(events, *, speech="voice", interrupt=False, db=None, reply="[casually] 完事", usage=None, after=None):
     from closecrab.core.auth import Auth
-    from closecrab.core.bot import BotCore
+    from closecrab.bot.botcore import BotCore
     from closecrab.core.session import SessionManager
     from closecrab.core.types import UnifiedMessage
     from closecrab.channels.base import Channel
