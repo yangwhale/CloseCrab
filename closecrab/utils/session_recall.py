@@ -92,9 +92,9 @@ def _clean_noise(text: str) -> str:
     return out
 
 
-# Emails: keep the local part as a keyword, drop the @domain. "@google.com"
-# is a near-universal generic suffix — without this, "[REDACTED]"
-# recalls every email mention via "google"/"com". The local part ("maxwell")
+# Emails: keep the local part as a keyword, drop the @domain. A shared company
+# domain is a near-universal generic suffix — without this, "alice@example.com"
+# recalls every email mention via "example"/"com". The local part ("alice")
 # is the discriminating token. Run before _clean_noise so the domain doesn't
 # survive as a generic-word keyword.
 _EMAIL_RE = re.compile(r"\b([\w.+-]+)@[\w.-]+\.\w+\b")

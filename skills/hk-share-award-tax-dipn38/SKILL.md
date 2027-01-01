@@ -20,7 +20,7 @@ When a Hong Kong taxpayer transfers from a non-HK employer to a HK employer mid-
 Strong triggers:
 - User mentions HK salaries tax + share awards / GSU / RSU / stock options
 - User mentions "DIPN 38" / "partial exemption" / "section 8(1A)(a)"
-- User mentions transfer between non-HK and HK entities (Google Shanghai → Google HK, etc.)
+- User mentions transfer between non-HK and HK entities (e.g. a mainland China office → the Hong Kong office)
 - User uploads a stock statement / IR56B / IRD assessment and asks about HK tax
 - Chinese: "报税分析", "股票减税", "GSU 豁免", "地域来源", "从内地转来香港", "70A", "股票报税"
 

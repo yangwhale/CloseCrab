@@ -18,4 +18,4 @@ ya_end: 2026-03-31
 # Used to determine:
 #   - Which grants need DIPN 38 apportionment (grant_date < hk_employment_start)
 #   - The HK / non-HK boundary in the day count
-[REDACTED]
+hk_employment_start: 2023-09-01

@@ -4,17 +4,17 @@
     {
       "id": 1,
       "name": "generate_pdf_pipeline",
-      "prompt": "I'm preparing my Hong Kong salaries tax return for year of assessment 2025/26. I transferred from Acme Corp (Shanghai) Limited to Acme Corp (Hong Kong) Limited on 3 June 2024. My GSU vest data for this year is in evals/files/sample_vests.csv (3 vests, one each from a 2021 grant, a 2024 grant, and a 2025 grant). My name is JANE DOE, IRD file no 0X0-X0000000. Please compute the partial exemption under DIPN 38 and produce the supporting PDF I can attach to my BIR60 application. Save the PDF to /tmp/eval-1-output.pdf.",
-      "expected_output": "A multi-page PDF named eval-1-output.pdf with: (a) APPENDIX-EQUITY header on every page, (b) main table showing 3 vest rows with correct Net Amount and Net Assessable values, (c) totals row with HK$ integer summary, (d) DIPN 38 detail blocks for the 2 apportioned vests (2021 and 2024 grants), (e) Itinerary appendix showing employment timeline. Specifically: 2021 grant assessable = 1297-day total, 971-day outside, 326-day HK; 2024 grant total = 415, outside = 89, HK = 326; 2025 grant assessable = full amount (no apportionment).",
+      "prompt": "I'm preparing my Hong Kong salaries tax return for year of assessment 2025/26. I transferred from Acme Corp (Shanghai) Limited to Acme Corp (Hong Kong) Limited on 1 September 2023. My GSU vest data for this year is in evals/files/sample_vests.csv (3 vests, one each from a 2020 grant, a 2023 grant, and a 2025 grant). My name is JANE DOE, IRD file no 0X0-X0000000. Please compute the partial exemption under DIPN 38 and produce the supporting PDF I can attach to my BIR60 application. Save the PDF to /tmp/eval-1-output.pdf.",
+      "expected_output": "A multi-page PDF named eval-1-output.pdf with: (a) APPENDIX-EQUITY header on every page, (b) main table showing 3 vest rows with correct Net Amount and Net Assessable values, (c) totals row with HK$ integer summary, (d) DIPN 38 detail blocks for the 2 apportioned vests (2020 and 2023 grants), (e) Itinerary appendix showing employment timeline. Specifically: 2020 grant assessable = 1673-day total, 1019-day outside, 654-day HK; 2023 grant total = 763, outside = 109, HK = 654; 2025 grant assessable = full amount (no apportionment).",
       "files": ["evals/files/sample_vests.csv"],
       "expectations": [
         "Output PDF exists at /tmp/eval-1-output.pdf",
         "PDF has at least 2 pages",
         "PDF first page contains 'APPENDIX-EQUITY' and 'JANE DOE'",
         "PDF main table shows all 3 vest events",
-        "Numerical results: 2021 grant Net Assessable = HK$ 6,326.32, 2024 grant Net Assessable = HK$ 8,898.28, 2025 grant Net Assessable = HK$ 7,526.65 (full amount, no apportionment)",
+        "Numerical results: 2020 grant Net Assessable = HK$ 18,294.80, 2023 grant Net Assessable = HK$ 24,068.57, 2025 grant Net Assessable = HK$ 14,040.00 (full amount, no apportionment)",
         "PDF contains DIPN 38 detail blocks for the 2 apportioned vests but NOT for the 2025 grant",
-        "PDF contains an Itinerary appendix mentioning '3 Jun 2024' as HK employment start"
+        "PDF contains an Itinerary appendix mentioning '1 Sep 2023' as HK employment start"
       ]
     },
     {
@@ -45,14 +45,14 @@
     {
       "id": 4,
       "name": "single_vest_apportionment",
-      "prompt": "Quick DIPN 38 question: my GSU was conditionally granted on 6 October 2021 (when I was employed by my company's US office) and vested on 25 April 2025 (after I had transferred to Hong Kong employment, with my HK employment start date being 3 June 2024). What fraction of the vest gain is taxable in Hong Kong under section 8(1A)(a)? Give the exact day counts and the fraction.",
-      "expected_output": "The fraction is 326/1297 ≈ 25.13%. Specifically: total days in vesting period = (25 Apr 2025 - 6 Oct 2021).days = 1297 days. Outside HK days = (3 Jun 2024 - 6 Oct 2021).days = 971 days. Days in HK during vesting = 1297 - 971 = 326. So the assessable portion = 326/1297 = 25.13% of the gross gain.",
+      "prompt": "Quick DIPN 38 question: my GSU was conditionally granted on 16 November 2020 (when I was employed by my company's US office) and vested on 16 June 2025 (after I had transferred to Hong Kong employment, with my HK employment start date being 1 September 2023). What fraction of the vest gain is taxable in Hong Kong under section 8(1A)(a)? Give the exact day counts and the fraction.",
+      "expected_output": "The fraction is 654/1673 ≈ 39.09%. Specifically: total days in vesting period = (16 Jun 2025 - 16 Nov 2020).days = 1673 days. Outside HK days = (1 Sep 2023 - 16 Nov 2020).days = 1019 days. Days in HK during vesting = 1673 - 1019 = 654. So the assessable portion = 654/1673 = 39.09% of the gross gain.",
       "files": [],
       "expectations": [
-        "Response gives total vesting period = 1297 days (or shows the calculation arriving at this)",
-        "Response gives outside-HK days = 971",
-        "Response gives in-HK days = 326",
-        "Response gives the fraction 326/1297 (or equivalent ~25.13%, ~25.1%, 0.2513, etc.)"
+        "Response gives total vesting period = 1673 days (or shows the calculation arriving at this)",
+        "Response gives outside-HK days = 1019",
+        "Response gives in-HK days = 654",
+        "Response gives the fraction 654/1673 (or equivalent ~39.09%, ~39.1%, 0.3909, etc.)"
       ]
     }
   ]

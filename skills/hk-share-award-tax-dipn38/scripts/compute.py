@@ -43,7 +43,7 @@ class TaxpayerConfig:
     year_of_assessment: str         # e.g. "2025/26"
     ya_start: date                  # 1 Apr YYYY
     ya_end: date                    # 31 Mar YYYY+1
-    hk_employment_start: date       # First day at HK employer (e.g. 2024-06-03)
+    hk_employment_start: date       # First day at HK employer (e.g. 2023-09-01)
     hk_employer: str                # Current HK employer legal name
     prior_employer: str = ""        # Optional, for itinerary appendix
 
