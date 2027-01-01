@@ -34,7 +34,8 @@ def get_bot_process(bot: str) -> dict | None:
     """Return {pid, lstart_dt, cmdline} for the running bot, or None."""
     try:
         out = subprocess.check_output(
-            ["ps", "-eo", "pid,lstart,cmd"], text=True,
+            # command：Linux 与 macOS 都认（macOS 没有 cmd）
+            ["ps", "-eo", "pid,lstart,command"], text=True,
             # lstart 按 locale 输出，中文 locale 下是「六 1月 2 ...」，下面的英文格式解析会失败
             env={**os.environ, "LC_ALL": "C"},
         )
@@ -42,7 +43,8 @@ def get_bot_process(bot: str) -> dict | None:
         return {"error": f"ps failed: {e}"}
 
     # Match `python3 -m closecrab --bot bunny` (not the run.sh wrapper, not grep itself)
-    pattern = re.compile(rf"python3 -m closecrab --bot {re.escape(bot)}(?:\s|$)")
+    # macOS 上 python3 是 framework shim，真进程 argv[0] 是 …/Python
+    pattern = re.compile(rf"(?:^|/|\s)[Pp]ython[0-9.]* -m closecrab --bot {re.escape(bot)}(?:\s|$)")
     for line in out.splitlines():
         if "grep" in line or "ps -eo" in line:
             continue

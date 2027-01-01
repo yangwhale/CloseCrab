@@ -147,7 +147,7 @@ _fs_value()   { echo "$1" | sed -n '2p'; }
 # ---- the actual checks ----
 check_bot_process() {
     local bot="$1"
-    local pids; pids=$(pgrep -f "python3 -m closecrab.*--bot ${bot}([^a-zA-Z]|$)" 2>/dev/null)
+    local pids; pids=$(pgrep -f -- "-m closecrab.*--bot ${bot}([^a-zA-Z]|$)" 2>/dev/null)
     if [ -n "$pids" ]; then
         local pid; pid=$(echo "$pids" | head -1)
         local rss; rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ')
@@ -283,7 +283,7 @@ check_bot_log_recent() {
         return
     fi
     local mtime now age
-    mtime=$(stat -c %Y "$logf" 2>/dev/null) || mtime=0
+    mtime=$(stat -c %Y "$logf" 2>/dev/null || stat -f %m "$logf" 2>/dev/null) || mtime=0
     now=$(date +%s)
     age=$((now - mtime))
     if [ "$age" -lt 3600 ]; then
@@ -314,7 +314,7 @@ check_binary_alignment() {
     else
         fail binary_alignment "bot $((-delta))s STALER than HEAD ($sha) -- restart needed for any fast-path test"
         _suggest binary_alignment \
-            "nohup setsid bash -c 'sleep 12 && pkill -HUP -f \"python3 -m closecrab --bot $bot\"' </dev/null >/dev/null 2>&1 & disown" \
+            "nohup setsid bash -c 'sleep 12 && pkill -HUP -f -- \"-m closecrab --bot $bot\"' </dev/null >/dev/null 2>&1 & disown" \
             "Round 3 anti-pattern 1: stale binary; fast-path tests on this bot will not reflect HEAD."
     fi
 }
@@ -430,7 +430,7 @@ if [ "$MODE" = "all" ]; then
     while read -r line; do
         b=$(echo "$line" | sed -nE 's/.*--bot ([A-Za-z0-9_-]+).*/\1/p' | head -1)
         [ -n "$b" ] && BOTS+=("$b")
-    done < <(pgrep -af "python3 -m closecrab" 2>/dev/null | grep -v grep)
+    done < <(pgrep -af -- "-m closecrab" 2>/dev/null | grep -v grep)
     # de-dup
     if [ ${#BOTS[@]} -gt 0 ]; then
         readarray -t BOTS < <(printf '%s\n' "${BOTS[@]}" | awk '!seen[$0]++')
