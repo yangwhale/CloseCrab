@@ -690,6 +690,7 @@ python3 scripts/inbox-send.py <test-bot> "请依次 Read 这 5 个大文件不�
 | [DSH Worker 部署](docs/dsh-worker-deploy.md) | DeepSeek Harness + LiteLLM 网关要求、profile patch 的两条反直觉规则 |
 | [LiveKit 语音栈](infra/livekit/README.md) | 四组件分机部署、房间名契约、Caddy drop-in |
 | [语音部署速查](docs/voice-deploy-quickstart.md) | STT/TTS 与语音通道的上手步骤 |
+| [CI 与本地复现](docs/ci.md) | GitHub 上每次 push / PR 跑的三件事（pytest · ruff · 泄露扫描）和本地一模一样的跑法；依赖升级见 [requirements/README.md](requirements/README.md) |
 | [GBrain 集成指南](docs/gbrain-integration.md) | PGLite memory bank + OAuth MCP + per-bot 独立部署（可选） |
 | [博客: Hybrid Agent Runtimes](https://blog.higcp.com/2026/05/17/hybrid-agent-runtimes/) | 4 个 runtime 互相吸收能力的设计哲学 |
 

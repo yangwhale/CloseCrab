@@ -1,0 +1,10 @@
+# gitleaks 配置（CI 的第二道泄露扫描用；gitleaks-action 会自动读仓库根的这个文件）。
+# 在官方默认规则上叠加，只加放行，不删规则。
+title = "CloseCrab gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "脱敏功能的测试夹具：文件里的 token / JWT / 密码全是编的假值（见文件内注释）"
+paths = ['''(^|/)test_step_detail\.py$''']
