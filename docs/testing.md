@@ -56,9 +56,10 @@ python3 -m pytest -q tests/test_stop_commands.py   # 单个文件
 
 ## 已知源码 bug（xfail 清单）
 
+目前没有。新登记照下表格式：
+
 | 用例 | 现象 | 源码位置 |
 |---|---|---|
-| `tests/test_launcher_cgroup.py::test_launcher_stop_sigint_reaches_run_sh` | `launcher.sh stop` 发 SIGINT 想让 bot 优雅退出，但 `_local_start` 用 `setsid nohup ./run.sh … &` 起 run.sh，非交互 bash 的后台任务继承 `SIGINT=SIG_IGN`（线上 run.sh 的 `SigIgn` 是 `0x7`），bash trap 和 python 都接不住；stop 实际总是 5 秒后 `kill -9` 整组，`main.py` 的 graceful shutdown 不会跑 | `scripts/launcher.sh` `_local_stop` 的 `kill -INT`（约 111 行）＋ `_local_start` 的 `setsid nohup … &`（约 315–326 行） |
 
 ### 进程级钩子的还原（`bot_voice_client.get_client`）
 

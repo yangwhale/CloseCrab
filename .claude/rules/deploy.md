@@ -32,6 +32,9 @@ Gemini CLI + OpenClaw + Kilo CLI。
   PATH、`KILO_SERVER_PASSWORD`、TTS 后端）是 bot 能正常工作的前提。`launcher.sh` 现在
   直接调它，**不要再另抄一份重启循环** —— 抄漏环境平时看不出来（交互 shell 会继承），
   只在 cron 空环境下发作，正好就是 @reboot 那一刻，而 kilo worker 会直接坏掉
+- **`launcher.sh stop` 发 SIGTERM，不是 SIGINT**：launcher 以后台任务起 run.sh，进来时 SIGINT 就被忽略
+  （nohup 再忽略 SIGHUP），发 INT 等于没发。SIGTERM → main.py `sys.exit(143)` 优雅关闭，143 按约定不重启；
+  launcher 等整组退出最多 15 秒再 `kill -9`（`test_launcher_cgroup.py::test_launcher_stop_is_graceful`）
 
 ## boot-autostart.sh
 - 开机自启入口，三台机器的 `@reboot` 都调它。顺序：补 cron 最小环境 → 等 DNS →

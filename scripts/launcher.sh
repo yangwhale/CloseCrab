@@ -93,6 +93,14 @@ _is_running() {
     return 0
 }
 
+# stop 发 SIGTERM 后等整组退出的秒数，超时才 kill -9
+STOP_GRACE_S=15
+
+# pid 是进程组长（_local_start 用 setsid 起），组里还有任何进程就算活着
+_group_alive() {
+    kill -0 -- -"$1" 2>/dev/null || kill -0 "$1" 2>/dev/null
+}
+
 _local_stop() {
     local bot_name="$1"
 
@@ -108,12 +116,19 @@ _local_stop() {
     if _is_running "$bot_name"; then
         local pid=$(cat "$pidfile")
         echo -e "${CYAN}Stopping bot '$bot_name' (PID: $pid)...${NC}"
-        kill -INT -- -"$pid" 2>/dev/null || kill -INT "$pid" 2>/dev/null || true
-        for i in $(seq 1 5); do
-            kill -0 "$pid" 2>/dev/null || break
+        # 发 SIGTERM，不发 SIGINT：run.sh 是从非交互 shell 以后台任务起的（见 _local_start），
+        # 进来时 SIGINT 就是 SIG_IGN（nohup 再加上 SIGHUP），bash 和 python 都恢复不了，
+        # SIGINT 等于没发，以前每次都是 5 秒后 kill -9，main.py 的优雅关闭从来不跑。
+        # SIGTERM 没被忽略：run.sh 没 trap，当场退出（不会再进重启循环）；python 由 main.py 的
+        # SIGTERM 处理器 sys.exit(143) → core.shutdown() 停 worker。143 在退出码约定里也是「不重启」。
+        kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+        # 等的是整组，不只是 run.sh：run.sh 收到 TERM 立刻就没了，python 的优雅关闭还在跑
+        # （worker.stop() 最长 5+3 秒），这时 kill -9 就又把它掐了。
+        for i in $(seq 1 "$STOP_GRACE_S"); do
+            _group_alive "$pid" || break
             sleep 1
         done
-        if kill -0 "$pid" 2>/dev/null; then
+        if _group_alive "$pid"; then
             echo -e "${YELLOW}Force killing...${NC}"
             kill -9 -- -"$pid" 2>/dev/null || kill -9 "$pid" 2>/dev/null || true
             sleep 1
@@ -303,7 +318,7 @@ _local_start() {
     # Linux + user systemd 可用时用独立 transient scope 脱离父 service 的 cgroup
     # （防止 KillMode=control-group 的父服务如 jetski-hub.service 重启时连坐 SIGTERM）。
     # setsid + nohup + systemd-run --scope 均原地 exec：保留 $! 作为 run.sh 监管 PID，
-    # 且 pgid == sid == $!，确保 _local_stop 的 `kill -INT -- -$pid` 仍命中整组。
+    # 且 pgid == sid == $!，确保 _local_stop 的 `kill -TERM -- -$pid` 仍命中整组。
     # macOS 或无 user systemd 时保持原有 setsid / perl -MPOSIX 回退。
     if _can_use_user_systemd; then
         _next_scope_unit "closecrab-${bot_name}"
@@ -425,7 +440,8 @@ case "$ACTION" in
                 # stop all: 停本机所有有 pidfile 的 bot
                 for dir in "$STATE_BASE"/*/; do
                     [[ -d "$dir" ]] || continue
-                    local name=$(basename "$dir")
+                    # 顶层不在函数里，不能用 local（以前写了 local：bash 报错、name 为空，stop all 什么都不停）
+                    name=$(basename "$dir")
                     if _is_running "$name"; then
                         _local_stop "$name" || true
                     fi

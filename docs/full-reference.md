@@ -1431,11 +1431,17 @@ GCS_BUCKET=YOUR_BUCKET bash setup-client.sh
 
 ```bash
 bash scripts/launcher.sh start mybot     # 启动（带自动重启）
-bash scripts/launcher.sh stop mybot      # 停止
+bash scripts/launcher.sh stop mybot      # 停止（SIGTERM 整组，等最多 15 秒优雅关闭，超时 kill -9）
 bash scripts/launcher.sh restart mybot   # 重启
 bash scripts/launcher.sh status          # 查看所有 bot 状态
 bash scripts/launcher.sh logs mybot      # 查看日志
 ```
+
+`stop` 给整个进程组（run.sh ＋ python ＋ 子进程）发 **SIGTERM**：run.sh 当场退出、不再进重启循环，
+`main.py` 收到后 `sys.exit(143)` 走优雅关闭（停 worker、registry 标 offline）；launcher 等整组退干净
+（最多 15 秒，`STOP_GRACE_S`），超时才 `kill -9`。不发 SIGINT 是因为 `_local_start` 以后台任务起 run.sh，
+非交互 shell 的后台任务进来时 SIGINT 就是忽略的，发了等于没发（2027-01-02 之前每次 stop 都是 5 秒后强杀）。
+`stop all` 停本机所有有 pidfile 的 bot。
 
 ### 远程部署
 

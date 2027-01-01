@@ -147,7 +147,7 @@ def _setup_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         "if cmd == 'status': print('mock-status-ok')\n"
         "sys.exit(0)\n",
     )
-    # Fake run.sh that mimics real run.sh (records pid/pgid/sid/stdin/env, handles SIGINT,
+    # Fake run.sh that mimics real run.sh (records pid/pgid/sid/stdin/env, handles SIGTERM,
     # optionally spawns a fake cron-daemon via the real _ensure_cron_daemon helper).
     _make_exec(
         proj / "run.sh",
@@ -180,11 +180,7 @@ def _setup_sandbox(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         '  _ensure_cron_daemon\n'
         'fi\n'
         'trap "exit 0" INT TERM\n'
-        # launcher 用 `setsid nohup ... &` 起 run.sh：非交互 bash 的后台任务继承 SIGINT=SIG_IGN，
-        # bash 的 trap 接不住「进来时就被忽略」的信号，`launcher stop` 的 SIGINT 对它无效，
-        # 只能等 5 秒后 SIGKILL（每个用例白等 6 秒）。这里让同进程组里的 python 子进程
-        # 自己把 SIGINT 装回来：stop 发给整组的 SIGINT 让它退出，bash 随后 exit 0。
-        # PID / 命令行 / 进程组都不变。真 run.sh 的同一问题见 test_launcher_stop_sigint_reaches_run_sh。
+        # launcher stop 发 SIGTERM 给整组：python 子进程退出，bash 随后 exit 0。
         'python3 -c "import signal, sys, time\n'
         'signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n'
         'signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n'
@@ -904,32 +900,67 @@ def test_can_use_user_systemd_identical_in_launcher_and_run() -> None:
     assert _extract(LAUNCHER_SRC) == _extract(RUN_SRC)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="源码 bug：launcher.sh _local_stop（scripts/launcher.sh:111）发 SIGINT 让 bot 优雅退出，"
-    "但 _local_start（scripts/launcher.sh:315-326）用 `setsid nohup ./run.sh ... &` 起 run.sh，"
-    "非交互 bash 的后台任务继承 SIGINT=SIG_IGN（线上 run.sh 的 SigIgn=0x7），bash trap 和 python "
-    "都接不住，stop 实际总是 5 秒后 kill -9 整组，main.py 的 graceful shutdown 不会跑",
-)
-def test_launcher_stop_sigint_reaches_run_sh(tmp_path: Path) -> None:
+def _graceful_run_sh(proj: Path, marker: Path) -> None:
+    """跟真 run.sh 一样：bash 本身不 trap，前台跑一个接 SIGTERM 做「优雅关闭」的 python。
+    python 收到 TERM 后先睡 1.5 秒（模拟 core.shutdown 停 worker）再写标记、exit 143。
+    launcher 要是只等 run.sh 或者在这之前就 kill -9，标记就不会出现。"""
+    _make_exec(
+        proj / "run.sh",
+        "#!/usr/bin/env bash\n"
+        'python3 -c "import signal, sys, time\n'
+        "def _bye(*_):\n"
+        "    time.sleep(1.5)\n"
+        f"    open({str(marker)!r}, 'w').write('graceful')\n"
+        "    sys.exit(143)\n"
+        "signal.signal(signal.SIGTERM, _bye)\n"
+        'while True: time.sleep(0.2)"\n',
+    )
+
+
+def test_launcher_stop_is_graceful(tmp_path: Path) -> None:
+    """`launcher stop` 要让 main.py 的优雅关闭跑完：以前发 SIGINT，而 `_local_start` 以后台任务起的
+    run.sh 进来时 SIGINT 就是 SIG_IGN（线上 SigIgn=0x7），信号等于没发，总是 5 秒后 kill -9 整组。
+    现在发 SIGTERM（143＝不重启）并等整组退出。"""
     proj, home, bin_dir, log_file = _setup_sandbox(tmp_path)
     _install_fake_uname(bin_dir, "Linux")
     _install_fake_loginctl(bin_dir, "yes")
     _install_fake_systemd_run(bin_dir, log_file, probe_rc=1)   # 走 setsid 回退，和没开 linger 的机器一样
-    trapped = tmp_path / "trapped"
-    _make_exec(
-        proj / "run.sh",
-        "#!/usr/bin/env bash\n"
-        f"trap 'echo INT > {str(trapped)!r}; exit 130' INT\n"
-        "while true; do sleep 0.2; done\n",
-    )
-    bot = f"utbot-{os.getpid()}-sigint"
+    marker = tmp_path / "graceful"
+    _graceful_run_sh(proj, marker)
+    bot = f"utbot-{os.getpid()}-graceful"
     env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}")
     launcher = str(proj / "scripts" / "launcher.sh")
     pidfile = home / ".claude" / "closecrab" / bot / "bot.pid"
     try:
         subprocess.run(["bash", launcher, "_local_start", bot], env=env, check=True, capture_output=True)
-        subprocess.run(["bash", launcher, "stop", bot], env=env, check=True, capture_output=True)
-        assert trapped.exists(), "run.sh 没收到 launcher stop 的 SIGINT（被 kill -9 收的）"
+        pid = int(pidfile.read_text().strip())
+        r = subprocess.run(["bash", launcher, "stop", bot], env=env, check=True, capture_output=True, text=True)
+        assert "Force killing" not in r.stdout, r.stdout
+        assert marker.read_text() == "graceful", "bot 的优雅关闭没跑完（被 kill -9 收的）"
+        with pytest.raises(ProcessLookupError):
+            os.killpg(pid, 0)
+    finally:
+        _kill_pidfile(pidfile)
+
+
+def test_launcher_stop_all_stops_running_bots(tmp_path: Path) -> None:
+    """`launcher stop all`：以前在顶层写了 `local name=...`，bash 报错、name 为空，一个都不停。"""
+    proj, home, bin_dir, log_file = _setup_sandbox(tmp_path)
+    _install_fake_uname(bin_dir, "Linux")
+    _install_fake_loginctl(bin_dir, "yes")
+    _install_fake_systemd_run(bin_dir, log_file, probe_rc=1)
+    marker = tmp_path / "graceful"
+    _graceful_run_sh(proj, marker)
+    bot = f"utbot-{os.getpid()}-stopall"
+    env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}")
+    launcher = str(proj / "scripts" / "launcher.sh")
+    pidfile = home / ".claude" / "closecrab" / bot / "bot.pid"
+    try:
+        subprocess.run(["bash", launcher, "_local_start", bot], env=env, check=True, capture_output=True)
+        r = subprocess.run(["bash", launcher, "stop", "all"], env=env, capture_output=True, text=True)
+        assert "can only be used in a function" not in r.stderr, r.stderr
+        assert f"Bot '{bot}' stopped" in r.stdout, r.stdout + r.stderr
+        assert marker.read_text() == "graceful"
+        assert not pidfile.exists()
     finally:
         _kill_pidfile(pidfile)
