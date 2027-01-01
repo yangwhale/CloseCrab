@@ -161,7 +161,9 @@ CloseCrab App（Mac 版）探测 http://127.0.0.1:17880/api/local/info → 通�
 
 线上只开 LiveKit 的 bot（jarvis-lab）借 `web` 当主通道，代价是多开一个**不鉴权**的 HTTP 端口。
 放在无浏览器的 VM 上无所谓，放到笔记本上，任何网页都能往 `127.0.0.1:<端口>/api/chat` POST 指令。
-所以新增了 `active_channel: livekit`（`closecrab/channels/headless.py`）：主通道只持有事件循环，不监听任何端口、
+**2027-01-01 17:50 起改回跟其他 bot 一样**：主通道用「飞书」那套共用处理流程（名字历史原因没改），`feishu_link: off` 不连飞书也不发飞书；App 的消息经 `host_turn` 走同一条路，所以打字也按语音模式名单回语音，跟老 bot 行为一致。下面这段是当初的 headless 方案，代码还在但本地 bot 不再用它：
+
+新增了 `active_channel: livekit`（`closecrab/channels/headless.py`）：主通道只持有事件循环，不监听任何端口、
 不要任何平台凭据；跟人说话的是一直都挂着的 App 那一路（`LiveKitChannel`）。
 
 ## 种子数据（`scripts/local-stack-seed.py`，幂等）
@@ -170,7 +172,7 @@ CloseCrab App（Mac 版）探测 http://127.0.0.1:17880/api/local/info → 通�
 
 | 文档 | 内容 |
 |---|---|
-| `bots/<名字>` | `worker_type: agy`、`model: auto`（`LOCAL_STACK_MODEL` 可改）、`active_channel: livekit`、`channels: {livekit: {enabled: true}}`、`stt_engine: chirp3`、`livekit.stt_provider: chirp3_stream`、`tts.voice: Orus`（`LOCAL_STACK_VOICE`）、`display_name`、`avatar`、`feishu_link: off`、`gbrain_index.enabled: false`、`allowed_user_ids: []`。**没有任何凭据** |
+| `bots/<名字>` | `worker_type: agy`、`model: auto`（`LOCAL_STACK_MODEL` 可改）、`active_channel: feishu`（跟其他 bot 同一套共用处理流程，`feishu_link: off` 不连飞书）、`channels: {livekit: {enabled: true}, feishu: {占位 app_id/app_secret, allowed_open_ids/voice_mode_users: [ou_local_owner]}}`，另在 bot 状态目录写 `user_chats.json` 的主人会话占位、`stt_engine: chirp3`、`livekit.stt_provider: chirp3_stream`、`tts.voice: Orus`（`LOCAL_STACK_VOICE`）、`display_name`、`avatar`、`feishu_link: off`、`gbrain_index.enabled: false`、`allowed_user_ids: []`。**没有任何凭据** |
 | `config/livekit` | `url: ws://127.0.0.1:7880`、`api_key: lk-local`、`allowed_rooms: <名字>`（每次按 stack.env 覆盖） |
 | `config/global` | `tts.voice`、`gcp_project`（Vertex 项目） |
 | `rooms/<名字>` | 房间名单，先登记成 `enabled: true`，所以 bot 还没起来时 App 也能看到它（离线）、签票服务也肯签票 |
