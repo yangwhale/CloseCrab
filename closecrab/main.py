@@ -195,11 +195,6 @@ def build_system_prompt(
         from .channels.web import load_web_style
         channel_style = load_web_style()
         platform = "Web"
-    elif channel_type == "livekit":
-        # 只开 LiveKit（App）的 bot：没有 IM 平台，风格沿用 web 那份
-        from .channels.web import load_web_style
-        channel_style = load_web_style()
-        platform = "CloseCrab App"
     else:
         from .channels.discord import load_discord_style
         channel_style = load_discord_style()
@@ -865,11 +860,11 @@ def main():
             state_dir=cfg["state_dir"],
         )
     elif channel_type == "livekit":
-        # 只开 LiveKit：主通道不监听任何端口、不要平台凭据（channels/headless.py）。
-        # App 那一路由下面无条件挂的 LiveKitChannel 负责。
-        from .channels.headless import HeadlessChannel
-
-        channel = HeadlessChannel(core=core, bot_name=bot_name)
+        # 2027-01-01 取消：只开 App 的 bot 也走飞书共用流程（active_channel=feishu ＋ feishu_link=off），
+        # 跟其他 bot 一条路。本地套件 `local-stack.sh up` 会自动迁移。
+        log.error(f"'{bot_name}' 的 active_channel=livekit 已取消：改成 feishu 并设 feishu_link=off"
+                  "（本地套件跑一次 scripts/local-stack.sh up 会自动迁移）")
+        sys.exit(1)
     else:
         from .channels.discord import DiscordChannel
 

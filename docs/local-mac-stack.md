@@ -161,10 +161,7 @@ CloseCrab App（Mac 版）探测 http://127.0.0.1:17880/api/local/info → 通�
 
 线上只开 LiveKit 的 bot（jarvis-lab）借 `web` 当主通道，代价是多开一个**不鉴权**的 HTTP 端口。
 放在无浏览器的 VM 上无所谓，放到笔记本上，任何网页都能往 `127.0.0.1:<端口>/api/chat` POST 指令。
-**2027-01-01 17:50 起改回跟其他 bot 一样**：主通道用「飞书」那套共用处理流程（名字历史原因没改），`feishu_link: off` 不连飞书也不发飞书；App 的消息经 `host_turn` 走同一条路，所以打字也按语音模式名单回语音，跟老 bot 行为一致。下面这段是当初的 headless 方案，代码还在但本地 bot 不再用它：
-
-新增了 `active_channel: livekit`（`closecrab/channels/headless.py`）：主通道只持有事件循环，不监听任何端口、
-不要任何平台凭据；跟人说话的是一直都挂着的 App 那一路（`LiveKitChannel`）。
+**2027-01-01 17:50 起改回跟其他 bot 一样**：主通道用「飞书」那套共用处理流程（名字历史原因没改），`feishu_link: off` 不连飞书也不发飞书；App 的消息经 `host_turn` 走同一条路，所以打字也按语音模式名单回语音，跟老 bot 行为一致。当初另造的 headless 主通道（`active_channel: livekit`）已删除，`main.py` 遇到它会报错退出并提示迁移。
 
 ## 种子数据（`scripts/local-stack-seed.py`，幂等）
 
