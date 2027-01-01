@@ -86,6 +86,7 @@ def _resolve_config(bot_name: str) -> dict:
 
     return {
         "name": cfg["name"],
+        "display_name": str(cfg.get("display_name") or "").strip(),
         "description": cfg.get("description", ""),
         "channel": channel_type,
         "token": cfg.get("token", ""),
@@ -174,6 +175,7 @@ def build_system_prompt(
     worker_type: str = "claude",
     model: str = "",
     inbox_enabled: bool = True,
+    display_name: str = "",
 ) -> str:
     """构造 system prompt = channel style + safety rule + team info。
 
@@ -220,7 +222,8 @@ def build_system_prompt(
     prompt = f"{channel_style}\n\n{safety_rule}"
 
     # 身份声明
-    prompt += f"\n\n你的名字是 **{bot_name}**。在所有对话中以此身份自称，不要使用其他名字。"
+    self_name = (display_name or "").strip() or bot_name
+    prompt += f"\n\n你的名字是 **{self_name}**。在所有对话中以此身份自称，不要使用其他名字。"
 
     # 交互模式定义 (仅飞书 channel 有 voice mode, 其他 channel 不注入避免浪费 token)
     if channel_type in ("feishu", "lark"):
@@ -715,6 +718,7 @@ def main():
         worker_type=worker_type,
         model=cfg.get("model", ""),
         inbox_enabled=bool(cfg.get("inbox")),
+        display_name=cfg.get("display_name", ""),
     )
 
     stt = STTEngine(

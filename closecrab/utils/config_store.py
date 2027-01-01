@@ -109,6 +109,7 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
     # Build config dict compatible with existing _resolve_config
     cfg = {
         "name": bot_name,
+        "display_name": str(data.get("display_name") or "").strip(),
         "description": data.get("description", ""),
         "channel": channel,
         # 原样的 active_channel（"host" / "feishu" / …），只给日志和排障看

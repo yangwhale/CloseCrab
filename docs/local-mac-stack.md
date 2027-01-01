@@ -20,7 +20,7 @@ Mac 版 CloseCrab App 探测到本机签票服务，聊天列表里就多出一�
 cd ~/CloseCrab && git pull --ff-only          # 要 6646630 或更新
 scripts/local-stack.sh --check                # 期望：12 个 ✅，第 13 项（App 版本）固定 ⚠️；有 ❌ 照提示修
 scripts/local-stack.sh setup                  # 只有第一次：下载并校验 Firestore 模拟器 jar
-scripts/local-stack.sh up --name 小助          # 一键拉起：模拟器 → 种子 → SFU → 签票 → 存档 → bot，十几秒
+scripts/local-stack.sh up --name xiaozhu --display-name 小助   # 一键拉起（推荐英文编号 ＋ 中文显示名；直接 --name 小助 也支持）
 scripts/local-stack.sh status                 # 各组件 pid、端口、发现接口的返回
 python3 scripts/local-stack-probe.py --say "你好，你叫什么"   # 照 App 的流程：发现 → 取票 → 进房 → 说一句 → 等回答
 ```
@@ -28,7 +28,7 @@ python3 scripts/local-stack-probe.py --say "你好，你叫什么"   # 照 App �
 看到 probe 打印出 bot 的回答（比如「我叫小助」），整条链路就通了。接着：
 
 1. **在 App 里用**：Mac 版 App（带「本机发现」的版本）启动后，聊天列表里多出「小助」，点进去发文字、按住说话都行。
-2. **看日志**：`scripts/local-stack.sh logs bot`（或 `sfu` / `firestore` / `token`）；bot 的完整日志在 `~/.claude/closecrab/小助/bot.log`。
+2. **看日志**：`scripts/local-stack.sh logs bot`（或 `sfu` / `firestore` / `token`）；bot 的完整日志在 `~/.claude/closecrab/<编号>/bot.log`。
 3. **验证数据会保存**：`scripts/local-stack.sh down`，再 `scripts/local-stack.sh up`（不用再带 `--name`），聊天记录还在。
 4. **收工**：`scripts/local-stack.sh down`。
 
@@ -65,7 +65,7 @@ jar 放在 `~/.cache/firebase/emulators/`（跟 firebase CLI 同一个缓存目�
 ```bash
 scripts/local-stack.sh --check            # 只检查环境（13 项），什么都不启动
 scripts/local-stack.sh setup              # 下载模拟器 jar
-scripts/local-stack.sh up --name 小助      # 一键拉起（先跑一遍 --check，有 ❌ 就不启动；--no-check 跳过）
+scripts/local-stack.sh up --name xiaozhu --display-name 小助   # 一键拉起（先跑一遍 --check，有 ❌ 就不启动；--no-check 跳过）
 scripts/local-stack.sh status             # 各组件在不在、端口、发现接口的返回、最近一次存档时间
 scripts/local-stack.sh down               # 全部停掉（先存档再停模拟器）
 scripts/local-stack.sh logs [组件]         # sfu / firestore / token / bot / saver / seed / cron；不带参数看各家最后 20 行
@@ -73,7 +73,7 @@ scripts/local-stack.sh secret             # 打印 App 取票用的共享密钥�
 python3 scripts/local-stack-probe.py [--say "一句话"]   # 照 App 的做法走一遍发现 → 取票 → 进房 →（说一句）
 ```
 
-`--name` 只在第一次 `up` 时需要，之后记在 `~/.closecrab-local/current`，不传就沿用。
+`--name` 只在第一次 `up` 时需要，之后记在 `~/.closecrab-local/current`，不传就沿用；`--display-name` 可单独指定 App 里显示的名字（记在 `stack.env`），推荐内部编号用英文（如 `--name damai --display-name 大麦`），直接把中文传给 `--name` 也支持、不会出错。
 同一时间只跑一套（端口是固定的）；要换名字先 `down`。
 名字不能以点开头、不能含 `/` 和空白；也不能跟本机已有的 bot 重名（`--check` 会查）。
 

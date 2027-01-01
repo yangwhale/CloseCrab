@@ -18,11 +18,12 @@
 #
 #   scripts/local-stack.sh --check              只检查环境（13 项），什么都不启动
 #   scripts/local-stack.sh setup                下载 Firestore 模拟器 jar（校验 sha256）
-#   scripts/local-stack.sh up [--name N] [--no-check]
+#   scripts/local-stack.sh up [--name ID] [--display-name 显示名] [--no-check]
 #   scripts/local-stack.sh status
 #   scripts/local-stack.sh down
 #   scripts/local-stack.sh logs [sfu|firestore|token|bot|saver|cron]
 #   scripts/local-stack.sh secret               打印 App 取票用的共享密钥（手动粘进 App 时用）
+#   建议 --name 用英文编号、--display-name 写中文别名（如 --name damai --display-name 大麦）；直接传中文也支持。
 #
 # 全程不连云端 Firestore、不连线上 SFU：bot 和签票服务都带 CLOSECRAB_LOCAL_MODE=1，
 # closecrab/constants.py 见到它会核对 FIRESTORE_EMULATOR_HOST 已设、project 是 demo- 前缀，
@@ -97,6 +98,10 @@ load_stack_env() {
 
 rand_hex() { python3 -c "import secrets,sys; print(secrets.token_hex(int(sys.argv[1])))" "$1"; }
 
+sh_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 write_private() {  # write_private <file>  (内容从 stdin 来，权限 600)
     local f="$1"
     ( umask 077; cat > "$f.tmp.$$" ) && chmod 600 "$f.tmp.$$" && mv "$f.tmp.$$" "$f"
@@ -104,21 +109,24 @@ write_private() {  # write_private <file>  (内容从 stdin 来，权限 600)
 
 init_stack() {
     # 第一次 up：建目录、定端口、生成两把随机密钥。已有就沿用（密钥不轮换，App 那边不用重配）。
+    local req_display="${1:-}"
     mkdir -p "$RUN" "$LOGS"
     chmod 700 "$ROOT" "$DIR" 2>/dev/null
     if [ ! -f "$STACK_ENV" ]; then
-        local vproj
+        local vproj init_display
         vproj="$(gcloud config get project 2>/dev/null || true)"
+        init_display="${req_display:-$NAME}"
         write_private "$STACK_ENV" <<EOF
 # local-stack.sh 第一次 up 时生成。改端口：停掉整套，改这里，再 up。
-NAME='$NAME'
-ROOM='$NAME'
+NAME=$(sh_quote "$NAME")
+ROOM=$(sh_quote "$NAME")
+DISPLAY_NAME=$(sh_quote "$init_display")
 SFU_PORT='${LOCAL_STACK_SFU_PORT:-$DEF_SFU_PORT}'
 SFU_UDP_PORT='${LOCAL_STACK_SFU_UDP_PORT:-$DEF_SFU_UDP_PORT}'
 FS_PORT='${LOCAL_STACK_FS_PORT:-$DEF_FS_PORT}'
 TOKEN_PORT='${LOCAL_STACK_TOKEN_PORT:-$DEF_TOKEN_PORT}'
 FS_PROJECT='$DEF_FS_PROJECT'
-VERTEX_PROJECT='${GOOGLE_CLOUD_PROJECT:-$vproj}'
+VERTEX_PROJECT=$(sh_quote "${GOOGLE_CLOUD_PROJECT:-$vproj}")
 LK_API_KEY='lk-local'
 LK_API_SECRET='$(rand_hex 24)'
 EOF
@@ -127,6 +135,7 @@ EOF
         rand_hex 32 | write_private "$SECRET_FILE"
     fi
     load_stack_env
+    DISPLAY_NAME="${req_display:-${DISPLAY_NAME:-$NAME}}"
     case "$FS_PROJECT" in demo-*) ;; *) die "stack.env 里 FS_PROJECT=$FS_PROJECT 不是 demo- 前缀，拒绝启动" ;; esac
     NATIVE_SECRET="$(cat "$SECRET_FILE")"
 
@@ -539,18 +548,27 @@ do_setup() {
 # ── up ───────────────────────────────────────────────────────────────────
 
 do_up() {
-    local name="" no_check=0
+    local name="" display_name="" no_check=0
     while [ $# -gt 0 ]; do
         case "$1" in
-            --name) name="${2:-}"; shift 2 ;;
+            --name)
+                [ $# -ge 2 ] || die "--name 需要一个值"
+                name="$2"; shift 2 ;;
             --name=*) name="${1#--name=}"; shift ;;
+            --display-name)
+                [ $# -ge 2 ] || die "--display-name 需要一个值"
+                display_name="$2"; shift 2 ;;
+            --display-name=*) display_name="${1#--display-name=}"; shift ;;
             --no-check) no_check=1; shift ;;
             *) die "up 不认识的参数：$1" ;;
         esac
     done
     name="$(resolve_name "$name")"
-    [ -n "$name" ] || die "第一次 up 要给 --name <名字>"
+    [ -n "$name" ] || die "第一次 up 要给 --name <名字>（推荐英文 ID ＋ --display-name <显示名>）"
     valid_name "$name" || die "名字不能为空、不能以点开头、不能含 / 或空白：$name"
+    case "$display_name" in
+        *$'\n'*|*$'\r'*) die "显示名不能含换行符" ;;
+    esac
     if [ -f "$ROOT/current" ] && [ "$(cat "$ROOT/current")" != "$name" ]; then
         local cur
         cur="$(cat "$ROOT/current")"
@@ -570,14 +588,18 @@ do_up() {
         echo
     fi
 
-    init_stack
+    init_stack "$display_name"
     local java lk
     java="$(find_java)"; lk="$(find_livekit)"
     [ -n "$java" ] || die "找不到 java"
     [ -n "$lk" ] || die "找不到 livekit-server"
     [ -f "$EMU_JAR" ] || die "模拟器 jar 没下载：scripts/local-stack.sh setup"
 
-    echo "启动「${NAME}」（数据 ${DIR}）"
+    if [ "$DISPLAY_NAME" != "$NAME" ]; then
+        echo "启动「${DISPLAY_NAME}」（ID ${NAME}，数据 ${DIR}）"
+    else
+        echo "启动「${NAME}」（数据 ${DIR}）"
+    fi
 
     # ① Firestore 模拟器
     local seed_args=()
@@ -597,6 +619,7 @@ do_up() {
     if ! ( cd "$REPO" && FIRESTORE_EMULATOR_HOST="127.0.0.1:$FS_PORT" FIRESTORE_PROJECT="$FS_PROJECT" \
             GOOGLE_CLOUD_PROJECT="$VERTEX_PROJECT" \
             python3 "$SCRIPT_DIR/local-stack-seed.py" --name "$NAME" --room "$ROOM" \
+                --display-name "$DISPLAY_NAME" \
                 --livekit-url "ws://127.0.0.1:$SFU_PORT" --api-key "$LK_API_KEY" ) >>"$LOGS/seed.log" 2>&1; then
         tail -20 "$LOGS/seed.log"; down_all; die "写种子数据失败（$LOGS/seed.log）"
     fi
@@ -696,7 +719,11 @@ do_status() {
         set_paths "$name"
         load_stack_env || { echo "没有 $STACK_ENV"; return 1; }
     fi
-    echo "本地套件「${NAME}」  数据 $DIR"
+    if [ -n "${DISPLAY_NAME:-}" ] && [ "$DISPLAY_NAME" != "$NAME" ]; then
+        echo "本地套件「${DISPLAY_NAME}」（ID ${NAME}）  数据 $DIR"
+    else
+        echo "本地套件「${NAME}」  数据 $DIR"
+    fi
     local comp port
     for comp in firestore sfu token saver bot; do
         case $comp in
@@ -763,6 +790,6 @@ case "$cmd" in
         load_stack_env || exit 1
         saver_loop ;;
     ""|-h|--help|help)
-        sed -n '16,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+        sed -n '16,27p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "不认识的命令：${cmd}（scripts/local-stack.sh --help）" ;;
 esac
