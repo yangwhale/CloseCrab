@@ -39,7 +39,13 @@ def _load_bot_config(bot_name: str) -> dict:
     """从 Firestore 加载指定 bot 的配置。"""
     from .utils.config_store import load_bot_config_from_firestore
 
-    cfg = load_bot_config_from_firestore(bot_name)
+    # 这时日志还没配好（日志文件路径在配置里），只能打到终端 / run.sh 的输出
+    try:
+        cfg = load_bot_config_from_firestore(bot_name)
+    except Exception as e:
+        print(f"Error: reading bot '{bot_name}' config from Firestore failed: "
+              f"{type(e).__name__}: {e}", file=sys.stderr)
+        sys.exit(1)
     if not cfg:
         print(f"Error: bot '{bot_name}' not found in Firestore")
         sys.exit(1)
