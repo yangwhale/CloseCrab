@@ -54,6 +54,8 @@ CloseCrab 将 Claude Code CLI 包装为多平台 AI Bot（Discord/飞书/钉钉�
                               Firestore                Skills / MCP
 ```
 
+所有 bot 共用的主处理流程是**主通道 host**（`closecrab/channels/host.py` / `HostChannel`，原名 feishu，2027-01-01 改名；`active_channel: feishu` 仍兼容），真正连飞书的部分由 `feishu_link` 开关管。
+
 入口 `closecrab/main.py`（`build_system_prompt()` 构造 system prompt：channel style → safety → bot 身份 → 语音指令 → Inbox → Team 角色）；核心 `closecrab/core/bot.py`（BotCore 路由 + per-user worker）。模块级细节见对应 rules/ 文件。
 
 ## 常用命令
@@ -168,7 +170,7 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
 ## Firestore 数据结构
 | Collection | 用途 |
 |-----------|------|
-| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link、tts）。`tts: {model?, voice?}` 按 bot 覆盖 TTS 模型 / 音色，on_snapshot 实时生效不用重启（`voice/tts_config.py`）；音色兼容读旧字段 `channels.discord.tts_voice`（保留不删）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
+| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link、tts）。`tts: {model?, voice?}` 按 bot 覆盖 TTS 模型 / 音色，on_snapshot 实时生效不用重启（`voice/tts_config.py`）；音色兼容读旧字段 `channels.discord.tts_voice`（保留不删）。主通道配置在 `channels.host`（原名 feishu，2027-01-01 改名；没有 `channels.host` 时读旧段 `channels.feishu`，`active_channel: feishu` 仍兼容，见 `utils/host_config.py`，迁移 `scripts/migrate-feishu-to-host.py`）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
 | `bots/{name}/logs/{id}` | 对话日志（timestamp、status、duration_seconds、usage、worker_type、user、source、session_id、title ＝ Haiku 生成的短标题，可能没有）。**完整回复在 `assistant`（截 10K），没有 `reply` 字段**；`steps` 是过程轨迹，**工具行每条截 500 字符、💬 说的话截 2000（流式 worker 的碎片先合并成一段，2026-12-14 起）、头 50 ＋ 尾 150 条**，所以结论要从 `assistant` 读不是从 `steps` 读 |
 | `bots/{name}/app_chat/{room}/lines/{id}` | App 聊天影子（服务端发往 App 的每一行 + App 发来的文字/转写；id/ts/side/source/text/voice_ref/seq），供 `cc.history` 补拉；保留 30 天且最多 2000 条，见 `docs/livekit-cross-end-contract.md` |
 | `messages` | Bot 间收件箱（from、to、instruction、status、result） |

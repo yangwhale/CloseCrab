@@ -7,7 +7,21 @@ globs: closecrab/channels/*.py
 ## 三平台一致性
 修改任何一个 channel 的逻辑时，必须检查另外两个是否需要同步：
 - `discord.py` — py-cord, 消息限 2000 字符
-- `feishu.py` — lark-oapi, 支持富文本卡片
+- `host.py` — 主通道（`HostChannel`），所有 bot 共用的主处理流程；飞书那一端走 lark-oapi，支持富文本卡片
+
+### 主通道 host（原名 feishu，2027-01-01 改名）
+`host.py` / `HostChannel` 原名 `feishu.py` / `FeishuChannel`。它早就不只是「飞书适配器」：收消息、防抖、
+语音模式名单、主人会话 `user_chats`、收件箱、斜杠命令、看门狗、接 App 消息的 `host_turn` 都在这里，
+所有 bot 共用；真正连飞书的部分由 `feishu_link=off` 关掉（`feishu_link.py`）。
+
+- **兼容**：`closecrab/channels/feishu.py` 是兼容壳（`FeishuChannel = HostChannel`，其余名字转发到 host）。
+  新代码一律 import `closecrab.channels.host`；**monkeypatch 要打在 host 模块上**，打在壳上 host 看不到。
+- **配置**：`active_channel: host` 和 `active_channel: feishu` 走同一条路；配置段 `channels.host` 优先，
+  没有（或是空的）再读 `channels.feishu`，**整段选一处**，运行中回写（`voice_mode_users`）写回同一段
+  （`utils/host_config.py`）。老 bot 迁移：`scripts/migrate-feishu-to-host.py`（默认 dry-run）。
+- **这次只改了名**：进程内的 channel 标记仍是 `"feishu"`（`cfg["channel"]`、`UnifiedMessage.channel_type`、
+  日志 / 影子的 `source`），`feishu_link`、飞书卡片 / lark 调用 / `_create_feishu_card_envelope` 这类
+  飞书平台本身的名字都没动 —— 把飞书拆成插件是下一步。判断标准：讲「共用主流程」的叫 host，讲「飞书这个平台」的叫 feishu。
 - `dingtalk.py` — dingtalk-stream, 纯文本为主
 
 ## _format_interactive_prompt()
@@ -21,7 +35,7 @@ globs: closecrab/channels/*.py
 
 | Channel | multiSelect=False (单选) | multiSelect=True (多选) |
 |---|---|---|
-| feishu | 渲染按钮 (`tag: action`)，点一个 resolve future | **不渲染按钮**，把选项列成 `1. label — desc` 文本，hint 提示「请用文字回复，例如 `1,3,4`」，用户文字消息走 `_pending_input` 路径（`feishu.py` 里搜 `_pending_input`，别记行号 —— 它漂过一次了） |
+| feishu | 渲染按钮 (`tag: action`)，点一个 resolve future | **不渲染按钮**，把选项列成 `1. label — desc` 文本，hint 提示「请用文字回复，例如 `1,3,4`」，用户文字消息走 `_pending_input` 路径（`host.py` 里搜 `_pending_input`，别记行号 —— 它漂过一次了） |
 | discord | 渲染按钮（未实现 multi） | 未实现，目前跟单选一样 |
 | dingtalk | 纯文本列出 | 未实现 |
 
@@ -46,10 +60,10 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 - 打字急停：各 channel 的 `_STOP_KEYWORDS` + `_extract_stop_and_rest()`，三份要一样（`test_stop_commands.py` 会查）。
   「停一下」「先停一下」**不进**急停表 —— 那是暂停播放（`core/playback_commands.py`）。
 - inbox 急停：语音助手（sender `<bot>-voice`）经 inbox 发来的整句急停词，在 inbox 入口、
-  派任务之前调 `core/stop_commands.try_handle()`（feishu `_try_inbox_stop`、discord `_on_inbox_message`）。
+  派任务之前调 `core/stop_commands.try_handle()`（host `_try_inbox_stop`、discord `_on_inbox_message`）。
   **只认本 bot 的 `-voice` 和真人**，别的 bot 发「停止」不触发。词表跟 `~/lk-gemini-agent/agent.py` 对拍。
 - App（LiveKit 通道）进来的消息开头带 `[channel: …][当前时间: …][from: …]` 头。判急停 / `/命令` / 退出词
-  **先 `core/step_format.split_channel_header()` 剥头再看正文**（飞书 `_handle_message_async`）；
+  **先 `core/step_format.split_channel_header()` 剥头再看正文**（host `_handle_message_async`）；
   没有通道接、BotCore 自己跑 App 那一轮时，急停词和 `/stop` 由 `BotCore._try_app_stop` 在拿 lock 前拦
   （`test_app_typed_control.py`）。
 
@@ -62,7 +76,7 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 - 进度 emoji 映射（📖 reading, ✏️ writing, ⚡ running 等）
 - 紧急停止关键词（"停", "stop", "取消"）在消息处理层拦截
 
-## 飞书特有
+## 飞书特有（host 里连飞书的那部分，`feishu_link=off` 时都不跑）
 - WebSocket 长连接（lark_ws），不是 webhook
 - 卡片消息用 interactive message card JSON
 - 动画进度 header（螃蟹动画 + AI 段子）
