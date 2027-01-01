@@ -23,7 +23,7 @@ from closecrab.core import send_file as SF  # noqa: E402
 from closecrab.ui import a2ui, cards  # noqa: E402
 from test_a2ui_cards import _FakeApp, _core, store  # noqa: E402,F401
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _tool():

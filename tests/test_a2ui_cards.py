@@ -365,7 +365,7 @@ def test_ticket_check_script(store, tmp_path, monkeypatch, capsys):
     import importlib.util
     sid, ticket = _confirm(store)
     store.handle_action(_action(sid, "confirm_approve", "approve", {"ticket": ticket}))
-    spec = importlib.util.spec_from_file_location("uitc", pathlib.Path(__file__).parent / "scripts/ui-ticket-check.py")
+    spec = importlib.util.spec_from_file_location("uitc", pathlib.Path(__file__).parent.parent / "scripts/ui-ticket-check.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "default_ticket_path", lambda bot: store.tickets.path)

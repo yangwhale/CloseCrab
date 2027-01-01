@@ -17,7 +17,7 @@ import types
 
 import pytest
 
-ROOT = pathlib.Path(__file__).resolve().parent
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from closecrab.voice import tts_config as tc  # noqa: E402

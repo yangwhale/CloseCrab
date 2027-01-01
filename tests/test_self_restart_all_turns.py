@@ -30,7 +30,7 @@ from closecrab.core.bot import BotCore
 from closecrab.core.session import SessionManager
 from closecrab.core.types import UnifiedMessage
 
-ROOT = pathlib.Path(__file__).parent
+ROOT = pathlib.Path(__file__).parent.parent
 
 
 @pytest.fixture(autouse=True)

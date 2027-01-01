@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from closecrab.workers import jetski_acp  # noqa: E402
 from closecrab.workers.jetski_acp import JetskiACPWorker, _MEMORY_MARKER  # noqa: E402
@@ -50,7 +50,7 @@ def _run(home, coro):
 
 
 def test_marker_matches_main():
-    src = (Path(__file__).parent / "closecrab" / "main.py").read_text(encoding="utf-8")
+    src = (Path(__file__).parent.parent / "closecrab" / "main.py").read_text(encoding="utf-8")
     assert _MEMORY_MARKER.strip("\n") in src
 
 

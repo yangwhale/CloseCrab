@@ -11,7 +11,7 @@ import types
 from pathlib import Path
 from unittest import mock
 
-_ROOT = Path(__file__).resolve().parent
+_ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("watch_task_skip", _ROOT / "scripts" / "watch-task.py")
 wt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wt)

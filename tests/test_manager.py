@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-_ROOT = Path(__file__).resolve().parent
+_ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("manager", _ROOT / "scripts" / "manager.py")
 mg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mg)

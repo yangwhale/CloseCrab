@@ -25,7 +25,7 @@ import threading
 import time
 import types
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402

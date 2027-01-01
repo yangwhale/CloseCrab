@@ -15,7 +15,7 @@ import os
 import sys
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from closecrab.core import bot as B  # noqa: E402
 from closecrab.workers.dsh_worker import DSHWorker  # noqa: E402

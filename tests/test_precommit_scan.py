@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
-    "precommit_scan", Path(__file__).parent / "scripts" / "precommit-scan.py")
+    "precommit_scan", Path(__file__).parent.parent / "scripts" / "precommit-scan.py")
 PS = importlib.util.module_from_spec(_SPEC)
 sys.modules["precommit_scan"] = PS
 _SPEC.loader.exec_module(PS)

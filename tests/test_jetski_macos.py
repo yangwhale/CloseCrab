@@ -8,7 +8,7 @@ import subprocess
 import sys
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from closecrab.workers import jetski_acp as J  # noqa: E402
 from closecrab.workers.jetski_acp import (  # noqa: E402

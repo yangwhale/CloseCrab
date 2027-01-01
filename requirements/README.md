@@ -10,6 +10,8 @@ CloseCrab pins all Python dependencies (top-level + transitive) for supply-chain
 | `voice.in` | humans | Voice-only top-level deps (LiveKit, ~200MB) |
 | `base.lock` | `scripts/lock-deps.sh` | Full transitive closure, **EXACT pinned** |
 | `voice.lock` | `scripts/lock-deps.sh` | Voice-only delta (excludes base) |
+| `test.in` | humans | Test-only deps (pytest + plugins); not installed by `deploy.sh` |
+| `test.lock` | `scripts/lock-deps.sh` | Test-only delta (excludes base). Install: `pip install --user -r requirements/test.lock`; see `docs/testing.md` |
 
 `deploy.sh` installs from `.lock` files. The `.in` files are human-readable manifests for "what we depend on at the top".
 

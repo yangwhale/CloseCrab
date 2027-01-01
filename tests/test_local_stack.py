@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, ".")
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STACK_SH = os.path.join(ROOT, "scripts", "local-stack.sh")
 SEED_PY = os.path.join(ROOT, "scripts", "local-stack-seed.py")
 

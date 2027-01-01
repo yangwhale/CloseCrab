@@ -19,7 +19,7 @@ import importlib.util
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from closecrab.core import playback_commands as pc  # noqa: E402
 from closecrab.core import stop_commands as sc  # noqa: E402

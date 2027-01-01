@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from closecrab.workers.agy_acp import TOKEN_FILE, AgyACPWorker, _resolve_agy_bin  # noqa: E402
 from closecrab.workers.jetski_acp import JetskiACPWorker  # noqa: E402

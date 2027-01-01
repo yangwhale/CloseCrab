@@ -30,7 +30,7 @@ import time
 import pytest
 
 
-SRC = pathlib.Path(__file__).parent / "closecrab" / "channels" / "host.py"
+SRC = pathlib.Path(__file__).parent.parent / "closecrab" / "channels" / "host.py"
 
 # 所有「一个 turn 跑完」的收尾函数。新增 turn 入口时这里也要加，
 # 否则那条新路径上的自重启会静默失效 —— 跟这次一模一样。
