@@ -98,6 +98,8 @@ python3 scripts/memory-audit.py --action-only         # 记忆体检（周一 cr
 python3 scripts/prompt-audit.py --bot <bot>           # cold-start token 账 + 环比
                                                       # 启动时 main.py 也会跑，但带 --no-save 不写趋势
 scripts/firestore-backup-cron.sh                      # 周度：GCS export + 私有仓库脱敏快照
+python3 scripts/arch-deps.py [packages|cycles|layers|check-imports]   # 包依赖 / 循环 / 分层校验 / import 静态核对
+                                                      # 目标结构与搬家方案见 docs/architecture.md
 ~/CloseCrab/scripts/install-wiki-mcp.sh [--check]     # 装 Wiki MCP（幂等，见 docs/wiki-deploy.md）
 ```
 

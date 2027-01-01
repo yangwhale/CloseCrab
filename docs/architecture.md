@@ -1,0 +1,731 @@
+# CloseCrab 代码结构：现状、目标结构与搬家方案
+
+> 状态：**设计稿**（2027-01-01）。这份文档只做设计，没有搬任何代码。
+> 执行前提：「测试挪进 `tests/`」和「源码异常处理」这两个分支已经合并。执行的人照第六节分批做，
+> 每批做完回来在第九节打勾、把实际情况写进去。
+>
+> 配套文件：
+> - [`scripts/arch-deps.py`](../scripts/arch-deps.py)：依赖分析、分层校验、import 静态核对（只用标准库，不执行被分析的代码）
+> - [`docs/architecture-moves.tsv`](architecture-moves.tsv)：搬迁对照表的机器可读版（第三节的表就是它），含拆文件的符号级分配
+> - 自测：`tests/test_arch_deps.py`
+
+## 零、一页纸结论
+
+- **现状**：模块顶层 import **没有循环**；把函数里的 lazy import 也算上，就有一个 18 个模块的大环，外加一个两模块的小环。
+  包这一级，7 个包连成一个环。最大的「下层依赖上层」是 `core/bot.py`：它在 core 里，却依赖全部 worker、30 处 voice、14 处 ui。
+  环基本都是靠函数里的 lazy import 绕开的。
+- **目标**：10 个包加根上的 `main` / `system_prompt` / `constants`，共 9 层（第二节）。关键是三件事：
+  1. BotCore 从 `core/` 搬到新包 `bot/`；
+  2. `utils/` 拆散，归到 `infra/`、`core/`、`speech/`；
+  3. `voice/` 拆成 `speech/`（识别与朗读）、`playback/`（说话队列与播放）、`livekit/`（传输）、`app/`（App 功能）四块。
+- **大文件**：6 个按现有函数 / 类边界切开。两个大类 `HostChannel`、`BotCore` 用「一个职责一个 mixin 文件」拆；
+  `discord_voice_sidecar.py` 和 `livekit_out.py` 是模块级函数加大量全局变量，按符号分配（整张表在 tsv 里），
+  共享的可变全局集中到一处，其他文件一律写成 `模块.变量` 来访问。
+- **改名只改名不副实的**，共 14 项（第三节 3.4）。**日志 logger 名一律不改。**
+- **归档**：Zello＋HLS、Discord 语音通道、浏览器 `/voice` 通话（`livekit_io`）、数字人（`avatar_*`）可以干净移走，
+  但都要改 LiveKit 出声热路径上的共用代码。**建议白天带实机回归单独做，并且放在拆 `discord_voice_sidecar` 之前**。
+  先归档，要搬的代码和测试会少一大块。
+- **兼容**：仓库外没有任何地方 import 被搬的模块，Firestore 配置和 systemd 单元里也没有模块路径。
+  例外只有一个：`deploy.sh` 拷到各机器 `~/.claude/skills/` 的 skill 副本，要等下次 deploy 才会更新。
+  因此**仓库内全部改调用方**，只给这些副本用到的 4 个旧路径留转发壳，等全部机器重新 deploy 后删掉。
+- **批次**：今晚做第 0～6 批，都是纯搬家，不碰语音热路径的逻辑。第 7、8 批和归档白天做。依赖倒置放在第 9 批，是真重构，单独排期。
+- **需要 Chris 决定的事**见第八节。第一条是个安全问题：有两个 bot 没设 `gbrain_index.enabled`，代码默认当作开，
+  其中一个是对外的网页 bot，日志里有它把 GBrain 索引注入 system prompt 的记录。
+
+---
+
+## 一、现状依赖
+
+### 1.1 怎么算的
+
+```bash
+python3 scripts/arch-deps.py packages     # 包级矩阵 ＋ 包级环
+python3 scripts/arch-deps.py cycles       # 模块级强连通分量，分「只算顶层边」和「含 lazy」两份
+python3 scripts/arch-deps.py modules closecrab.core.bot   # 某个模块的全部出边（带行号和写法）
+```
+
+每条依赖按写法分三种：`top` 是模块顶层 import，加载本模块就会加载对方，成环会真的炸；
+`lazy` 是函数体里的 import，跑到才加载；`type` 是 `if TYPE_CHECKING:` 里的，运行时不加载。
+
+### 1.2 数字（2027-01-01，`night/prod-20270101`）
+
+| 包 | 文件数（含 `__init__`） | 最大的文件 |
+|---|---|---|
+| `channels/` | 9 | `host.py` 6430 行、`livekit.py` 2048、`discord.py` 1494 |
+| `core/` | 20 | `bot.py` 3099 行 |
+| `ui/` | 8 | `cards.py` 874 |
+| `utils/` | 21 | `stt.py` 801 |
+| `voice/` | 31 | `discord_voice_sidecar.py` 5993 行、`livekit_out.py` 1862、`zello_voice_sidecar.py` 1532、`livekit_io.py` 1450 |
+| `workers/` | 11 | `openclaw_acp.py` 2375 |
+| 根 | `main.py` 1064、`constants.py` 186 | |
+
+包级依赖（条数，top / lazy / type）里最说明问题的几行：
+
+| 方向 | top | lazy | type | 说明 |
+|---|---|---|---|---|
+| core → workers | 8 | 0 | 0 | 全在 `core/bot.py` 顶部：BotCore 要建 worker |
+| core → voice | 0 | 30 | 0 | `bot.py` 25 处（其中 `bot_voice_client` 13），`playback_commands` 2、`self_restart` 2、`reactions` 1 |
+| core → ui | 0 | 14 | 0 | 全在 `bot.py` |
+| core → channels | 0 | 0 | 1 | `bot.py` 类型注解 |
+| utils → channels | 0 | 1 | 0 | `feishu_notify` → `channels.host`（借 `HostChannel._build_reply_card`） |
+| ui → voice | 0 | 1 | 0 | `ui/store` → `app_chat_shadow`（借生成行 id 的小函数） |
+| voice → channels | 0 | 1 | 1 | `app_quote` → `channels.host`（借命令表 `_TEXT_COMMANDS`）；`livekit_io` 类型注解 |
+| workers → utils | 0 | 1 | 0 | `dsh_worker` → `utils.gcp_env`，正常 |
+
+### 1.3 循环
+
+- **只算顶层边：0 组。** 所以今天能 import 起来。
+- **含 lazy：2 组。**
+  - **18 个模块一个环**：`channels.host`、`core.playback_commands`、`core.self_restart`、`core.stop_commands`、
+    `utils.feishu_notify`、`utils.firestore_inbox`，加上 voice 下的 `app_attention`、`app_audio`、`app_chat_shadow`、`app_files`、
+    `app_quote`、`bot_profile`、`bot_voice_client`、`discord_voice_sidecar`、`livekit_io`、`livekit_out`、`playback`、`zello_voice_sidecar`。
+    环的骨架是四个文件互相调用：`livekit_out`、`discord_voice_sidecar`、`playback`、`bot_voice_client`。
+    其中 `livekit_out` 在 `_session()` / `start()` 里替上层把 App 功能挂到房间上，它们又回头 lazy import `livekit_out`。
+    `core.playback_commands` ⇄ `bot_voice_client` 这一对把 core 也卷了进来。
+  - **`core.reactions` ⇄ `voice.app_react`**：`reactions` 借 `app_react.canonical`，`app_react` 借 `reactions` 的语义表。
+
+### 1.4 反向依赖清单（下层依赖上层）
+
+按目标分层判断。同一包内部的互相引用不算。
+
+| # | 依赖 | 根因 | 处理（批次见第六节） |
+|---|---|---|---|
+| R1 | `core.bot` → workers / voice / ui / utils | BotCore 不是领域逻辑，是装配中枢，放错了包 | 整体搬到 `bot/`（第 4 批） |
+| R2 | `core.self_restart` → `voice.bot_voice_client` | 自重启要说话、要等说完 | 搬到 `bot/self_restart.py`（第 3 批） |
+| R3 | `core.playback_commands` → `bot_voice_client`、`playback` | 一个文件里既有纯口令匹配，又有驱动播放器的执行 | 拆开：匹配留在 `core/playback_intent.py`，执行搬到 `bot/playback_commands.py`（第 2、3 批） |
+| R4 | `core.reactions` ⇄ `voice.app_react` | 表情表放在上层 | `COMMON`、`MORE`、`ALLOWED`、`_VS16`、`_CANON`、`canonical` 下沉到 `core/reactions.py`，`app/react.py` 从那里导入（第 2 批） |
+| R5 | `ui.store` → `voice.app_chat_shadow` | 借 `new_line_body` 和 `UI_PREFIX` | 下沉到新文件 `core/line_ids.py`；`chat_shadow`、`host`、`bot` 也改从那里导入（第 2 批） |
+| R6 | `utils.feishu_notify` → `channels.host` | 借 `HostChannel._build_reply_card`，它是纯函数 | 和 `_md_table_to_column_sets`、`_flush_text_buffer`、`_MD_PATTERN`、`_CARD_REQUIRED_PATTERN` 一起挪到 `infra/feishu_reply_card.py`；`HostChannel` 上留同名 staticmethod 别名，因为测试和脚本按类属性调用（第 2 批） |
+| R7 | `voice.app_quote` → `channels.host` | 借 `_TEXT_COMMANDS` | 命令表挪到 `core/text_commands.py`，`app_quote` 的 `_BOTCORE_COMMANDS` 一起放过去（第 2 批） |
+| R8 | `core.turn_title` → `utils.info_scorer._get_client` | 借 LLM 客户端，而且借的是私有名 | 改名 `info_scorer.get_client`；`turn_title` 改成由调用方（BotCore）传 `client=`（第 2 批） |
+| R9 | `livekit_out` 的 `_session()` / `start()` → app 功能（history、audio、attention、profile、avatar、playback RPC、reply RPC） | 传输层在替上层装配 | 第 9 批：装配挪到 `app/wiring.py`，由 bot / 通道启动时调用；`room` 只提供 `add_room_handler` / `on_start` 钩子 |
+| R10 | `livekit_out._still_playing` → `playback` | 传输层问播放器在不在播 | 第 9 批：改成由 playback 注入的回调 |
+| R11 | `discord_voice_sidecar` 共用部分 → `livekit_out` 的 App 同步函数（`publish_reply_*`、`local_*`、`wait_local_done` 等 22 处） | 播放这一层直接驱动 App 设备同步 | 第 9 批：`speak_queue` 暴露一个设备同步钩子，由 `app` 注册实现 |
+| R12 | sidecar 的 `_write_buf_file` → `app_audio.clear_unsynthesized` | 重播缓存写盘时通知历史音频 | 同 R11 |
+| R13 | `livekit_out._register_playback_rpc` → `bot_voice_client.get_client` | RPC 处理器直接找门面 | 第 9 批：`BotVoiceClient.start()` 把 `rpc` / `progress` 注册进去 |
+| R14 | `playback` / `bot_voice_client` → `zello_voice_sidecar`；sidecar 共用部分 → Discord 部分 | 停用的出口还接在播放器上 | 归档时消失（第四节） |
+
+用搬迁表预演搬完以后的违规：
+
+```bash
+python3 scripts/arch-deps.py layers --planned docs/architecture-moves.tsv
+```
+
+预演结果：R1～R8 消失，还剩 22 对模块：16 对是 R9～R13，3 对是 R14（归档时消失），3 对是 import 路径层面的假阳性。
+假阳性指的是：`from closecrab.core import playback_commands as _pc` 这种整模块导入，在表里只能映射到一个代表新模块，
+实际拆完以后会改成导入 `playback_intent`。清单见第七节。
+
+---
+
+## 二、目标结构
+
+### 2.1 一览
+
+```
+closecrab/
+├── __main__.py, main.py        [8] 装配：参数、单实例锁、信号、建通道、起语音
+├── system_prompt.py            [8] 拼 system prompt（从 main.py 拆出来）
+├── constants.py                [0] 全局常量（Firestore 项目 / 库名等）
+├── infra/                      [0] 外部服务接入，不含业务
+│     config_store, host_config, secrets, gcp_env, genai_gateway, registry, instance_lock,
+│     firestore_inbox, feishu_notify, feishu_reply_card, info_scorer, session_search, session_recall
+├── core/                       [1] 领域模型与纯逻辑，不做 IO（session.json 读写除外）
+│     types, auth, session, agent_state, app_queue, app_status, display_tags, fleet_health, send_file,
+│     speech, step_detail, step_format, stop_commands, turn_steps, turn_title, reactions,
+│     ask_user, model_display, playback_intent, text_commands, line_ids
+├── ui/                         [2] A2UI 卡片（不动）
+├── speech/                     [2] 识别与朗读引擎
+│     stt（STTEngine）, chirp_stt, chirp_phrases, funasr_stt, gemini_stt,
+│     gemini_tts, cloud_tts, tts_config, voices, instant_ack（随归档删）
+├── workers/                    [3] CLI worker（不动）＋ jetski_cert_watch
+├── livekit/                    [3] LiveKit 传输：连房间、出声、App 身份、房间登记
+│     room, speaker, identity, state, registry
+├── playback/                   [4] 说话：分批、合成、说话队列、统一播放器、重播缓存
+│     speak_queue, batching, synth, replay_buf, tts_pipeline, player, playstate, output
+├── app/                        [5] App 专用功能（走 LiveKit 数据通道）
+│     chat_shadow, files, quote, react, card_push, attention, history_audio, profile,
+│     understand_ack, status, reply_text, reply_audio, playsync, playback_rpc,
+│     （第 9 批加 wiring）
+├── bot/                        [6] BotCore（mixin 拆开）＋ 说话门面
+│     botcore, worker_pool, routing, turn, commands, outlet, lecture, speaking, app_state,
+│     background, turn_meta, voice_client（BotVoiceClient）, playback_commands,
+│     self_restart, tool_voice_phrases, usage_policy_fallback
+└── channels/                   [7] 平台适配
+      base, host/（包）, app/（包，原 livekit.py）, discord, dingtalk, web, feishu_link, feishu（兼容壳）
+      待归档：discord_voice/, zello, web_voice_call
+```
+
+方括号是层号。**上层可以依赖下层，下层不许依赖上层，函数里的 lazy import 也算。**
+同层之间不许互相依赖，例外登记在 `arch-deps.py` 的 `SAME_LAYER_OK`：`constants` ↔ `infra`（constants 顶层要用 gcp_env）、
+`__main__` → `main`。另外有几条哪怕层级允许也禁止：worker 不碰 livekit；livekit、playback、app 不碰 worker。
+
+### 2.2 每个包放什么、不放什么
+
+| 包 | 放 | 不放 | 判据 |
+|---|---|---|---|
+| `infra/` | 跟外部服务打交道的薄层：Firestore、Secret Manager、GCP 环境探测、LLM 网关客户端、登记心跳、收件箱、会话全文索引（SQLite） | 业务判断；任何 import 本仓库上层的东西 | 换一个 bot 框架也能原样用 |
+| `core/` | 数据结构、状态机、纯解析和纯判定（标签、口令、步骤、表情语义、行 id） | 网络、播放器、worker、LiveKit | 能在没装 livekit / google SDK 的机器上直接测 |
+| `ui/` | A2UI 卡片的规格、模板、校验、状态存储 | 推送到 App（那是 `app/card_push`） | — |
+| `speech/` | 音频 ↔ 文字的引擎和它们的配置（模型、音色、短语表） | 队列、播放、分批策略 | 输入一段音频 / 文字，输出一段文字 / PCM |
+| `workers/` | 各 CLI 的进程管理和协议适配 | 语音、App、通道 | — |
+| `livekit/` | 唯一一条房间连接：连接 / 重连 / token、往房间里灌音频、判断谁是 App、登记房间名单 | 任何业务 RPC、App 协议 | 换一个用 LiveKit 的产品也能用 |
+| `playback/` | 一段回复怎么变成声音：分批、合成流水线、说话队列、重播 / 暂停 / 跳过、统一播放器和它的出口、重播缓存 | App 协议细节（第 9 批后）；出口开关的斜杠命令 | — |
+| `app/` | 所有「只对 CloseCrab App 有意义」的东西：聊天影子、附件、引用、表情、卡片推送、注意力、历史音频、名片、状态栏、回复文字 / 音频推送、本地播放同步、播放控制 RPC | 收 App 消息（那是 `channels/app`） | 删掉 App 这个客户端，这个包就该整个删掉 |
+| `bot/` | BotCore 和它拆出来的 mixin、说话门面 `BotVoiceClient`、跑在 BotCore 前面的口令执行、自重启 | 平台 SDK | — |
+| `channels/` | 平台适配：把平台消息转成 `UnifiedMessage` 交给 BotCore，把回复发回平台 | 共用业务逻辑（该下沉到 bot / core） | — |
+| 根 | `main.py` 装配；`system_prompt.py` | — | — |
+
+**为什么不拆得更细**：`core/` 20 来个文件都是纯逻辑、互相几乎不依赖，再分子包只会多一层目录。
+`app/` 和 `playback/` 第 9 批之前还有 R11 这条反向边。硬并成一个包能消掉它，但会把「删掉 App 就删掉整个包」这条判据弄丢，所以不并。
+
+### 2.3 命名约定
+
+- 包名说清楚是什么，文件名说清楚做什么，**去掉跟包名重复的前缀**：`voice/app_chat_shadow.py` → `app/chat_shadow.py`。
+- 同名撞车要避开：`bot/botcore.py`，不叫 `bot/core.py`，免得和 `closecrab.core` 混；`bot/speaking.py`，不叫 `speech.py`，
+  免得和 `core.speech`、`closecrab.speech` 混；`bot/worker_pool.py`，不叫 `workers.py`；
+  `playback/output.py`，不叫 `playback.py`，免得出现 `closecrab.playback.playback`；`app/card_push.py`，不叫 `ui.py`。
+- **logger 名不改**：搬家和拆文件都保留原来的 `getLogger("closecrab.xxx")` 字符串。日志 grep 脚本
+  （`voice-watchdog-check.sh`、`.seg-probe.sh`）、`caplog` 测试、`test_host_rename` 都按 logger 名匹配。
+  拆出来的每个文件用同一个名字，例如 host 包下每个文件都是 `getLogger("closecrab.channels.host")`。
+  **不能用 `getLogger(__name__)`**：它会变成子 logger，而 `test_app_typed_control` 会去设父 logger 的 `disabled`。
+  现在用 `__name__` 的两个文件（`utils/config_store.py`、`utils/firestore_inbox.py`），搬的时候改写成它们原来的名字。
+
+---
+
+## 三、逐文件搬迁对照表
+
+机器可读版是 [`architecture-moves.tsv`](architecture-moves.tsv)，下面是给人看的。「=」表示不动。
+
+### 3.1 整文件搬（或不动）
+
+| 旧 | 新 | 备注 |
+|---|---|---|
+| `main.py` | = ＋ `system_prompt.py` | 拆法见 3.3.6 |
+| `__main__.py`、`constants.py` | = | |
+| `channels/base.py`、`dingtalk.py`、`discord.py`、`web.py`、`feishu_link.py` | = | |
+| `channels/feishu.py` | = | 2027-01-01 改名时留的兼容壳，这次不动 |
+| `channels/host.py` | `channels/host/` 包 | 3.3.1 |
+| `channels/livekit.py` | `channels/app/` 包 | 3.3.3；类 `LiveKitChannel` → `AppChannel` |
+| `core/agent_state, app_queue, app_status, auth, display_tags, fleet_health, send_file, session, speech, step_detail, step_format, stop_commands, turn_steps, types` | = | |
+| `core/reactions.py` | = | 吸收 `app_react` 的表情表（R4） |
+| `core/turn_title.py` | = | 客户端改由调用方传入（R8） |
+| `core/bot.py` | `bot/` 包 | 3.3.2 |
+| `core/playback_commands.py` | `core/playback_intent.py` ＋ `bot/playback_commands.py` | 3.3.7 |
+| `core/self_restart.py` | `bot/self_restart.py` | |
+| `utils/ask_user.py`、`model_display.py` | `core/` | 纯解析 |
+| `utils/config_store, host_config, secrets, gcp_env, genai_gateway, registry, instance_lock, firestore_inbox, feishu_notify, info_scorer, session_search, session_recall` | `infra/` 同名 | `gcp_env` 留兼容壳 |
+| `utils/stt.py` | `speech/stt.py` | 留兼容壳 |
+| `utils/inbound_debouncer.py` | `channels/host/debouncer.py` | 只有 host 用 |
+| `utils/text_chunking.py` | `channels/host/text_chunking.py` | 只有 host 用 |
+| `utils/jetski_cert_watch.py` | `workers/jetski_cert_watch.py` | |
+| `utils/usage_policy_fallback.py` | `bot/usage_policy_fallback.py` | 调用方是 bot 和 main |
+| `utils/gbrain_index.py` | 待定（第八节） | 建议归档 |
+| `voice/__init__.py` | 删 | 只有一段过时说明 |
+| `voice/chirp_phrases, chirp_stt, funasr_stt, gemini_stt, gemini_tts, tts_config, voices` | `speech/` 同名 | `tts_config` 留兼容壳 |
+| `voice/instant_ack.py` | `speech/instant_ack.py` | 生产上只剩 Zello 和 `livekit_io` 用，随它们归档 |
+| `voice/app_attention.py` | `app/attention.py` | |
+| `voice/app_audio.py` | `app/history_audio.py` | 管的是历史行的音频取回和重新生成，`audio` 太泛 |
+| `voice/app_chat_shadow.py` | `app/chat_shadow.py` | `new_line_body`、`UI_PREFIX` 下沉到 `core/line_ids.py`（R5） |
+| `voice/app_files.py`、`app_quote.py`、`app_react.py` | `app/files.py`、`quote.py`、`react.py` | |
+| `voice/app_ui.py` | `app/card_push.py` | 避免跟 `closecrab/ui` 撞名 |
+| `voice/bot_profile.py` | `app/profile.py` | 管 App 的 `cc.profile.set`，外加写 Firestore 和房间名单 |
+| `voice/understand_ack.py` | `app/understand_ack.py` | 只有 App 通道用 |
+| `voice/avatar_link.py`、`avatar_policy.py` | `app/` 同名 | 建议归档（第四节） |
+| `voice/livekit_registry.py` | `livekit/registry.py` | |
+| `voice/livekit_out.py` | `livekit/` ＋ `app/` 共 9 个文件 | 3.3.4 |
+| `voice/discord_voice_sidecar.py` | `playback/` 4 个 ＋ `speech/cloud_tts.py` ＋ `channels/discord_voice/sidecar.py` | 3.3.5 |
+| `voice/playback.py` | `playback/output.py` | |
+| `voice/player.py`、`playstate.py`、`tts_pipeline.py` | `playback/` 同名 | |
+| `voice/bot_voice_client.py` | `bot/voice_client.py` | 类名 `BotVoiceClient` 不变 |
+| `voice/tool_voice_phrases.py` | `bot/tool_voice_phrases.py` | 调用方是 BotCore，本身零依赖 |
+| `voice/livekit_io.py` | `channels/web_voice_call.py` | 建议归档；纯文本函数 `strip_voice_summary_and_file` 先挪到 `core/speech.py`（4 个测试用它） |
+| `voice/zello_voice_sidecar.py` | `channels/zello.py` | 建议归档 |
+| `voice/web/index.html` | 随 `livekit_io` 归档 | 网页语音界面 2026-12-09 已停 |
+| `voice/web/live2d-*.{js,html}` | `assets/live2d/web/` | 零运行时代码，改 `docs/live2d-emotion-system.md` 两处路径 |
+| `ui/*` | = | `store._new_line_id` 改用 `core/line_ids`（R5） |
+| `workers/*` | = | `dsh_worker` 名字不统一但不误导，不改 |
+| 根目录 `crab-with-claude-code-inside.png` | `assets/` | 改 README、README.en、docs/full-reference、skills/imagen-generator 示例里的路径 |
+| 根目录 `close-no-d-crab.png` | 删 | 零引用 |
+
+### 3.2 拆文件的通用规则
+
+1. **只按现有函数 / 类边界切，不改函数体。** 要改的只有下面三类，而且都是机械改动：
+   - import 路径；
+   - 跨文件访问共享全局的写法（规则 2）；
+   - 类的方法搬进 mixin 后，原来写死 `HostChannel._MD_PATTERN` 这类类属性的地方改成模块级引用（3.3.1）。
+2. **会被 `global` 重新赋值的模块级变量，跨文件一律写成 `模块.x`，禁止 `from 模块 import x`。**
+   `from import` 拿到的是导入那一刻的值，之后对方重新赋值，这边看不到。常量和函数照常 `from import`。
+3. **共享的可变全局集中放在一个文件**，其余文件读写它。`livekit_out` 的连接状态单独放 `livekit/state.py`；
+   sidecar 共用部分的状态就留在 `playback/speak_queue.py`，它本身就是状态的主人，不另建 state 文件。
+4. **测试的 monkeypatch 要打在「定义并使用」这个名字的模块上**。拆完以后补丁目标会变，逐个改。
+   清单在各小节，主要来自对仓库根 `test_*.py` 的 grep；测试目录搬完以后路径会变，名字不变。
+5. **读源码文本的测试**（`open("closecrab/channels/host.py")`、`F.__file__`、AST 找函数）会在拆文件后报错，或者更糟，**悄悄变成什么都没查**。
+   第 0 批先加一个测试辅助函数 `tests/_src.py::source_of("closecrab.channels.host")`：
+   传包就按文件名排序、把包下全部文件拼起来，传模块就读那个文件。涉及的测试全部改用它。
+   按路径或 `__file__` 读源码的测试约 30 个，跟拆文件有关的至少有这些：
+   - host：`test_app_chat`、`test_barge_in_rule`、`test_tts_batching`、`test_stt_silence`、`test_app_voice`、`test_feishu_notify`、
+     `test_app_react2`、`test_voice_pause_queue`、`test_botcore_speech`、`test_self_restart_paths`、`test_watchdog_spam`、
+     `test_voice_playback_entrypoints`。其中后三个会悄悄失效：`test_self_restart_paths` 用不递归的 `glob("*.py")`，
+     `test_watchdog_spam` 读 `F.__file__`，`test_voice_playback_entrypoints` 只扫 `host.py`。
+   - bot：`test_app_react2`、`test_app_files`、`test_botcore_speech`、`test_voice_pause_queue`、`test_self_restart_all_turns`。
+   - main：`test_tts_inaudible_tag`、`test_ask_user`、`test_app_chat`、`test_feishu_link`、`test_host_rename`。
+   - sidecar / livekit_out：`test_tts_batching`、`test_tts_inaudible_tag`、`test_reply_audio`、`test_app_chat_shadow`、`test_tts_short_batch`。
+   - 做法：第 0 批先在未拆的代码上把它们全部改用 `source_of`，跑绿；之后每拆一个文件只改 `source_of` 的参数。
+
+### 3.3 大文件拆分方案
+
+#### 3.3.1 `channels/host.py`（6430 行）→ `channels/host/`
+
+`HostChannel` 用 mixin 拆：**mixin 不写 `__init__`、不自带状态、不用 `super()`**（现在全文件一个 `super()` 都没有）。
+全部 `self._xxx` 在 `channel.py` 的 `__init__` 里初始化。选 mixin 而不选组合，原因有两个：
+- 测试大量用 `object.__new__(HostChannel)` 跳过 `__init__` 造实例，并依赖类级缺省值；
+- `HostChannel._check_self_restart` 还被当成未绑定函数套在假对象上调用。
+
+mixin 走 MRO 查找，这两种用法都不受影响；改成组合的话，这些测试得重写。
+
+| 新文件 | 拿走的东西 | 职责 | 约行数 |
+|---|---|---|---|
+| `__init__.py` | 只导出 `HostChannel` | | 5 |
+| `channel.py` | `class HostChannel(各 mixin…, Channel)`：`_config_section`、`__init__`、`_load_user_chats`、`_save_user_chats`、`start`、`stop`、`run` | 组合和生命周期 | 380 |
+| `rules.py` | `_STOP_KEYWORDS`、`_extract_stop_and_rest`、`_MODEL_ALIASES`、`_SELF_RESTART_COOLDOWN`、`should_barge_in`、`_format_interactive_prompt`；`_TEXT_COMMANDS` 挪到 `core/text_commands.py`，这里从那里导入 | 急停、命令、抢话判据 | 130 |
+| `feishu_cards.py` | 模块级纯函数：`_FEISHU_CARD_*`、`_create_feishu_card_envelope`、`_decode_feishu_card_action`、`_PROGRESS_EMOJI`、`_CRAB_FRAMES`、`_WITTY_TIPS`、`_TIP_CHANGE_EVERY`、`_get_progress_throttle`、`_make_header`、`_format_progress`、`build_mentioned_*`；原静态方法 `_has_markdown`、`_should_use_card` | 飞书卡片和进度动画 | 420 |
+| `tasks.py` | `_TaskState`、`_TASK_GC_DELAY_SEC`、`_TASK_MAX_AGE_SEC`、`_GLOBAL_*`、`_LogBuffer` | 任务数据类和常量 | 80 |
+| `feishu_io.py`（`FeishuIOMixin`） | `load_feishu_style`、`FEISHU_TEXT_CHUNK_LIMIT`、`FEISHU_STYLE_SKILL`；`_build_ws_client`、`_send_text`、`_delete_message`、`_send_card`、`_reply_text`、`_REPLY_FALLBACK_CODES`、全部 `_async_*`、`_update_card`、`_edit_text`、`_add_reaction`、`_remove_reaction`、`react_to_user`、`_fetch_quoted_message_text`、`_send_long`、`_resolve_chat_type`、`_download_attachment`、`_download_resource_by_key`、`_convert_image_to_jpeg`、`_fetch_bot_info`、`send_message`、`send_to_user` | 飞书平台收发（以后把飞书拆成插件就从这里下手） | 650 |
+| `inbound.py`（`InboundMixin`） | `_open_id_allowed`、`_on_message_event`、`_build_debounce_key`、`_should_debounce_msg`、`_on_debounced_flush`、`_on_reaction_event`、`_handle_reaction_async`、`_OWN_ACK_EMOJI_TYPES`、`_on_bot_menu_clicked`、`_handle_bot_menu_async`、`_parse_single_message_content`、`inject_synthetic_text` | 消息入口和防抖 | 560 |
+| `turn.py`（`TurnMixin`） | `_handle_message_async`（一个 677 行的方法，原样搬）、`_run_voice_message_with_card` | 一轮对话的主体 | 870 |
+| `interactive.py`（`InteractiveMixin`） | `_make_input_callback`、`_on_card_action`、`_route_card_answer_as_message`、`_build_ask_question_card`、`_build_plan_approval_card`、`_send_ask_options_card`、`_close_ask_card` | 计划确认、提问卡片、按钮回调 | 650 |
+| `progress.py`（`ProgressCardsMixin`） | `_finalize_progress_card`、`_build_progress_card`、`_build_error_card`、`_build_status_card`、`_build_context_card`、`_build_sessions_card` | 进度和状态卡片 | 320 |
+| `inbox.py`（`InboxMixin`） | `_inbox_debounce_key`、`_should_debounce_inbox`、`_on_inbox_debounced_flush`、`_execute_task`、`_fanout`、`_on_inbox_notify`、`_on_inbox_message`、`_on_inbox_message_impl`、`_resolve_task_chat`、`_build_task_aggregation_markdown`、`_send_or_patch_task_card`、`_handle_task_kickoff`、`_handle_task_progress`、`_handle_task_done`、`_assemble_done_prompt`、`_gc_task_state` | 收件箱和多阶段任务协议 | 800 |
+| `watchdog.py`（`WatchdogMixin`） | `_watchdog_select`、`_global_watchdog_ticker`、`_heartbeat_ages`、`_fire_global_watchdog` | 全局看门狗 | 220 |
+| `commands.py`（`CommandsMixin`） | `_handle_text_command`、`_handle_voice_command`、`_handle_switch_session`、`_handle_sessions_command(_claude/_gemini)`、`_fetch_prompt_audit` | 斜杠命令 | 430 |
+| `restart.py`（`RestartMixin`） | `_check_self_restart`、`check_self_restart`、`_say_restart_status`、`_post_restart_notice`、`_self_restart_target`、`_post_restart_greet`、`restart_requested` | 自重启收尾 | 200 |
+| `voice.py`（`VoiceMixin`） | `_load_voice_mode_users`、`_persist_voice_mode_users`、`_extract_voice_summary`、`_extract_voice_file`、`_send_voice_file`、`_process_audio`、`_archive_voice_corpus`（这两个必须同文件、顺序不变，`test_stt_silence` 查）、`_build_voice_control_card`、`_fmt_progress_note`、`_kick_voice_progress`、`_VOICE_CARD_*`、`_voice_card_press`、`_on_play_state`、`_kick_voice_card`、`_ensure_voice_card_task`、`_voice_card_loop`、`_voice_progress_updater` | 语音模式名单、收语音、语音控制卡片 | 560 |
+| `app_hooks.py`（`AppHooksMixin`） | `_owner_chat`、`session_owner`、`show_user_message`、`show_notice`、`on_bot_speech`、`host_turn` | 给 BotCore 和 App 用的回调 | 140 |
+| `debouncer.py`、`text_chunking.py` | 从 `utils/` 搬来，原样 | | |
+
+- **`_build_reply_card` 等 5 个**挪到 `infra/feishu_reply_card.py`（R6），`HostChannel` 上留别名 `_build_reply_card = staticmethod(build_reply_card)`。
+  `_has_markdown` 等方法体里写死的 `HostChannel._MD_PATTERN`、`HostChannel._flush_text_buffer`（原文件大约 800、1415～1591 行）
+  改成引用模块级名字，否则 mixin 文件要反过来 import `channel.py`。
+- **死代码直接删、不搬**：`_send_voice_streaming`、`_split_into_sentences`、`_tts_and_send_one` 三个方法全仓库没有调用方
+  （`scripts/feishu-notify.py` 只在注释里提到）。单独一个 commit。
+- **要改的补丁点**：
+  - `F.HostChannel._load_voice_mode_users = …`（`test_livekit_channel`、`test_live_lecture_stage`、`test_inbox_fanout`）和
+    `monkeypatch.setattr(F.HostChannel, …)`（`test_feishu_link`）：补丁打在类上，mixin 结构下照样生效，只改 import。
+  - `F.lark.Client.builder`、`F.lark_ws.Client`（`test_feishu_link`）：改成从 `channels.host.feishu_io` 取 `lark` / `lark_ws`。
+  - 仓库里没有 `patch("closecrab.channels.host.xxx")` 这种按字符串写的补丁目标。
+- **仓库内按 `closecrab.channels.host.<名字>` 引用的都改调用方**，`__init__` 只导出 `HostChannel`。
+  主要引用点：`main.py` 的 `load_feishu_style`；`channels/feishu.py` 兼容壳（它的 `__getattr__` 改成转发到各子模块）；
+  `scripts/test-inbox-protocol.py` 的 `_TaskState`；`test_stop_commands` 和 `test_app_typed_control` 的 `_STOP_KEYWORDS`；
+  `test_watchdog_spam` 的 `_TASK_MAX_AGE_SEC`；`test_host_rename` 的 `log`、`_create_feishu_card_envelope`。
+
+#### 3.3.2 `core/bot.py`（3099 行）→ `bot/`
+
+同样是 mixin 加一个组合类。`_handle_message_locked`（约 630 行，里面有 3 个闭包）**原样作为一个方法搬进 `turn.py`**，
+不改成类，不拆闭包。
+
+| 新文件 | 拿走的东西 | 职责 | 约行数 |
+|---|---|---|---|
+| `__init__.py` | 只导出 `BotCore` | | 5 |
+| `botcore.py` | `class BotCore(各 mixin…)`：`__init__`、`on_channel_ready`、`attach_channel`、`loop`、`session_key`、`get_status`、`supports_native_audio`、`get_context_usage`、`shutdown` | 组合、共享状态 | 250 |
+| `worker_pool.py`（`WorkerPoolMixin`） | `_get_or_create_worker`、`_create_worker`、`_create_dsh_worker`、`_start_worker`、`_sync_model_to_firestore`、`_save_active_sessions`；**7 个 worker 的顶层 import 只放这里** | worker 创建和生命周期 | 230 |
+| `routing.py`（`RoutingMixin`） | `submit_from_channel`、`_try_app_stop`、`_run_app_turn`、`_show_user_message`、`mirror_user_message`、`finish_reply`、`broadcast_external`、`notify_session`、`_acquire_user_task_lock`、`handle_message`；顶层 `_app_queue_state` | 消息入口、多通道镜像、每用户锁 | 330 |
+| `turn.py`（`TurnMixin`） | `_handle_message_locked`（含闭包 `_publish_bot_state`、`_on_step`、`_emit_steps`） | 执行一轮 | 650 |
+| `commands.py`（`CommandsMixin`） | `interrupt_worker`、`end_session`、`compact_user_session`、`set_effort`、`set_model`、`set_thinking`、`set_permission_mode_cmd`、`mcp_*_cmd`、`switch_session` | 斜杠命令的实现 | 230 |
+| `outlet.py`（`OutletMixin`） | `dispatch_send_files`、`dispatch_ui`、`dispatch_react`、`_push_ui_checked`、`pop_pending_ask`、`_split_display`、`_speech_source` | 统一出口：剥标签、卡片、举手、发文件 | 300 |
+| `lecture.py`（`LectureMixin`） | 顶层 `_HeldCard`、`_SegPlan`、`card_audio_id`、`MAX_CARDS_PER_REPLY`；`_hold_cards`、`_take_held_cards`、`_release_cards`、`card_sync` / `lecture_media` 开关和命令、`cards_timed` | 讲课分段和投屏卡 | 360 |
+| `speaking.py`（`SpeakingMixin`） | `speak_reply`、`_clean_segment`、`_speak_segments`、`speak_text`、`_speak_hint`、`_voice_hint_callbacks` | 语音出口 | 330 |
+| `app_state.py`（`AppStateMixin`） | `publish_app_status`、`_ensure_turn_store_loader`、`_record_sub_step`、`_state_snapshot`、`_claim_resumed_sub`、`_sub_step_owned`、`_transcript_agent_lookup`、`_on_idle_sub_event`、`_feed_idle_state`、`_publish_state_later`、`_publish_idle_state` | App 状态推送、子 agent 步骤 | 280 |
+| `background.py`（`BackgroundMixin`） | `_deliver_bg_result`、`_send_bg_result`、`_turn_running`、`after_turn`、`_self_restart_idle_loop`、`_self_restart_idle_tick` | 后台回复、空闲时自重启 | 140 |
+| `turn_meta.py`（`TurnMetaMixin`） | `_spawn_turn_title_task`、`_spawn_density_scoring_task`、`_log_conversation` | 起标题、打分、写对话日志 | 150 |
+
+- 函数里的 lazy import **保持在函数里**，只改路径，不要提到文件顶层。测试是给被 import 的模块打补丁
+  （`livekit_out._app_sender_ok`、`TS._store`、`pc._client` 等），提到顶层会让这些补丁失效，也可能重新引出循环。
+- 给类打补丁的只有两处：`test_text_chunk_merge` 补 `B.BotCore._voice_hint_callbacks`，`test_sub_agent_owner` 补
+  `BotCore._transcript_agent_lookup`。mixin 结构下照样生效。
+- 要改 import 的地方：约 30 个测试（`from closecrab.core.bot import BotCore` / `as B`），`test_card_timing` 的 `card_audio_id`，
+  4 个通道在 `TYPE_CHECKING` 下的 import，`main.py`，`deploy.sh` 末尾的 import 自检，`_livekit_harness.py`。
+- **`core/bot.py` 不留转发壳**：留了就是 core 反过来 import bot。
+
+#### 3.3.3 `channels/livekit.py`（2048 行）→ `channels/app/`
+
+它的对端是 App，LiveKit 只是传输，而且它自己不负责连接（挂在 `livekit_out` 那条连接上）。所以改名 `AppChannel`。
+模块级没有可变全局，类用 mixin 拆。mixin 里调别的模块一律写成 `publish._publish_line(...)` 这种「模块.名字」的形式，
+这样补丁点只有一个。
+
+| 新文件 | 拿走的东西 | 约行数 |
+|---|---|---|
+| `channel.py` | `AppChannel`：`__init__`、`start`、`stop`、`send_message`、`show_*`、`send_to_user`、`attach`、`_register`、`_spawn`、`_on_chat_stream`、`_core_loop`、`_post`、`_make_msg`、`_native_av`、`_quote_parts`、`_submit_text`、`_reply`、`_deliver_chat`、`_notice`、`_spawn_core` | 480 |
+| `protocol.py` | 纯函数和常量：`BOOT_ATTR`、`_BOOT_ID`、各 topic / RPC 常量、`_parse_voice_bundle`、`_voice_extmic`、`_say_extmic_hint`、`_say_gesture_confirm`、`_parse_loc`、`_loc_line`、`_inject_loc`、`_missing_atts_line`、`_voice_bundle_content`、`_SeenIds`、`_hkt_now`、`_chat_content`、`_voice_content`、`_voice_suffix`、`_wav_seconds`、`_transcript_payload`、`_echo_line`、`_post_content`、`post_ack` | 420 |
+| `publish.py` | `_seg_id`、`_clip`、`_SIDE_BY_PREFIX`、`_publish_line`、`_publish_to_other_devices`、`_publish_line_quote`、`_publish_transcript`、`_mark_queued`、`_say_understand_ack` | 170 |
+| `voice_in.py`（`VoiceInMixin`） | `_VOICE_ARCHIVE_*`、`_archive_app_voice`；`_on_voice_stream`、`_transcribe`、`_voice_to_bot`、`_tell_missing_atts`、`_voice_bundle_without_speech`、`_deliver_voice(_inner)` | 420 |
+| `files_in.py`（`FilesInMixin`） | `_on_file_stream` 到 `_publish_att_line` 之间的 16 个方法 | 300 |
+| `rpcs.py`（`RpcMixin`） | `_rpc_line_*`、`_remember_resubmit`、`_rpc_loc`、`_rpc_turn_stop`、`push_ui(_now)`、`_rpc_ui_action`、`_submit_ui_answer`、`_publish_caps`、表情那 6 个方法 | 320 |
+| `diag.py`（`DiagMixin`） | `DIAG_*`、`_diag_path`、`_take_diag_request` 和 3 个方法 | 110 |
+
+测试：`test_app_voice*`、`test_stt_silence` → `voice_in` / `protocol`；`test_app_diag` → `diag`；`test_app_loc`、`test_app_chat*` → `protocol`；
+`test_livekit_channel`、`test_inbox_fanout`、`test_app_chat_shadow`、`test_display_only` → `publish`；其余用 `LiveKitChannel` 的改成 `AppChannel`。
+`test_app_chat` 断言 `main.py` 源码里有 `"from .channels.livekit import LiveKitChannel"` 这行，要改。
+
+#### 3.3.4 `voice/livekit_out.py`（1862 行）→ `livekit/` ＋ `app/`
+
+名字里的「out」不准：它是 bot 在房间里唯一的连接，除了出声，还管状态属性、回复文字和音频、本地播放握手、播放控制 RPC。
+符号级分配全在 tsv 里（`closecrab.voice.livekit_out:<符号>` 那些行）。概要：
+
+| 新文件 | 内容 | 约行数 |
+|---|---|---|
+| `livekit/state.py` | 连接和音频的可变状态：`_thread`、`_loop`、`_room`、`_source`、`_track`、`_sink`、`_connected`、`_stopping`、`_pending`、`_has_data`、`_stop_evt`、`_room_name` | 40 |
+| `livekit/identity.py` | `_APP_IDENTITY_RE`、`_app_sender_ok` → `is_app_identity`、`_app_identities` → `app_identities`、`_current_apps` | 40 |
+| `livekit/room.py` | `_QuietLibwebrtc`（import 时挂载，`test_livekit_sdk_upgrade` 依赖它）、重试和卡死常量、`_load_config`、`_persist_enabled`、`_build_token`、`is_connected`、`has_listener`、`_reason_name`、`add_room_handler` / `remove_room_handler` / `_run_room_handlers`、`run_in_room`、`_publish_reliable`、`_session`、`_watch_stuck`、`_run`、`start`、`stop`、`start_sidecar` → `enable`、`stop_sidecar` → `disable` | 480 |
+| `livekit/speaker.py` | 采样率和帧常量、`write_threadsafe`、`_enqueue`、`clear`、`_set_sink`、`_WARMUP_MS`、`_still_playing`、`_gate`、`_pump` | 260 |
+| `app/status.py` | `publish_state` → `publish_agent_state`、`publish_step`、`publish_status` → `publish_status_line`，以及它们的 `_spawn_*`、`_do_*`、`_last_*`、属性名和限频常量 | 230 |
+| `app/reply_text.py` | `_TAG_RE`、`_FENCE_RE`、`_INLINE_CODE_RE`、`_strip_tags_prose`、`_reply_line`、`REPLY_META_TOPIC`、`reply_meta_payload`、`publish_reply_text`、`LINE_STATE_TOPIC`、`publish_line_state` | 180 |
+| `app/reply_audio.py` | 全部 `_REPLY_AUDIO_*`、m4a 编码、`reply_audio_attributes`、`publish_reply_audio(_pcm)` 及其私有发送函数 | 260 |
+| `app/playsync.py` | 本地播放握手：`REPLY_TURN/STOP_TOPIC`、`_REPLY_RPC_*`、回执簿（`_ack_lock`、`_got`、`_done`、`_paused`、`_sync_apps`）、`note_*`、`*_local_pause*`、`local_ready`、`wait_local_done`、`all_apps_sync`、`forget_reply_acks`、`PLAY_STATE_TOPIC`、`publish_play_state`、import 时执行的 `playstate.STATE.listener = publish_play_state`、`reply_turn_payload`、`publish_reply_turn/stop`、`_register_reply_rpc` | 330 |
+| `app/playback_rpc.py` | `_RPC_PREFIX`、`_sidecar` → `_playback_engine`、`_register_playback_rpc` | 140 |
+
+- 跨文件访问 `state` 的都写 `state.X`。测试里对 `M._connected`、`_loop`、`_room`、`_sink` 的补丁改成打在 `livekit.state` 上。
+- `bot_voice_client` 用 `sys.modules` 按字符串名找模块，然后读 `m._paused`。这个字符串要改成 `closecrab.app.playsync`。
+- `playstate.STATE.listener = ...` 是 import 时的副作用，搬到 `app/playsync.py` 以后，要保证 `room` 启动前这个模块已经被 import 过
+  （今天靠 livekit_out 被 import 来保证）。第 7 批在 `room.start()` 开头加一行 `from ..app import playsync  # noqa: F401`，
+  这一行是临时的反向边，第 9 批改由装配层负责。
+- 测试映射：`test_livekit_out_gate`、`test_avatar_sink_rotation` → `speaker`＋`state`；`test_turn_steps`、`test_turn_title`、
+  `test_ask_user`、`test_bot_voice_client`、`test_app_status` → `app.status`＋`state`；`test_reply_audio`、`test_voice_tts_watchdog`、
+  `test_card_timing` → `app.reply_audio`；`test_voice_pause_queue`、`test_voice_playback_state`、`test_voice_reply_pipeline`、
+  `test_voice_playback_entrypoints` → `app.playsync`＋`app.playback_rpc`；`test_reply_text_before_voice`、
+  `test_voice_display_full_reply`、`test_display_only` → `app.reply_text`；`test_app_chat`、`test_app_attention`、`test_bot_profile` →
+  `identity`＋`room`；`test_secrets_util`、`test_self_restart_paths`、`test_playback_rpc`、`test_livekit_sdk_upgrade`、
+  `test_voice_livekit_listener` → `room`。按字符串写模块路径的有两个：`test_secrets_util`、`test_voice_playback_wiring`。
+- 仓库里的脚本 `install-livekit.sh`、`app-livekit-e2e.py`、`cleanup-livekit-poc.sh` 跟着改。
+
+#### 3.3.5 `voice/discord_voice_sidecar.py`（5993 行）
+
+名字误导：前半是**所有出口共用**的 TTS 分批、合成流水线、说话队列、重播 / 暂停 / 跳过、进度和重播缓存，
+LiveKit 和 App 全靠它；后半才是 Discord 语音专用。符号级分配全在 tsv 里（`closecrab.voice.discord_voice_sidecar:<符号>` 的 400 来行）。
+
+| 新文件 | 内容 | 约行数 |
+|---|---|---|
+| `playback/replay_buf.py` | 重播缓存 `_BUF_DIR`、合成缓存 `_TTS_CACHE_DIR`、`_FID_RE`（防路径穿越）、`_PCM_BYTES_PER_SEC`、进度 `_progress*` / `_set_progress` / `get_playback_progress`、缓存读写、两个 GC、`_buf_path`、`_read_buf`、`_write_buf_file` | 250 |
+| `playback/batching.py` | 分批纯函数和常量：`_SENT_SPLIT_RE`…`_NON_SPEAKABLE_RE`、`_speakable_len`、`_plan_tts_batches`、`_batch_cap_for_lead`、`_split_batch_text`、`_strip_emotion_tags`、`_is_truncated_finish` 等 | 200 |
+| `playback/synth.py` | `config_for_text`、`_tts_client_per_loop`、`_generate_batch_pcm`、`_gemini_tts_stream`、`_fallback_tts_pcm` | 420 |
+| `speech/cloud_tts.py` | `_EMOTION_TAG_RE`、`_cloud_tts_client`、`_cloud_tts_stream`、后端选择 `_tts_backend_override`、`_resolve_tts_backend` | 120 |
+| `playback/speak_queue.py` | `_SpeakItem`、队列和语音线程的状态、`_has_pending_reply` 到 `_drain_speak_queue` 的全部（`_do_speak`、合成流水线接线、`_play_job`、`_play_replay`、`request_replay`、`request_skip`、`user_returned`、`_speak_consumer`、`stream_speak_text`、`wait_voice_idle`、`interrupt_playback`、`barge_in`…）、`start_voice_loop`、`is_voice_loop_running`、IPC 监听、`set_feishu_bridge` | 1750 |
+| `channels/discord_voice/sidecar.py` | 其余全部：py-cord 连接与心跳、DAVE / MLS、SSRC、RTCP / Opus 账本、STT sink、AgentSession、FunASR A/B、语料落盘、`/discordon` 那一套，加上持久 source（`_get_source_class`、`_get_persistent_source`）、`is_voice_connected`，以及已经没人调用的 `_vc`、`pause_stream`、`resume_stream`、`replay_file`、`rewind_file`、`forward_file` | 3200 |
+
+- `speak_queue` 这次不再细拆：`_current_reply_fid`、`_tts_interrupted`、`_drop_before` 这些变量有 20 多个函数在互相读写。
+- **跨文件的共享全局**（归属 → 访问者）：
+  - `_sidecar_loop` / `_sidecar_thread`，归 speak_queue，改名 `_voice_loop` / `_voice_thread`。访问者：Discord 部分的
+    `_build_bot`、`stop_sidecar`、`_spawn_sidecar_thread`、`_funasr_*`，以及 `output.ensure_discord_playing`。
+  - `_speak_queue` / `_speak_consumer_task`，归 speak_queue。**Discord 的 `_build_bot` 会给它们重新赋值**，
+    要改成 `sq._speak_queue = …`。
+  - `_current_speak_task`、`_tts_active`、`_feishu_ref/_loop/_open_id/_chat_id`，归 speak_queue，Discord 部分只读。
+  - `_persistent_source`、`_sidecar_bot`、`_target_voice_channel_id`，归 Discord 部分，被 `output.py` 的 discord sink 读。
+- **共用部分反过来调 Discord 的 5 处**（`_do_speak`、`_play_job`、`_play_replay` 调 `_get_persistent_source`，`stream_speak_text`、
+  `_start_ipc_listener` 调 `is_voice_connected`）：
+  在 speak_queue 里加 `_discord_wake()`、`_discord_connected()`，用 `sys.modules.get("closecrab.channels.discord_voice.sidecar")` 取。
+  行为等价：host bot 启动时 `maybe_start_discord_voice_sidecar` 一定会 import Discord 模块；没 import 时原来也是返回 None / False。
+  归档 Discord 时这两个函数一起删。
+- **按模块名找状态的写法**：`bot_voice_client._SIDECAR_MOD` 和 `livekit_out._sidecar()` 改成指向 `closecrab.playback.speak_queue`。
+  `bot_voice_client._dvs()` 拆成 `_sq()` 和 `_dc()`。`playback._dvs()` 拆开：`_set_progress` 从 `replay_buf` 导入，sink 用 Discord 模块，
+  `_voice_loop` 用 speak_queue。
+- Discord 文件**保留 logger 名 `closecrab.discord_voice_sidecar`**；拆出来的共用文件也先用这个名字。日志脚本按它 grep，改名另议。
+- 测试改法：
+  - `test_opus_toc`、`test_rtcp_ledger`、`test_ssrc_rotation`、`test_voice_loss_position`、`test_voice_zero_frames`、
+    `test_voice_dave_rejoin`、`test_voice_watchdog_survives`、`test_voice_corpus`、`test_voice_boot_verify`、`test_voice_ghost_state`：
+    全部归 Discord 模块，只改 import。
+  - `test_voice_pause_queue`、`test_voice_playback_state`、`test_voice_reply_pipeline`、`test_voice_tts_watchdog`、
+    `test_tts_short_batch`、`test_voice_loop_without_discord`（最关键的跨模块回归）、`test_reply_text_before_voice`、
+    `test_voice_display_full_reply`、`test_voice_livekit_listener`、`test_card_timing`、`test_playback_rpc`、
+    `test_voice_speak_priority`、`test_app_voice_extmic`、`test_voice_playback_entrypoints`、`test_voice_tts_cache_gc`、
+    `test_tts_38_usage`、`test_voice_playback_wiring`、`test_bot_voice_client`：按 tsv 把每个符号的补丁打到新模块。
+    要点是 `_BUF_DIR` 的补丁要打在 `replay_buf` 上，而且 speak_queue 必须读 `replay_buf._BUF_DIR`。
+- 仓库外调用：`skills/lecture-voice/scripts/offline_tts.py` 用 `S._gemini_tts_stream`，改成 `playback.synth`；
+  旧路径留壳（第五节）。`app_audio` 的 `regenerate_reply_pcm` 改成从 speak_queue 导入，`_write_buf_file` 改成从 `replay_buf` 导入。
+  Zello 的 `_set_progress`、`_resolve_tts_backend` 和合成函数改指 `replay_buf`、`cloud_tts`、`synth`。
+
+#### 3.3.6 `main.py`（1064 行）
+
+- **留在 main**：参数解析、daemon、单实例锁、信号处理、环境变量、logging、按配置建通道、起语音门面的顺序、读 bot 配置
+  （`_load_bot_config`、`_resolve_config`，`test_host_rename` 对它们打补丁）。
+- **拆到 `closecrab/system_prompt.py`**：`build_system_prompt`（约 435 行）和给非 Claude worker 注入 MEMORY.md 那一段。
+  它要调四个通道的 `load_*_style`，所以放在装配层，不放进 `bot/`。
+  - 它的调用方：`scripts/prompt-audit.py`，以及 `test_display_only`、`test_local_stack`、`test_app_files`、`test_host_rename`。
+  - 读 main.py 源码里提示词文案的两个测试 `test_tts_inaudible_tag`、`test_ask_user`，改成读 `system_prompt.py`。
+  - `build_system_prompt(livekit_enabled=)` 这个参数文档里早写着作废了，但**这次不删**（删参数算改接口），记入第八节。
+- 启动入口是 `run.sh` 里的 `python3 -m closecrab`（经 `__main__.py`），`deploy.sh` 的提示写的也是这个。所以 `main.py` 不挪。
+  顺带发现：`uninstall.sh` 用 `pgrep -f 'python3 -m closecrab\.main'` 找进程，跟 run.sh 的启动命令对不上，实际上找不到在跑的 bot。
+  这是个现存的 bug，跟搬家无关，记入第八节。
+
+#### 3.3.7 小拆分（断环用，第 2 批）
+
+| 旧 | 拆成 | 说明 |
+|---|---|---|
+| `core/playback_commands.py` | `core/playback_intent.py`：`PAUSE`…`BACK`、`_COMMANDS`、`_NEED_ACTIVE`、三个正则、`_REPLIES`、`_NOT_PLAYING`、`ControlReply`、`is_control_reply`、`normalize`、`_LOOKUP`、`match`<br>`bot/playback_commands.py`：`_playback`、`_player_started`、`_progress`、`_is_active`、`_is_paused`、`_client`、`_INTENT`、`_do`、`try_handle` | `stop_commands`、`app/quote`、三个通道只用匹配那一半 |
+| `voice/app_react.py` 的表情表 | `core/reactions.py` | R4 |
+| `voice/app_chat_shadow.py` 的 `new_line_body`、`UI_PREFIX` | `core/line_ids.py` | R5 |
+| `channels/host.py` 的 `_TEXT_COMMANDS`；`app_quote` 的 `_BOTCORE_COMMANDS` | `core/text_commands.py` | R7 |
+| `HostChannel._build_reply_card` 等 5 个 | `infra/feishu_reply_card.py` | R6 |
+
+### 3.4 改名清单（只改名不副实的）
+
+| 旧 | 新 | 理由 |
+|---|---|---|
+| 模块 `voice/discord_voice_sidecar.py` | 按 3.3.5 拆 | 大半是所有出口共用的 |
+| 模块 `voice/livekit_out.py` | 按 3.3.4 拆 | 不只是「out」，是唯一的房间连接加一堆 App 协议 |
+| 模块 `channels/livekit.py`、类 `LiveKitChannel` | `channels/app/`、`AppChannel` | 对端是 App；它自己也不负责连接 |
+| 模块 `voice/livekit_io.py`、类 `LiveKitVoiceIO` | `channels/web_voice_call.py`、`WebVoiceCall`（如果不归档的话） | 它就是浏览器 `/voice` 通话 |
+| 模块 `voice/app_audio.py` | `app/history_audio.py` | 管历史行音频的取回和重生成，不是「App 音频」的总称 |
+| `livekit_out.start_sidecar` / `stop_sidecar` | `enable` / `disable` | 背后没有 sidecar 进程，只是 `/lkon` `/lkoff` 的持久化开关 |
+| `livekit_out._sidecar()` | `_playback_engine()` | 它返回的是播放引擎模块 |
+| `_app_sender_ok` / `_app_identities` | `is_app_identity` / `app_identities` | 被 3 个模块 import，不该是私有名；也拿来判断参与者，不只判断发送方 |
+| `publish_state` / `publish_status` | `publish_agent_state`（属性 `cc.bot.state`）/ `publish_status_line`（属性 `cc.status`） | 两个名字几乎一样，发的是两个不同的属性 |
+| `_sidecar_loop` / `_sidecar_thread` | `_voice_loop` / `_voice_thread` | 共用的语音线程，不属于 Discord；拆文件时每处访问本来就要改 |
+| `set_feishu_bridge` | `set_host_bridge` | 注册的是 HostChannel；调用方只有 host |
+| `info_scorer._get_client` | `info_scorer.get_client` | 私有名被别的模块跨文件调用 |
+| `HostChannel._voice_progress_updater` | `_register_voice_card` | 它自己的 docstring 就说只是登记卡片，交给刷新任务 |
+| `HostChannel.inject_synthetic_text(source="zello-stt")` | 默认值改成 `""` | App 也走这个入口。`test_app_chat` 断言了默认值，一起改。**这一条是改默认参数**，放进 Zello 归档那个 commit |
+
+**不改的**（看着像但名副其实，或者改了没好处）：`maybe_start_discord_voice_sidecar`（共用 loop 是 `start_voice_loop` 起的，
+它只是兜底调一次）；`load_feishu_style`、`_send_long`、`_create_feishu_card_envelope`（确实是讲飞书平台的）；
+进程内的通道标记 `"feishu"`（channels.md 定过）；`BotVoiceClient`；`dsh_worker.py`。
+
+---
+
+## 四、Discord 语音 / Zello / 网页语音通话 / 数字人 归档
+
+现状（12-28 的 Firestore 配置快照）：所有 bot 的 `channels.zello.enabled` 都是 false 或没设，`hls_enabled` 没有一个是 true，
+`channels.discord.voice_sidecar` 也都是 false 或没设，顶层 `livekit.enabled`（浏览器 `/voice` 通话的开关）全部没开。
+
+### 4.1 最小改法（调用方已在全仓库 grep 过）
+
+**Zello ＋ HLS**（tag `archive/zello-20270102`）
+- 删 `voice/zello_voice_sidecar.py`。
+- `playback.py`：删 `_zsv`、`_zello_online`、`_zello_write`、zello sink、`_on_progress` 里的 `zello_signal_done`，以及只为 Zello 服务的
+  `_last_active`；`outlets()` 去掉 `"zello"` 键。sidecar 里有两处日志直接取 `outs["zello"]`，要一起改。
+- `BotVoiceClient`：删 `start` / `stop` 里的 zello，删 `enable` / `disable` 的 `"zello"` 和 `"hls"`。
+  `say` / `say_route` 去掉 `zello_fallback` 参数和返回值 `"zello"`，调用方有 `core/bot.py` 两处、`core/self_restart.py` 一处、
+  `channels/livekit.py` 一处。
+- `core/speech.heard_live` 去掉 `zello_took`，调用点在 `bot.py` 两处。
+- `host.py`：从 `_TEXT_COMMANDS` 删四个命令、删 `/zelloon` `/zellooff` `/hlson` `/hlsoff` 四个分支、删 Zello 桥注册；
+  `inject_synthetic_text` 的默认值见 3.4。
+- 测试：`test_voice_fanout`、`test_voice_playback_wiring`、`test_tts_short_batch`、`test_bot_voice_client`、`test_botcore_speech`、
+  `test_display_only`、`test_turn_steps`、`_livekit_harness`。
+- 文档：README、README.en、`docs/full-reference.md`、CLAUDE.md 的 `config/zello` 行、`docs/stack-overview.md` 仓库表里的「Zello」。
+- **风险**：`say_route` 的返回值决定要不要发播放控制卡片。改返回契约时，每个调用方都要核对它拿返回值做什么。
+
+**Discord 语音通道**（tag `archive/discord-voice-20270102`）
+- 删 `channels/discord_voice/`（拆完以后）或者 sidecar 的后半（没拆的话）。
+- `playback.py`：删 discord sink 和 `ensure_discord_playing`（`begin` / `resume` / `replay` 里各调一次）。
+- speak_queue：删 `_discord_wake` / `_discord_connected`，入队闸门只剩 `livekit_out.is_connected()`。
+- `BotVoiceClient`：删 `maybe_start`、`enable` / `disable("discord")`；`live_listeners` 去掉 `"discord"` 键，连带 `heard_live(discord_connected)`。
+- `host.py`：删 `/discordon` `/discordoff`、Discord 语音桥注册、`on_bot_speech` 里的 `set_broadcast_reply`。
+  这个闸门如果还要，得先挪进 speak_queue 或 BotCore。删掉 sidecar 以后，`_send_voice_file` 在 host 里还有 4 处在用，要保留。
+- `livekit_io` 里对 Discord 的回显（约 473 行）。
+- 测试：3.3.5 列的 Discord 那 10 个整个删掉；其余 Discord 相关的断言逐个改。
+- 日志脚本 `scripts/voice-watchdog-check.sh`、`scripts/.seg-probe.sh` 按 `closecrab.discord_voice_sidecar` grep，要判断还要不要。
+- **风险**：改的正好是 LiveKit 出声的热路径：`_play_job` 开播前的唤醒、`stream_speak_text` 的入队闸门。
+
+**浏览器 `/voice` 通话（`livekit_io`）＋ `instant_ack`**（tag `archive/web-voice-call-20270102`）
+- 用到它的只有两处：host 在 `livekit.enabled` 时起 `LiveKitVoiceIO`（没有 bot 开），以及 Discord AgentSession 自己 new 的 `CloseCrabLLM`。
+- sidecar 里那三处 `_closecrab_llm_instance()`，只有浏览器通话在进行时才有值，所以 Discord 那边永远拿到 None。
+- 先把 `strip_voice_summary_and_file` 挪到 `core/speech.py`（4 个 a2ui / ask_user 测试用它），再删模块、`voice/web/index.html`、
+  host 的 `/voice` 命令和启动段，以及 `instant_ack`（`pick_ack_by_seconds` 只有测试在调）。
+
+**数字人（`avatar_link`、`avatar_policy`）**（tag `archive/avatar-20270102`）
+- 数字人整条线 2026-12-09 停了，但它**没有开关**：每次连房间都会 attach；本机装了契约包，所以每次房间属性变化都会去探网关。
+- 调用方只有 `livekit_out`（`attach`、`reset`、`_set_sink`，`local_ready` 里的 `avatar=_sink is not None`）和 `scripts/app-livekit-e2e.py`。
+- 归档后 `speaker` 的 `_sink` 支线连同 4 个 `test_avatar_*` 一起去掉。**这是逻辑改动，不能混进纯搬家的 commit。**
+
+**统一播放器的多出口抽象**：这次不动，只摘出口。只剩 livekit 一个出口时，`UnifiedPlayer` 照样靠自己的时钟走。
+抽象要不要简化，等归档跑稳以后再议。
+
+**四个 tag 都打在归档前的那个提交上**（执行时再定哈希，写进 `docs/ARCHIVED.md`）。如果先搬家后归档，
+tag 要打在搬完、归档之前的提交上，恢复说明里的文件路径也用新路径。
+
+### 4.2 判断：白天带实机回归做，放在拆 sidecar 之前
+
+- 上面几处改的都是 LiveKit 出声的热路径，正确性只有真 App 会话验得出来，测试里的出口全是 mock 的。
+- 跟搬家混在一起，出了问题没法二分定位。
+- **先归档再拆 sidecar**：Discord 那 3200 行和约 12 个测试直接没了，3.3.5 里「共用部分反过来调 Discord」那 5 处也不用加过渡函数。
+  所以推荐的顺序是：今晚第 0～6 批 → 白天四个归档（各自一个 commit ＋ 实机回归）→ 第 7、8 批。
+- 如果白天来不及归档，第 7、8 批照 3.3.4 / 3.3.5 原样拆也行，Discord 部分整体进 `channels/discord_voice/`，归档时删一个目录即可。
+
+---
+
+## 五、兼容策略
+
+### 5.1 查了什么
+
+| 可能的调用方 | 结果 |
+|---|---|
+| 私有 skill 目录（只读查看） | **没有任何 `import closecrab`**；只引用了本仓库 `scripts/` 下几个脚本的路径和 `config/skill-allowlist.txt`，这些都不搬 |
+| 仓库 `skills/` | 4 个 skill 用到被搬的模块：`lecture-voice`（`voice.discord_voice_sidecar`、`voice.tts_config`、`utils.stt`）、`hk-bus`（`utils.gcp_env`）、`smoke-test` 的 SKILL.md 示例（`utils.gcp_env`）。`evolution` 和 `feishu-user-msg` 只用 `constants`，不动 |
+| 各机器 `~/.claude/skills/` 和 `~/.closecrab/openclaw-workspace/*/skills/` | 是 `deploy.sh` **拷贝**过去的副本（见 rules/skills.md），内容同上。**只有下次 deploy 才会更新** |
+| `scripts/` | 约 30 个脚本 import `constants` 和 `utils.*`（主要是 `gcp_env`、`host_config`、`session_search`、`firestore_inbox`），外加 `channels.host`、`workers.claude_code`、`ui.confirm`、`voice.*`。都在仓库里，直接改 |
+| `deploy.sh` | 末尾 import 自检用了 `core.bot`、`workers.claude_code`、`utils.stt`、三个通道；另有 `python3 -m closecrab.utils.gcp_env vertex_project`。直接改 |
+| `scripts/gcp-env.sh` | `python3 -m closecrab.utils.gcp_env`。直接改 |
+| `infra/` | `hub-test` 只用 `constants`。不动 |
+| `run.sh`、`launcher.sh`、`boot-autostart.sh` | 只用 `python3 -m closecrab`。不受影响 |
+| crontab | 只有脚本路径（`boot-autostart.sh`、`firestore-backup-cron.sh`、`sync-stt-phrases.sh`），不受影响 |
+| systemd 单元 | 本机与 CloseCrab 相关的几个单元都不 import closecrab（它们跑各自仓库的代码） |
+| Firestore 配置 | 12-28 配置快照里出现的 `closecrab.xxx` 全是日志和回复正文，不是配置值；配置里只有通道名（`host` / `feishu` / `web` …）和 worker 名，跟模块路径无关 |
+| 其他仓库（语音助手、数字人网关） | 不 import closecrab |
+| memory / 文档 | 有不少文字提到旧路径，不影响运行。仓库里的 docs 和 `.claude/rules` 每批跟着改；仓库外的 memory 由 bot 自己慢慢更新 |
+
+复查命令：`python3 scripts/arch-deps.py consumers <目录>...`，列出目录里引用 `closecrab.` 的每一行。
+
+### 5.2 结论
+
+- **仓库内全部改调用方，不留转发**。包括 tests、scripts、skills、deploy.sh、docs、`.claude/rules`、CLAUDE.md。
+- **只为已经部署出去的 skill 副本留 4 个转发壳**，放在旧路径：
+  - `closecrab/utils/gcp_env.py` → `infra.gcp_env`
+  - `closecrab/utils/stt.py` → `speech.stt`
+  - `closecrab/voice/tts_config.py` → `speech.tts_config`
+  - `closecrab/voice/discord_voice_sidecar.py` → `playback.synth`（副本只用 `_gemini_tts_stream`）
+
+  壳的写法统一如下。用 `sys.modules` 指过去，新旧两个名字拿到的是同一个模块对象，补丁和全局状态都不会分叉；
+  不用 `from x import *`，它不带下划线名字，而且会生成第二个模块对象：
+  ```python
+  """兼容壳：旧路径，只给各机器上还没重新 deploy 的 skill 副本用。新代码用 closecrab.infra.gcp_env。
+  删除条件见 docs/architecture.md 5.2。"""
+  import sys
+  from closecrab.infra import gcp_env as _m
+  sys.modules[__name__] = _m
+  ```
+  这 4 个壳在 `arch-deps.py` 的分层表里不登记。`layers` 会把它们列在「不在分层表里的模块」里（只列出，`--strict` 也不算失败），看得见、也提醒着删。
+- **删壳的条件**：每台跑 bot 的机器都重新跑过 `./deploy.sh --cc-only`，并且在那台机器上执行
+  `grep -rn "closecrab\.utils\|closecrab\.voice" ~/.claude/skills ~/.closecrab/openclaw-workspace/*/skills` 没有结果。
+  删完 `closecrab/utils/`、`closecrab/voice/` 这两个目录就彻底没了。
+- `channels/feishu.py`（改名时留的兼容壳）这次不动。
+
+### 5.3 上线注意：拉代码和重启要挨着做
+
+在跑的 bot 进程手里是旧模块。如果先 `git pull`（文件搬了）但没重启，进程里**还没 import 过的模块**在第一次 lazy import 时会找不到文件，
+报 ImportError。所以每台机器合并以后要 **`git pull` 紧接着 `scripts/launcher.sh restart all`**（或者让每个 bot `/restart`），
+不要先拉代码过夜。重启以后跑一遍 `scripts/closecrab-smoke-test.sh <bot>`。
+
+---
+
+## 六、执行步骤
+
+### 6.1 每批都一样的流程
+
+1. 从上一批的结果切分支。先 `git mv` 保住历史，**移动和改内容分两个 commit**：第一个 commit 只有 rename，第二个改 import。
+   这样 `git log --follow` 能接上，review 也好看。
+2. 改 import 用脚本，不要手改：按 tsv 生成 `sed` 规则，覆盖 `from closecrab.x.y`、`from ..x.y`、`from .y`（同包）、`import closecrab.x.y`、
+   字符串里的 `"closecrab.x.y"`（`sys.modules` 查找、`mock.patch` 目标、`getLogger` **除外**）。改完人工看 diff。
+3. 验证（全部通过才提交）：
+   ```bash
+   python3 scripts/arch-deps.py check-imports tests scripts skills infra   # 每条 import（含 lazy）都指得到
+   python3 -c "import closecrab.main"                                      # 顶层 import 链
+   ruff check .
+   python3 -m pytest -q                      # 全量，串行，单个测试 300 秒超时（CI 同款）
+   python3 scripts/arch-deps.py layers       # 看违规有没有按预期减少，不许新增
+   python3 scripts/arch-deps.py cycles       # 顶层边必须保持 0 组
+   ```
+   cc-tw 上别装依赖，按 `docs/ci.md` 在 /tmp 起临时 venv。
+4. 改对应文档：本文件第九节打勾；`.claude/rules/*.md`、CLAUDE.md、`docs/*.md` 里的旧路径当批改掉。
+   用 `grep -rn "<旧路径>" docs .claude CLAUDE.md README*` 找。
+5. 每批一个或几个 commit，**单独可回滚**：回滚就是 `git revert` 这一批的 commit。因为一批之内不混逻辑改动，revert 不会跟别的批冲突。
+
+### 6.2 批次
+
+改动量按「要改的引用行数」估，由第一节的脚本加 grep 统计。相对 import 没统计进去，实际会多一些。
+
+| 批 | 内容 | 要改的引用 | 风险 | 时机 |
+|---|---|---|---|---|
+| **0** | 测试辅助 `source_of()`，读源码、会受拆文件影响的测试全部改用它；把本文件的分层校验以「只报告」接进 CI（第七节） | 测试约 30 处 | 低 | 今晚 |
+| **1** | 建 `infra/`、`speech/`；`utils/` 拆散（整文件搬：`infra/` 12 个、`core/` 2 个、`speech/stt`、`channels/host/` 2 个、`workers/jetski_cert_watch`、`bot/usage_policy_fallback`）；语音引擎 7 个搬进 `speech/`；加 `utils/gcp_env`、`utils/stt`、`voice/tts_config` 三个壳 | 包内约 80、scripts/skills 约 45、测试约 25、文档约 50 | 低 | 今晚 |
+| **2** | 断环小拆分（3.3.7）：`playback_intent`、`text_commands`、`line_ids`、表情表下沉、`feishu_reply_card`、`turn_title` 传 client、`info_scorer.get_client` | 约 40 | 低：只挪纯函数和常量 | 今晚 |
+| **3** | 建 `app/`、`livekit/`、`playback/`、`bot/`：整文件搬 `app_*` 七个、`bot_profile`、`understand_ack`、`livekit_registry`、`player`、`playstate`、`playback.py` → `output.py`、`tts_pipeline`、`bot_voice_client`、`self_restart`、`playback_commands` 执行那一半、`tool_voice_phrases`。`sys.modules` 里按字符串找模块的地方逐个改 | 包内约 80、测试约 40、文档约 35 | 中：字符串形式的模块名 grep 不全就会在运行时才暴露，靠 `check-imports` 加全量测试兜 | 今晚 |
+| **4** | `core/bot.py` → `bot/` 包（3.3.2）；`main.py` → `main.py` ＋ `system_prompt.py` | 测试约 45、其他约 15 | 中：mixin 拆分本身是机械的，注意共享状态都留在 `botcore.__init__` | 今晚 |
+| **5** | `channels/host.py` → `channels/host/` 包（3.3.1）；先删三个死方法（单独 commit） | 测试约 40、scripts 约 30 | 中 | 今晚 |
+| **6** | `channels/livekit.py` → `channels/app/` 包（3.3.3），`LiveKitChannel` → `AppChannel` | 约 30 | 中 | 今晚 |
+| A1～A4 | 四个归档（第四节），各自一个 commit ＋ tag ＋ `docs/ARCHIVED.md` 登记 ＋ 实机 App 回归 | — | **高（热路径）** | 白天 |
+| **7** | `livekit_out` 拆分（3.3.4）、改名 | 测试约 30 | 中高：共享状态改 `state.X` | 白天，A4 之后 |
+| **8** | `discord_voice_sidecar` 拆分（3.3.5）；加 `voice/discord_voice_sidecar.py` 壳 | 测试约 60（归档后少一半） | 中高 | 白天，A2 之后 |
+| **9** | 依赖倒置：R9～R13（`app/wiring.py`、speak_queue 的设备同步钩子、speaker 的播放状态回调、playback RPC 注入）；删分层基线里对应的行 | 另行设计 | 高：真重构，要实机回归 | 单独排期 |
+| 收尾 | 删兼容壳（5.2 的条件满足以后）；删 `docs/architecture-moves.tsv`；`arch-deps.py` 的 `--planned` 说明去掉例子 | — | 低 | 一周后 |
+
+**实机回归清单**（A1～A4、第 7、8、9 批做完都要跑）：
+- App 发文字、语音，bot 回复有声音；
+- 播放中点暂停 / 继续 / 重播 / 前进 / 后退；
+- 两台设备同时在房间里，都能播、都能同步暂停；
+- 历史记录补拉，旧的语音行能播；
+- 飞书语音控制卡片的五个按钮；
+- `/lkoff` 以后再 `/lkon`；
+- `/restart` 之后自重启的播报。
+
+---
+
+## 七、分层检查
+
+`scripts/arch-deps.py` 的 `layers` 子命令按第二节的分层校验。规则写在脚本顶部：`LAYERS`、`SAME_LAYER_OK`、`FORBIDDEN`。
+**分层改了，先改这里，再改本文件第二节。**
+
+```bash
+python3 scripts/arch-deps.py layers                      # 当前违规 ＋ 不在分层表里的模块
+python3 scripts/arch-deps.py layers --planned docs/architecture-moves.tsv   # 预演搬完以后的违规（搬家前用）
+python3 scripts/arch-deps.py layers --write-baseline docs/architecture-baseline.txt   # 把当前违规记成基线
+python3 scripts/arch-deps.py layers --baseline docs/architecture-baseline.txt --strict   # 只报基线以外的新违规，有就退 1
+python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静态核对
+```
+
+- `type`（`TYPE_CHECKING` 里的）边不算违规，`top` 和 `lazy` 都算。
+- 搬家前 `layers` 会把 `utils/`、`voice/` 下的模块列为「不在分层表里」。这是预期的：它们的依赖暂时不参与校验，用 `--planned` 预演。
+- **接 CI 的做法**（第 0 批做）：在 `.github/workflows/ci.yml` 加一个 job 跑 `layers` 和 `check-imports`，先**只报告**
+  （`continue-on-error: true`）。第 6 批做完以后生成 `docs/architecture-baseline.txt`，改成 `--baseline … --strict`，
+  从那以后新增的反向依赖会让 CI 变红。第 9 批每消掉一条就删掉基线里的一行。改完 CI 要同步改 `docs/ci.md` 那张表。
+
+预演（`--planned`）目前剩下的违规，按模块对列出，也就是第 9 批和归档要消掉的：
+
+| 违规 | 对应 | 消失于 |
+|---|---|---|
+| `livekit.room` → `app.{attention, avatar_link, chat_shadow, history_audio, playback_rpc, playsync, profile, status}`、`playback.playstate` | R9（装配） | 第 9 批 |
+| `livekit.speaker` → `playback.output` | R10 | 第 9 批 |
+| `playback.speak_queue` → `app.{playsync, reply_audio, reply_text, history_audio}` | R11 | 第 9 批 |
+| `playback.replay_buf` → `app.history_audio` | R12 | 第 9 批 |
+| `app.playback_rpc` → `bot.voice_client` | R13 | 第 9 批 |
+| `playback.speak_queue` → `channels.discord_voice.sidecar` | R14（搬完以后改成按字符串找模块，`arch-deps` 看不见，但仍然存在） | A2 |
+| `playback.output`、`bot.voice_client` → `channels.zello` | R14 | A1 |
+| `core.stop_commands`、`app.quote` → `bot.playback_commands` | 假阳性：整模块导入在表里只能映射到一个代表模块，实际改成导入 `core.playback_intent` | 第 2 批 |
+| `infra.feishu_notify` → `channels.host` | 假阳性：借的是类的静态方法，符号级表管不到方法；实际按 R6 改 | 第 2 批 |
+
+---
+
+## 八、需要 Chris 决定的事
+
+1. **GBrain 索引注入（安全）**。`main.py` 里 `gbrain_index.enabled` 缺省当作 **true**。12-28 的配置快照里有两个 bot 没设这个字段，
+   其中一个是对外的网页 bot。本机日志里有它启动时注入 GBrain 索引（2190 字符）的记录，最近一次是 2026-09。
+   GBrain 装的是私人记忆的副本，注入对外 bot 的 system prompt 等于把私人记忆放到外部用户能套话的地方。
+   - 建议：把 `utils/gbrain_index.py` 连同 main 里那段、`scripts/prompt-audit.py` 第 7 段、`local-stack-seed.py` 那一行一起**归档**。
+     归档而不是删，因为 GBrain 服务本身保留着、有恢复说明。打 tag `archive/gbrain-index-20270102`，登记进 `docs/ARCHIVED.md`。
+   - 或者最少把缺省改成 false。
+   - 这两种都是行为改动，这份设计没有动。
+2. **搬家顺序**：推荐今晚第 0～6 批，白天四个归档，然后第 7、8 批。如果今晚一定要把 `voice/` 目录全部清空，
+   第 7、8 批也可以今晚照原样拆（Discord 部分整体进 `channels/discord_voice/`），但那两批改的是共享全局，风险高一档。
+3. **`uninstall.sh` 找不到在跑的 bot**：它用 `pgrep -f 'python3 -m closecrab\.main'`，而 `run.sh` 启动的是 `python3 -m closecrab`。
+   现存的 bug，跟搬家无关。要修的话是单独一个小 commit。
+4. **`build_system_prompt(livekit_enabled=)` 作废参数**删不删：删就是改接口，调用方只有 main 和测试。
+5. **第 9 批（依赖倒置）要不要做、什么时候做**：不做的话，分层基线会长期留着约 20 对已知违规。
+6. **`voice/web/live2d-*`**：搬到 `assets/live2d/web/`，还是一起归档（Live2D 线上 Demo 在 CC Pages，不靠这两个文件）。
+
+---
+
+## 九、执行记录
+
+| 批 | 状态 | commit | 备注 |
+|---|---|---|---|
+| 0 | 未开始 | | |
+| 1 | 未开始 | | |
+| 2 | 未开始 | | |
+| 3 | 未开始 | | |
+| 4 | 未开始 | | |
+| 5 | 未开始 | | |
+| 6 | 未开始 | | |
+| A1 Zello | 未开始 | | |
+| A2 Discord 语音 | 未开始 | | |
+| A3 网页通话 | 未开始 | | |
+| A4 数字人 | 未开始 | | |
+| 7 | 未开始 | | |
+| 8 | 未开始 | | |
+| 9 | 未排期 | | |
