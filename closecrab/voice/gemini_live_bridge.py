@@ -1362,7 +1362,10 @@ class GeminiLiveBridge:
         整段回复送 TTS。**别再往 task 前后加模板**，加了就等于替用户改口。
 
         sender 写成 `<bot>-voice` 而不是 bot 自己：一来 bot 收到自己发的消息很怪，
-        二来这个后缀是飞书端切语音模式的**唯一判据**（host.py 搜 `_VOICE_SENDER_SUFFIX`）。
+        二来这个后缀原来是飞书端切语音模式的唯一判据。
+
+        ⚠️ 2027-01-01 起本体**不再认** `-voice` 后缀（inbox 的 from 是写入方自填的，可冒充）：
+        这里转交的话会被当成普通 bot 派活 —— 只显示不念、不能急停。要恢复，先给 inbox 加发件人签名。
         """
         task = task.strip()
         if not task:

@@ -59,9 +59,10 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 ## 急停（打字 vs inbox）
 - 打字急停：各 channel 的 `_STOP_KEYWORDS` + `_extract_stop_and_rest()`，三份要一样（`test_stop_commands.py` 会查）。
   「停一下」「先停一下」**不进**急停表 —— 那是暂停播放（`core/playback_commands.py`）。
-- inbox 急停：语音助手（sender `<bot>-voice`）经 inbox 发来的整句急停词，在 inbox 入口、
-  派任务之前调 `core/stop_commands.try_handle()`（host `_try_inbox_stop`、discord `_on_inbox_message`）。
-  **只认本 bot 的 `-voice` 和真人**，别的 bot 发「停止」不触发。词表跟 `~/lk-gemini-agent/agent.py` 对拍。
+- inbox **不能急停**（2027-01-01 起）：inbox 的 `from` 是写入方自填的，以前认的 `<bot>-voice`
+  谁都能冒充，已删。任何发件人（chris、`-voice`、别的 bot）的 inbox 消息一律按 bot 派活处理：
+  贴 `[from: Inbox · <sender>]` 来源头、走 `BotCore.handle_message`（host `_execute_task`、discord `_on_inbox_message`
+  同一个写法），回复只显示不念（`speech.is_inbox_turn`）。急停词表 `core/stop_commands.py` 跟 `~/lk-gemini-agent/agent.py` 对拍。
 - App（LiveKit 通道）进来的消息开头带 `[channel: …][当前时间: …][from: …]` 头。判急停 / `/命令` / 退出词
   **先 `core/step_format.split_channel_header()` 剥头再看正文**（host `_handle_message_async`）；
   没有通道接、BotCore 自己跑 App 那一轮时，急停词和 `/stop` 由 `BotCore._try_app_stop` 在拿 lock 前拦

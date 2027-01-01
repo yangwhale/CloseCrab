@@ -105,11 +105,9 @@ _STOP_KEYWORDS = {"停", "停停", "停停停", "停止", "停止执行", "停�
 # 文本指令
 _TEXT_COMMANDS = {"/status", "/end", "/restart", "/stop", "/docs", "/context", "/sessions", "/voice", "/cmp", "/low", "/medium", "/high", "/xhigh", "/model", "/think", "/mode", "/mcp", "/discordon", "/discordoff", "/zelloon", "/zellooff", "/hlson", "/hlsoff", "/lkon", "/lkoff"}
 
-# inbox sender 带这个后缀 = 语音助理替真人转交的，不是 bot-to-bot 派活。
-# 两者处理方式完全不同（见 _on_inbox_message_impl 里的 is_voice_src 分支）：
-# bot 派活是工单，语音转交是**真人在说话**，要按 voice 用户消息对待。
-# 后缀由 gemini_live_bridge._ask_owner 写死（env BOT_NAME = f"{BOT_NAME}-voice"）。
-_VOICE_SENDER_SUFFIX = "-voice"
+# 发件人以 `-voice` 结尾的 inbox 消息**不再特殊对待**（2027-01-01 起）：以前当「语音助手替真人转交」，
+# 照常念、能急停。但 inbox 的 from 是写入方自填的，谁都能冒充；发送方（Gemini Live 语音助手）12-09 已归档，
+# Firestore messages 里已没有这类消息。现在一律按普通 bot 派活处理（只显示不念、不能经 inbox 急停）。
 
 
 # Model 简写 map (chris 的约定: O/S/H + 版本数字)
@@ -816,12 +814,7 @@ class HostChannel(Channel):
         ins = item.get("instruction") or ""
         if ins.startswith("[system:restart]") or ins.startswith("✅ 任务完成:"):
             return False
-        # （发件人叫 chris / chrisya 的不再特殊对待：inbox 里没有真人，照 bot 合并。）
-        from_bot = (item.get("from_bot") or "").lower()
-        # 语音转交同样是真人在说话。合并两句会让两个回答揉成一段 TTS 念出来，
-        # 用户分不清哪句答的是哪个问题 —— 语音没有滚动条可以回看。
-        if from_bot.endswith(_VOICE_SENDER_SUFFIX):
-            return False
+        # （发件人叫 chris / chrisya、或以 -voice 结尾的都不再特殊对待：inbox 里没有真人，照 bot 合并。）
         return True
 
     async def _on_inbox_debounced_flush(self, items: list) -> None:
@@ -2403,32 +2396,16 @@ class HostChannel(Channel):
         if description:
             instruction += f"\n\n{description}"
 
-        # 语音助理转交 = 真人在说话，按 voice 用户消息处理（不是 bot-to-bot 工单）。
-        is_voice_src = bool(inbox_from) and inbox_from.endswith(_VOICE_SENDER_SUFFIX)
-
-        # 把用户原话**作为一条独立消息**留在窗口里，再开始干活。
-        # Why: 进度卡片处理完会被 _finalize_progress_card 删掉，原话如果只存在于
-        # 卡片里就跟着一起蒸发 —— 用户翻聊天记录只看到我的回复、看不到自己问了啥。
-        # 真人打字时飞书自己会留档，语音这条没人替它留，只能我们补发。
-        # 失败不阻断：留档是体验问题，不该让活儿干不成。
-        if is_voice_src:
-            try:
-                loop = asyncio.get_running_loop()
-                await loop.run_in_executor(
-                    None, self._send_text, chat_id, f"🎙️ {instruction}",
-                )
-            except Exception as e:
-                log.warning(f"voice-src transcript echo failed: {e}")
-
         # inbox 触发的一轮：收到的指令同时显示到别的通道（App）。2026-12-10 Chris：
         # inbox 消息本身触发一个新 turn，往哪个通道显示只是岔路，谁开着就给谁推。
-        _inbox_origin = "voice" if is_voice_src else "inbox"
+        # inbox 里没有真人（from 是写入方自填的），一律 human=False。
+        _inbox_origin = "inbox"
         if inbox_from:
             shown_instr = instruction if inbox_display is None else inbox_display
             if shown_instr:
                 await self._fanout(
                     "incoming", shown_instr, sender=inbox_from, origin=_inbox_origin,
-                    human=is_voice_src, user_key=user_key)
+                    human=False, user_key=user_key)
 
         # 发送进度卡片
         _start_time = asyncio.get_running_loop().time()
@@ -2513,15 +2490,10 @@ class HostChannel(Channel):
 
         _anim_task[0] = asyncio.create_task(_card_update_loop_inbox())
 
-        # 构造消息送入 Claude
-        # 语音转交按真人 voice 消息构造：不贴 Inbox 来源头（那会让模型把它当工单，
-        # 回出 "已完成，结果如下" 的汇报腔），只标 [channel: voice] 让整段走口语。
-        if is_voice_src:
-            content = f"[channel: voice]\n[from: 语音频道]\n{instruction}"
-        else:
-            sender_tag = f"Inbox · {inbox_from}" if inbox_from else "Inbox"
-            # bot-to-bot 始终文字模式 (无 TTS), 显式贴 [channel: text] 保持对称
-            content = f"[channel: text]\n[from: {sender_tag}]\n{instruction}"
+        # 构造消息送入 Claude：一律贴 Inbox 来源头（is_inbox_turn 靠它判「只显示不念」）。
+        sender_tag = f"Inbox · {inbox_from}" if inbox_from else "Inbox"
+        # bot-to-bot 始终文字模式 (无 TTS), 显式贴 [channel: text] 保持对称
+        content = f"[channel: text]\n[from: {sender_tag}]\n{instruction}"
         metadata = {
             "chat_id": chat_id,
             "on_progress": on_progress,
@@ -2551,8 +2523,8 @@ class HostChannel(Channel):
 
         # 提取语音文件/语音总结 + 发送结果
         if is_control_reply(result):
-            # 播放口令（语音助手转过来的「暂停」之类）：只发文字，**绝不进 TTS** ——
-            # 语音来源下面那条分支会把整段念出来，正好顶掉刚暂停的播放。
+            # 播放口令（「暂停」之类）的回执：只发文字，**绝不进 TTS** ——
+            # 新合成的语音会顶掉刚暂停的播放。
             await reply_fn(str(result))
             self._kick_voice_progress(result, user_key, chat_id)
             if inbox_from:
@@ -2565,14 +2537,10 @@ class HostChannel(Channel):
             await reply_fn(result)
             if voice_file:
                 asyncio.create_task(self._send_voice_file(chat_id, voice_file))
-            # 念不念、念哪段交给 BotCore（2026-12-09 第 3 步）。
-            # 语音来源：念**整段**，不是只念末尾摘要 —— 之前两条路共用 voice_text，
-            # 语音用户听到的只有最后两三句。voice 模式下正文本身就是口语稿，整段送 TTS 才对；
-            # 滤表格/代码块、给漏标签的段落补 [casually] 在 BotCore 那边（speech.keep_tagged_paragraphs_for_tts）。
-            # 这条路原来没有中间播报，所以语音模式只在这里传、不挂到 metadata 上。
+            # 念不念、念哪段交给 BotCore（2026-12-09 第 3 步）。inbox 轮 BotCore 只显示不念（is_inbox_turn）。
             # inbox 触发的：念完（或没念）再把回复同步到别的通道 —— 播放器收下的由它推 ccr-，
             # 没收下的由 finish_reply 补一条（跟主人私聊那条路同一个规矩，BotCore 一处管）。
-            _speech = SPEECH_VOICE if is_voice_src else SPEECH_SUMMARY
+            _speech = SPEECH_SUMMARY
             if inbox_from:
                 asyncio.create_task(self._core.finish_reply(
                     msg, raw_result, self, shown=result, speech=_speech, origin=_inbox_origin))
@@ -2596,10 +2564,7 @@ class HostChannel(Channel):
             # 自己给自己发的 inbox（watch-task 的 notify_bot 就是本 bot）不写回执：
             # 回执绕一圈落回自己的收件箱，被渲染成「XXX 回报」卡片，把原文和刚
             # 发出去的回复又贴一遍。发送者就是自己时没有第二个人需要被通知。
-            # 语音转交同理，而且更彻底：`<bot>-voice` 根本不是一个在跑的 bot，
-            # 没人监听那个收件箱，回执只会在 Firestore 里堆成永不消费的死信。
-            # 用户已经听到 TTS 了，回执没有任何收件人。
-            if inbox_from != self._bot_name and not is_voice_src:
+            if inbox_from != self._bot_name:
                 await loop.run_in_executor(
                     None, self._inbox.send_to, inbox_from,
                     f"✅ 任务完成: {summary}\n结果: {result_summary}",
@@ -2765,13 +2730,8 @@ class HostChannel(Channel):
         # Fallback: 无 phase -> 老行为, 单条消息当独立任务
         chat_id = next(reversed(self._user_chats.values()), "")
 
-        # 语音助手转来的急停口令（「停止」等整句）：跟用户直接打字急停一样，
-        # 抢在 _execute_task（进度卡片 + per-user lock）之前处理。只认本 bot 的
-        # `<bot>-voice`，别的 bot 发「停止」不触发。真人走下面的聊天路径，那里
-        # 本来就有急停检查。见 closecrab/core/stop_commands.py。
-        if from_bot.lower().endswith(_VOICE_SENDER_SUFFIX):
-            if await self._try_inbox_stop(from_bot, instruction, record_id, chat_id):
-                return
+        # inbox 不能急停（2027-01-01 起，任何发件人都不行）：from 是写入方自填的。
+        # 真人急停直接在飞书 / Discord / App 里说。
 
         if not chat_id:
             log.warning(f"No user chat for inbox task, skipping")
@@ -2789,47 +2749,6 @@ class HostChannel(Channel):
             inbox_from=from_bot,
             inbox_record_id=record_id,
         )
-
-    async def _try_inbox_stop(
-        self, from_bot: str, instruction: str, record_id: str, chat_id: str,
-    ) -> bool:
-        """inbox 急停：命中就 cancel pending input + interrupt_worker + 回一行文字。
-
-        返回 True ＝ 已作为急停处理完（调用方直接 return）。回执只发文字，
-        不进 TTS —— 新合成的语音会跟刚被打断的播放抢喇叭。
-        """
-        from ..core import stop_commands
-        user_key = next(reversed(self._user_chats), "") if self._user_chats else ""
-
-        def _cancel_pending():
-            pending = self._pending_input.get(user_key)
-            if pending and not pending.done():
-                pending.cancel()
-
-        reply = await stop_commands.try_handle(
-            self._core, user_key, instruction,
-            from_bot=from_bot, bot_name=self._bot_name,
-            cancel_pending=_cancel_pending,
-        )
-        if reply is None:
-            return False
-        loop = asyncio.get_running_loop()
-        if self._inbox:
-            try:
-                await loop.run_in_executor(
-                    None, self._inbox.mark_done, record_id, f"stop: {reply}",
-                )
-            except Exception as e:
-                log.warning(f"inbox stop mark_done failed: {e}")
-        if chat_id:
-            try:
-                # 原话留档 + 回执，跟语音转交的其它消息一个样子。
-                await self._async_send_text(chat_id, f"🎙️ {instruction}\n{reply}")
-            except Exception as e:
-                log.warning(f"inbox stop reply failed: {e}")
-        await self._fanout(
-            "notice", f"🎙️ {instruction}\n{reply}", sender=from_bot, origin="voice")
-        return True
 
     # ===================================================================
     # 多阶段任务协议 V1 — 3 个 phase handler + helpers

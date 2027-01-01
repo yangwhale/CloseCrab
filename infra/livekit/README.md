@@ -111,7 +111,7 @@ iOS 房间 bunny ──ask_bunny──► Firestore inbox ──► bunny 本体
 | 这一头 | 在哪 | 坏了的表现 |
 |---|---|---|
 | 去程 | `agent.py` 的 `_make_ask_tool()` | 助手说「已经交给它了」，Firestore 里没有那条消息 |
-| sender 后缀 | `BOT_NAME=<bot>-voice` | 本体按**文字**模式作答，只有末尾两句被念出来 |
+| sender 后缀 | `BOT_NAME=<bot>-voice` | 2027-01-01 起本体**不再认**这个后缀（inbox 的 from 可冒充）：按普通 bot 派活处理，回复只显示不念、不能急停。要恢复语音转交得先做发件人签名 |
 | 回程开关 | `bots/<bot>.channels.livekit.enabled` | 活派出去了，答案永远回不来（`/lkon` 打开） |
 | App 房间名单 | 独立库 `livekit` 的 `rooms/<room>.enabled`（bot 起语音客户端时自己登记） | App 列表里没这个房间、签不出票。bot 重启一次就会补登记 |
 | 回程音轨 | `closecrab/voice/livekit_out.py` | 同上，日志里搜 `LiveKit 输出已连上房间` |

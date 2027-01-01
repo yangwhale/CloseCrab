@@ -191,10 +191,9 @@ def is_inbox_turn(msg) -> bool:  # noqa: ANN001
       多阶段任务没有 sender 时是 `[from: Inbox]`；BotCore 判「别的 bot 派来的」也是这一条）；
     - 或 `metadata["source"] == "inbox"`。
 
-    不算：语音助手（`<bot>-voice`）经 inbox 转交的 —— 那是真人用嘴说的，头是 `[from: 语音频道]`。
-
-    inbox 里没有「真人」（2027-01-01 起）：`from` 是写入方自填的，发件人写 chris / chrisya
-    也照 bot 派来的活处理。飞书不再把这类消息合成主人私聊，也不再设 `metadata["human"]`，
+    inbox 里没有「真人」（2027-01-01 起）：`from` 是写入方自填的，发件人写 chris / chrisya、
+    或以 `-voice` 结尾（原来当「语音助手替真人转交」、头是 `[from: 语音频道]`）都照 bot 派来的活处理，
+    飞书 / Discord 一律贴 `[from: Inbox · <sender>]`。飞书不再把这类消息合成主人私聊，也不再设 `metadata["human"]`，
     这里也不再看这个字段。
     """
     if msg is None:

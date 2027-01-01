@@ -762,13 +762,9 @@ class LiveKitChannel(Channel):
         if source == "inbox":
             sender = str(msg.metadata.get("sender") or "inbox")
             line = f"📨 {sender}：{_clip(text, _INBOX_LINE_MAX_CHARS)}"
-            # inbox 来的一律是 bot 派来的指令 → 灰字提示（发件人叫 chris 也不当真人，2027-01-01 起；
-            # human 只剩语音转交那条会带，它走下面的 source == "voice"）
-            prefix = "ccu" if msg.metadata.get("human") else "ccn"
-            _publish_line(line, _seg_id(prefix), source="inbox", atts=atts)
-        elif source == "voice":
-            # 语音助手（`<bot>-voice`）转交的 —— 真人用嘴说的
-            _publish_line(f"🎙️ {text}", _seg_id("ccu"), source="voice", atts=atts)
+            # inbox 来的一律是 bot 派来的指令 → 灰字提示（2027-01-01 起发件人叫 chris、
+            # 以 -voice 结尾的都不当真人：from 是写入方自填的）
+            _publish_line(line, _seg_id("ccn"), source="inbox", atts=atts)
         else:
             line = f"🎤 飞书语音：{text}" if msg.metadata.get("voice") else f"💬 飞书：{text}"
             seg = _seg_id("ccu")

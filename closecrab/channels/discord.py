@@ -669,6 +669,12 @@ class DiscordChannel(Channel):
         except Exception as e:  # noqa: BLE001
             log.warning(f"inbox {kind} 同步到其他通道失败（不影响处理）: {e}")
 
+    @staticmethod
+    def _inbox_task_content(from_bot: str, instruction: str) -> str:
+        """inbox 派活交给模型时的正文：跟 host `_execute_task` 同一个来源头。"""
+        sender_tag = f"Inbox · {from_bot}" if from_bot else "Inbox"
+        return f"[channel: text]\n[from: {sender_tag}]\n{instruction}"
+
     _inbox_processing: set | None = None  # doc_ids currently being processed
 
     async def _on_inbox_message(self, from_bot: str, instruction: str, doc_id: str, task_id: str = ""):
@@ -787,64 +793,40 @@ class DiscordChannel(Channel):
                 self._inbox.mark_done(doc_id, "❌ 无可用的会话")
             return
 
-        # 语音助手（`<bot>-voice`）经 inbox 发来的急停口令：跟直接打字急停
-        # 一样，抢在 worker.send 之前处理。别的 bot 发「停止」不触发。
-        # 见 closecrab/core/stop_commands.py（跟 feishu 的 _try_inbox_stop 同一套）。
-        from ..core import stop_commands
+        # inbox 不能急停（2027-01-01 起，任何发件人都不行）：from 是写入方自填的，
+        # 以前认的 `<bot>-voice` 谁都能冒充。真人急停直接在 Discord / 飞书 / App 里说。
 
-        def _cancel_pending():
-            pending = self._pending_input.get(user_key)
-            if pending and not pending.done():
-                pending.cancel()
+        async def reply_fn(text: str):
+            await self._send_long(target_channel, text)
 
-        stop_reply = await stop_commands.try_handle(
-            self._core, user_key, instruction,
-            from_bot=from_bot, bot_name=self._bot_name,
-            cancel_pending=_cancel_pending,
-        )
-        if stop_reply is not None:
-            if self._inbox:
-                self._inbox.mark_done(doc_id, f"stop: {stop_reply}")
-            try:
-                await target_channel.send(f"🎙️ {instruction}\n{stop_reply}")
-            except Exception as e:
-                log.warning(f"inbox stop reply failed: {e}")
-            await self._fanout(
-                "notice", f"🎙️ {instruction}\n{stop_reply}", sender=from_bot, origin="voice")
-            self._inbox_processing.discard(doc_id)
-            return
-
-        worker = await self._core._get_or_create_worker(user_key)
-
+        result = None
         try:
             await self._send_long(target_channel, f"📨 **{from_bot}** 派活：{instruction[:200]}")
             # inbox 回合对所有通道对等显示（2026-12-10）：收到的指令、回复同时扇出到 App。
             # inbox 里没有真人：发件人叫 chris 也照 bot 显示（from 是写入方自填的）
             await self._fanout(
                 "incoming", instruction, sender=from_bot, origin="inbox", human=False)
-            result = await worker.send(
-                instruction,
-                on_input_needed=self._make_input_callback(target_channel, user_key, is_inbox=True),
+            # 跟 host `_execute_task` 一样：贴 `[from: Inbox · <sender>]` 来源头、走 BotCore.handle_message。
+            # 来源头让模型分得清这是 bot 派来的活不是主人说的，BotCore 也靠它判 is_inbox_turn
+            # （只显示不念、不清主人没答的举手）；走 handle_message 才排 per-user lock（不跟主人
+            # 正在跑的那一轮并发写同一个 worker），`<send-file>` 等标签和对话日志也由它统一处理。
+            msg = UnifiedMessage(
+                channel_type="discord",
+                user_id=user_key,
+                content=self._inbox_task_content(from_bot, instruction),
+                reply=reply_fn,
+                metadata={
+                    "channel_id": str(getattr(target_channel, "id", "") or ""),
+                    "on_input_needed": self._make_input_callback(target_channel, user_key, is_inbox=True),
+                },
             )
-            result = self._core.dispatch_send_files(result, user_key) if result else result
+            result = await self._core.handle_message(msg)
             if result:
-                await self._send_long(target_channel, result)
-                await self._fanout("reply", result, origin="inbox")
+                await reply_fn(str(result))
+                await self._fanout("reply", str(result), origin="inbox")
         except Exception as e:
             log.error(f"Inbox task execution error: {e}", exc_info=True)
             result = f"error: {e}"
-
-        # 写对话日志到 Firestore（inbox 消息不经过 handle_message，需要单独写）
-        if self._core._db:
-            try:
-                await self._core._log_conversation(
-                    user_message=f"[inbox from {from_bot}] {instruction}",
-                    assistant_response=result or "",
-                    session_id=worker.session_id,
-                    source="inbox",
-                )
-            except Exception as e:
-                log.warning(f"Inbox log failed: {e}")
 
         result_summary = (result or "已完成")[:2000]
 

@@ -119,15 +119,16 @@ def test_livekit_show_external_rendering(lk_lines):
     async def go():
         await ch.show_external("k", "incoming", "帮我查天气", sender="tommy", origin="inbox")
         await ch.show_external("k", "incoming", "今晚几点开会", sender="chris", origin="inbox", human=True)
-        await ch.show_external("k", "incoming", "暂停一下", sender="jarvis-voice", origin="voice", human=True)
+        await ch.show_external("k", "incoming", "暂停一下", sender="jarvis-voice", origin="inbox")
         await ch.show_external("k", "reply", "[casually] 晴", origin="inbox")
         await ch.show_external("k", "notice", "⏳ tommy 进度 1", origin="inbox")
         await ch.show_external("k", "incoming", "长" * 2000, sender="tommy", origin="inbox")
     asyncio.run(go())
     (l1, s1, o1), (l2, s2, o2), (l3, s3, o3), (l4, s4, o4), (l5, s5, o5), (l6, _, _) = lk_lines
     assert l1 == "📨 tommy：帮我查天气" and s1.startswith("ccn-") and o1 == "inbox"
-    assert l2 == "📨 chris：今晚几点开会" and s2.startswith("ccu-") and o2 == "inbox"
-    assert l3 == "🎙️ 暂停一下" and s3.startswith("ccu-") and o3 == "voice"
+    # inbox 来的一律灰字：就算调用方带了 human=True 也不画成主人说的（2027-01-01 起）
+    assert l2 == "📨 chris：今晚几点开会" and s2.startswith("ccn-") and o2 == "inbox"
+    assert l3 == "📨 jarvis-voice：暂停一下" and s3.startswith("ccn-") and o3 == "inbox"
     assert l4 == "晴" and s4.startswith("ccm-") and o4 == "inbox"
     assert l5 == "⏳ tommy 进度 1" and s5.startswith("ccn-") and o5 == "inbox"
     assert len(l6) < 600 and l6.endswith("…")
@@ -336,32 +337,37 @@ def test_multi_phase_notices_and_done_turn(env, lk_lines):
     assert len(env.handled) == 1                     # 只有 done 触发一轮
 
 
-def test_voice_assistant_handoff_still_spoken_with_player(lk_lines):
-    """语音助手（`<bot>-voice`）转交的是真人用嘴说的：照常念，不算收件箱轮。"""
+@pytest.mark.parametrize("sender", ["jarvis-voice", "Jarvis-Voice", "hulk-voice"])
+def test_voice_suffix_sender_is_a_plain_bot_turn(sender, lk_lines):
+    """`<bot>-voice` 不再当「语音助手替真人转交」（2027-01-01，from 可冒充）：
+    贴 Inbox 来源头、只显示不念、灰字，回执照常写回。"""
     e = Env(route="player")
     try:
-        e.inbox("jarvis-voice", "帮我看下明天天气")
-        assert e.wait(lambda: e.vc.said)
-        assert e.handled[0].content.startswith("[channel: voice]\n[from: 语音频道]")
+        e.inbox(sender, "帮我看下明天天气")
+        assert e.wait(lambda: len(lk_lines) >= 2)
+        e.settle()
+        assert e.handled[0].content.startswith(f"[channel: text]\n[from: Inbox · {sender}]")
+        assert e.vc.said == []                                   # 进了播放器也不念
+        assert _kinds(lk_lines)[:2] == ["ccn", "ccm"]
+        assert lk_lines[0][0] == f"📨 {sender}：帮我看下明天天气" and lk_lines[0][2] == "inbox"
+        assert e.feishu._inbox.sent                              # 回执照常发（以前 -voice 不发）
     finally:
         e.close()
 
 
-def test_voice_assistant_handoff_shows_as_user(env, lk_lines):
-    env.inbox("jarvis-voice", "帮我看下明天天气")
-    assert env.wait(lambda: len(lk_lines) >= 2)
-    env.settle()
-    assert _kinds(lk_lines) == ["ccu", "ccm"]
-    assert lk_lines[0][0] == "🎙️ 帮我看下明天天气" and lk_lines[0][2] == "voice"
+def test_voice_suffix_stop_does_not_interrupt(env, lk_lines):
+    """inbox 里的「停止」（哪怕发件人是 `<本bot>-voice`）不急停，照常交给模型。"""
+    calls = []
 
-
-def test_voice_stop_shown_as_notice(env, lk_lines):
     async def _interrupt(uk):
+        calls.append(uk)
         return True
     env.core.interrupt_worker = _interrupt
     env.inbox("jarvis-voice", "停止")
+    assert env.wait(lambda: env.handled)
     env.settle()
-    assert len(lk_lines) == 1 and lk_lines[0][1].startswith("ccn-") and lk_lines[0][0].startswith("🎙️ 停止")
+    assert calls == []
+    assert env.handled[0].content.endswith("[from: Inbox · jarvis-voice]\n停止")
 
 
 def test_fanout_failure_does_not_break_inbox(env, lk_lines):
@@ -391,6 +397,8 @@ def test_discord_inbox_task_fans_out(lk_lines):
         async def send(self, text):
             self.sent.append(text)
 
+    handled = []
+
     async def go():
         core = _core()
         core._db = None
@@ -398,6 +406,11 @@ def test_discord_inbox_task_fans_out(lk_lines):
         async def _w(uk):
             return FakeWorker()
         core._get_or_create_worker = _w
+
+        async def _hm(msg):           # inbox 派活走 BotCore.handle_message（跟 host 一样）
+            handled.append(msg)
+            return "好的，明天晴"
+        core.handle_message = _hm
         dc = D.DiscordChannel.__new__(D.DiscordChannel)
         dc._core, dc._inbox, dc._bot_name = core, None, "jarvis"
         dc._user_channels = {"123": DMChan()}
@@ -417,6 +430,12 @@ def test_discord_inbox_task_fans_out(lk_lines):
         return sent
     sent = asyncio.run(go())
     assert any("派活" in t for t in sent)
+    # 来源头跟 host `_execute_task` 一致 ⇒ is_inbox_turn 认得（只显示不念）
+    from closecrab.core.speech import is_inbox_turn
+    assert len(handled) == 1
+    assert handled[0].content == "[channel: text]\n[from: Inbox · tommy]\n帮我查天气"
+    assert handled[0].channel_type == "discord" and is_inbox_turn(handled[0])
+    assert "好的，明天晴" in sent
     kinds = _kinds(lk_lines)
     assert kinds[:2] == ["ccn", "ccm"] and lk_lines[0][0] == "📨 tommy：帮我查天气"
     assert lk_lines[1][0] == "好的，明天晴"
@@ -439,6 +458,7 @@ def test_discord_inbox_restart_rejected_and_chris_is_a_bot(lk_lines):
             pass
 
     closed = []
+    handled = []
 
     class FakeBot:
         async def close(self):
@@ -451,6 +471,11 @@ def test_discord_inbox_restart_rejected_and_chris_is_a_bot(lk_lines):
         async def _w(uk):
             return FakeWorker()
         core._get_or_create_worker = _w
+
+        async def _hm(msg):
+            handled.append(msg)
+            return "收到"
+        core.handle_message = _hm
         dc = D.DiscordChannel.__new__(D.DiscordChannel)
         inbox = FakeInbox()
         dc._core, dc._inbox, dc._bot_name, dc._bot = core, inbox, "jarvis", FakeBot()
@@ -472,6 +497,8 @@ def test_discord_inbox_restart_rejected_and_chris_is_a_bot(lk_lines):
     dc, inbox = asyncio.run(go())
     assert closed == [] and dc._restart_requested is False
     assert inbox.done[0][0] == "doc1" and "rejected" in inbox.done[0][1]
+    # 重启那条没交给模型；自称 chris 的贴 Inbox 来源头，不当主人
+    assert [m.content for m in handled] == ["[channel: text]\n[from: Inbox · chris]\n今晚几点开会"]
     assert "doc1" not in dc._inbox_processing
     assert _kinds(lk_lines)[0] == "ccn" and lk_lines[0][0] == "📨 chris：今晚几点开会"
 
