@@ -64,7 +64,22 @@ def _get_bot_tenant_token(bot_name: str) -> str:
     resp.raise_for_status()
     return resp.json()["tenant_access_token"]
 
-CHRIS_OPEN_ID = "[REDACTED]a6d7cec10d3c45e8d3e4eda4"
+def _user_open_id(data: dict) -> str:
+    """本人的飞书 open_id（不写死在公开仓库里）。
+
+    顺序：环境变量 FEISHU_USER_OPEN_ID → token 文件里的 open_id 字段 →
+    用 user_access_token 调 authen/v1/user_info 现查（注意 open_id 按应用区分，
+    现查得到的是 OAuth 那个应用下的 id）。
+    """
+    oid = os.environ.get("FEISHU_USER_OPEN_ID", "").strip() or str(data.get("open_id") or "").strip()
+    if oid:
+        return oid
+    resp = requests.get("https://open.feishu.cn/open-apis/authen/v1/user_info",
+                        headers={"Authorization": f"Bearer {data['access_token']}"}, timeout=10)
+    oid = (resp.json().get("data") or {}).get("open_id", "")
+    if not oid:
+        sys.exit("不知道本人的 open_id：设 FEISHU_USER_OPEN_ID")
+    return oid
 
 def resolve_chat_id(data: dict, bot_name: str) -> str:
     cached = data.get("chat_ids", {}).get(bot_name)
@@ -82,6 +97,7 @@ def resolve_chat_id(data: dict, bot_name: str) -> str:
             print(f"Resolved {bot_name} → {cid} (from user_chats.json)", file=sys.stderr)
             return cid
     bot_token = _get_bot_tenant_token(bot_name)
+    user_open_id = _user_open_id(data)
     page_token = ""
     while True:
         params = {"page_size": 100}
@@ -102,7 +118,7 @@ def resolve_chat_id(data: dict, bot_name: str) -> str:
                     params={"member_id_type": "open_id", "page_size": 10}, timeout=10)
                 mr = members_resp.json()
                 member_ids = [m.get("member_id") for m in mr.get("data", {}).get("items", [])]
-                if CHRIS_OPEN_ID in member_ids:
+                if user_open_id in member_ids:
                     data.setdefault("chat_ids", {})[bot_name] = chat_id
                     save_token(data)
                     print(f"Resolved {bot_name} → {chat_id}", file=sys.stderr)
@@ -113,7 +129,7 @@ def resolve_chat_id(data: dict, bot_name: str) -> str:
     # Fallback: 用 bot tenant token 主动创建/获取 p2p chat
     resp = requests.post("https://open.feishu.cn/open-apis/im/v1/chats?set_bot_manager=false",
                          headers={"Authorization": f"Bearer {bot_token}", "Content-Type": "application/json"},
-                         json={"chat_mode": "p2p", "user_id_list": [CHRIS_OPEN_ID], "user_id_type": "open_id"},
+                         json={"chat_mode": "p2p", "user_id_list": [user_open_id], "user_id_type": "open_id"},
                          timeout=10)
     r = resp.json()
     if r.get("code") == 0:

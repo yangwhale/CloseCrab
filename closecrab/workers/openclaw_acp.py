@@ -1944,7 +1944,7 @@ class OpenClawWorker(Worker):
         """
         home = Path.home()
         memory_target = (
-            home / ".claude" / "projects" / "-home-chrisya" / "memory"
+            home / ".claude" / "projects" / str(home).replace("/", "-") / "memory"
         )
         if not memory_target.is_dir():
             return

@@ -62,9 +62,9 @@ sudo mkdir -p /mnt/lustre
 sudo mount -t lustre <IP>@tcp:/<FILESYSTEM> /mnt/lustre
 ```
 
-**示例（已知实例 [REDACTED]）:**
+**示例:**
 ```bash
-sudo mount -t lustre 172.25.0.3@tcp:/lfs /mnt/lustre
+sudo mount -t lustre <MGS_IP>@tcp:/lfs /mnt/lustre
 ```
 
 验证挂载:

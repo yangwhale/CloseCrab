@@ -22,7 +22,7 @@
 set -euo pipefail
 
 OPENCLAW_CFG="${HOME}/.openclaw/openclaw.json"
-MEMORY_TARGET="${HOME}/.claude/projects/-home-chrisya/memory"
+MEMORY_TARGET="${HOME}/.claude/projects/${HOME//\//-}/memory"
 
 if [[ ! -f "$OPENCLAW_CFG" ]]; then
     echo "ERROR: OpenClaw config not found at $OPENCLAW_CFG" >&2

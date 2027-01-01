@@ -39,7 +39,7 @@ HOME = Path(os.path.expanduser("~"))
 CLAUDE_JSON = HOME / ".claude.json"
 SETTINGS_JSON = HOME / ".claude" / "settings.json"
 SKILLS_DIR = HOME / ".claude" / "skills"
-MEMORY_DIR = HOME / ".claude" / "projects" / "-home-chrisya" / "memory"
+MEMORY_DIR = HOME / ".claude" / "projects" / str(HOME).replace("/", "-") / "memory"
 PLUGINS_DIR = HOME / ".claude" / "plugins" / "data"
 
 

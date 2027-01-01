@@ -6,7 +6,7 @@
 #   本脚本       → 调 feishu-notify.py 直发 → 只是往聊天窗口贴一行字
 #
 # 用法（挂系统 crontab）:
-#   * * * * * [REDACTED]/CloseCrab/scripts/log-watch-notify.sh <日志路径> <grep正则> <状态文件> [前缀]
+#   * * * * * $HOME/CloseCrab/scripts/log-watch-notify.sh <日志路径> <grep正则> <状态文件> [前缀]
 #
 # 例:
 #   * * * * * .../log-watch-notify.sh /tmp/isl.log '^ISL=' /tmp/.isl.seen 'ISL扫描'
@@ -28,6 +28,6 @@ SEEN=$(cat "$STATE" 2>/dev/null || echo 0)
 NEWLINES=$(grep -E "$PAT" "$LOG" | tail -n $((NOW - SEEN)))
 echo "$NOW" > "$STATE"
 # 同 agent-watch.sh：显式传身份，别用默认值冒名。
-python3 [REDACTED]/CloseCrab/scripts/feishu-notify.py \
+python3 "$HOME/CloseCrab/scripts/feishu-notify.py" \
   --bot "$BOT_NAME" "[$PREFIX] $(date '+%H:%M')
 $NEWLINES" >/dev/null 2>&1

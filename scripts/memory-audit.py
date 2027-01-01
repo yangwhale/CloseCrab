@@ -40,8 +40,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 HOME = Path(os.path.expanduser("~"))
-MEM_DIR = HOME / ".claude" / "projects" / "-home-chrisya" / "memory"
-JSONL_DIR = HOME / ".claude" / "projects" / "-home-chrisya"
+JSONL_DIR = HOME / ".claude" / "projects" / str(HOME).replace("/", "-")
+MEM_DIR = JSONL_DIR / "memory"
 MEMORY_MD = MEM_DIR / "MEMORY.md"
 MEMORY_ARCHIVE_MD = MEM_DIR / "MEMORY-archive.md"
 SHARED_DIR = MEM_DIR / "shared"

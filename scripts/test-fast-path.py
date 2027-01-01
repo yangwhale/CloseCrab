@@ -24,12 +24,13 @@ Exit codes:
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 
-LOG_TEMPLATE = "[REDACTED]/.claude/closecrab/{bot}/bot.log"
+LOG_TEMPLATE = os.path.expanduser("~/.claude/closecrab/{bot}/bot.log")
 
 # Matches "2026-05-20 00:23:49,700 [bunny] [INFO] closecrab.workers.claude_code: Control request for ExitPlanMode, request_id=...,"
 RE_REQ = re.compile(

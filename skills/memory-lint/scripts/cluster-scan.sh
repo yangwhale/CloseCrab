@@ -9,7 +9,7 @@ set -e
 MIN_FILES="${1:-3}"
 [[ "$1" == "--min-files" ]] && MIN_FILES="$2"
 
-MEM_DIR="$HOME/.claude/projects/-home-chrisya/memory"
+MEM_DIR="$HOME/.claude/projects/${HOME//\//-}/memory"
 cd "$MEM_DIR"
 
 echo "=== 主题集群分布 (按文件数倒序) ==="

@@ -127,7 +127,7 @@ ssh b1 "tmux capture-pane -p -J -t training -S -100"
 
 ```bash
 # 在多台机器上同时启动（配合 parallel-ssh skill）
-HOSTS="10.8.0.32 10.8.0.33 10.8.0.34"
+HOSTS="10.0.0.11 10.0.0.12 10.0.0.13"   # 示例
 for host in $HOSTS; do
   ssh $host "tmux new-session -d -s node && tmux send-keys -t node 'python worker.py' Enter" &
 done
