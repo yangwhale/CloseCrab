@@ -201,7 +201,7 @@ stop_comp() {  # stop_comp <component> [秒]
     p="$(pid_of "$1")"
     if [ -n "$p" ]; then
         stop_pid "$p" "$1" "${2:-15}"
-        info "$1 已停（pid $p）"
+        info "$1 已停（pid ${p}）"
     fi
     rm -f "$RUN/$1.pid"
 }
@@ -314,23 +314,25 @@ do_check() {
     agy="$(find_agy)"
     if [ -n "$agy" ] && [ -x "$agy" ]; then
         pass "1  Antigravity 装了：$agy"
-        local tok=""
+        local tok="" d
         for d in antigravity antigravity-cli; do
             [ -f "$HOME/.gemini/$d/antigravity-oauth-token-unified" ] && tok="$d"
         done
-        if [ -z "$tok" ]; then
-            fail "2  Antigravity 没登录（~/.gemini/antigravity*/ 下没有登录凭据）" "$agy login"
-        else
-            local tdir out
-            tdir="$(mktemp -d)"
-            out="$(cd "$tdir" && "$agy" -p "只回复两个字母 OK，不要别的" --print-timeout 120s \
-                    --disable-slash-commands 2>&1 </dev/null | tail -5)"
-            rm -rf "$tdir"
-            if echo "$out" | grep -Eqi '^[[:space:]]*\**OK\**[.。!！]?[[:space:]]*$'; then
-                pass "2  Antigravity 登录了，真问一句回来了（凭据在 ~/.gemini/$tok）"
+        local tdir out
+        tdir="$(mktemp -d)"
+        out="$(cd "$tdir" && "$agy" -p "只回复两个字母 OK，不要别的" --print-timeout 120s \
+                --disable-slash-commands 2>&1 </dev/null | tail -5)"
+        rm -rf "$tdir"
+        if echo "$out" | grep -Eqi '^[[:space:]]*\**OK\**[.。!！]?[[:space:]]*$'; then
+            if [ -n "$tok" ]; then
+                pass "2  Antigravity 登录了，真问一句回来了（凭据在 ~/.gemini/${tok}）"
             else
-                fail "2  Antigravity 有凭据但提问没回来：$(echo "$out" | tr '\n' ' ' | cut -c1-200)" "$agy login（重新登录）"
+                pass "2  Antigravity 登录了，真问一句回来了（默认凭据）"
             fi
+        elif [ -z "$tok" ]; then
+            fail "2  Antigravity 没登录（~/.gemini/antigravity*/ 下无 token 文件且提问失败：$(echo "$out" | tr '\n' ' ' | cut -c1-160)）" "$agy login"
+        else
+            fail "2  Antigravity 有凭据但提问没回来：$(echo "$out" | tr '\n' ' ' | cut -c1-200)" "$agy login（重新登录）"
         fi
     else
         fail "1  Antigravity 没装（PATH 和 ~/.local/bin 里都没有 agy）" "按 Antigravity CLI 官方安装脚本装"
@@ -364,13 +366,13 @@ do_check() {
         qp="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("quota_project_id",""), d.get("type",""))' "$adcf" 2>/dev/null || true)"
         local qproj="${qp% *}" qtype="${qp##* }"
         if [ "$qtype" = "service_account" ]; then
-            pass "4  计费项目 $vproj（ADC 是服务账号，不看 quota project）"
+            pass "4  计费项目 ${vproj}（ADC 是服务账号，不看 quota project）"
         elif [ "$qproj" = "$vproj" ]; then
-            pass "4  计费项目 $vproj，ADC 的 quota project 一致"
+            pass "4  计费项目 ${vproj}，ADC 的 quota project 一致"
         elif [ -z "$qproj" ]; then
-            warn "4  计费项目 $vproj，但 ADC 没设 quota project" "gcloud auth application-default set-quota-project $vproj"
+            warn "4  计费项目 ${vproj}，但 ADC 没设 quota project" "gcloud auth application-default set-quota-project $vproj"
         else
-            fail "4  计费项目 $vproj 跟 ADC 的 quota project（$qproj）不一致" "gcloud auth application-default set-quota-project $vproj"
+            fail "4  计费项目 $vproj 跟 ADC 的 quota project（${qproj}）不一致" "gcloud auth application-default set-quota-project $vproj"
         fi
     fi
 
@@ -425,7 +427,7 @@ except Exception: print("0\t没有输出（脚本崩了？单独跑 scripts/loca
         local major
         major="$(echo "$jv" | head -1 | sed -E 's/.*version "([0-9]+).*/\1/')"
         if [ -n "$major" ] && [ "$major" -ge 11 ] 2>/dev/null; then
-            pass "8  Java 能跑：$java（$major）"
+            pass "8  Java 能跑：${java}（${major}）"
         else
             fail "8  Java 版本太老：$(echo "$jv" | head -1)" "装 JDK 21（macOS：brew install openjdk@21）"
         fi
@@ -436,12 +438,12 @@ except Exception: print("0\t没有输出（脚本崩了？单独跑 scripts/loca
     # 9  模拟器 jar
     if [ -f "$EMU_JAR" ]; then
         if [ "$(sha256_of "$EMU_JAR")" = "$EMU_SHA256" ]; then
-            pass "9  Firestore 模拟器 jar 在（v$EMU_VERSION，sha256 对）"
+            pass "9  Firestore 模拟器 jar 在（v${EMU_VERSION}，sha256 对）"
         else
             fail "9  模拟器 jar 校验不对：$EMU_JAR" "删掉它再跑 scripts/local-stack.sh setup"
         fi
     else
-        fail "9  Firestore 模拟器 jar 没下载（$EMU_JAR）" "scripts/local-stack.sh setup"
+        fail "9  Firestore 模拟器 jar 没下载（${EMU_JAR}）" "scripts/local-stack.sh setup"
     fi
 
     # 10  LiveKit
@@ -488,7 +490,7 @@ PY
         fp="${LOCAL_STACK_FS_PORT:-$fp}"; tp="${LOCAL_STACK_TOKEN_PORT:-$tp}"
     fi
     if [ $own = 1 ]; then
-        pass "12 端口：本套正在跑，占着 tcp/$sp udp/$su（SFU）、$fp（模拟器）、$tp（签票）"
+        pass "12 端口：本套正在跑，占着 tcp/$sp udp/${su}（SFU）、${fp}（模拟器）、${tp}（签票）"
     else
         local busy=""
         port_busy tcp "$sp" && busy="$busy tcp/$sp"
@@ -496,7 +498,7 @@ PY
         port_busy tcp "$fp" && busy="$busy tcp/$fp"
         port_busy tcp "$tp" && busy="$busy tcp/$tp"
         if [ -z "$busy" ]; then
-            pass "12 端口空着：tcp/$sp udp/$su（SFU）、$fp（模拟器）、$tp（签票）"
+            pass "12 端口空着：tcp/$sp udp/${su}（SFU）、${fp}（模拟器）、${tp}（签票）"
         else
             fail "12 端口被占：$busy" "关掉占用的进程（lsof -i :<端口>），或第一次 up 前用 LOCAL_STACK_*_PORT 换端口（见文档）"
         fi
@@ -504,7 +506,7 @@ PY
 
     # 名字跟本机已有 bot 重名（不算编号项，有就是 ❌）
     if [ -n "$name" ] && [ -d "$HOME/.claude/closecrab/$name" ] && [ ! -f "$HOME/.claude/closecrab/$name/.local-stack" ]; then
-        fail "   名字「$name」跟本机已有的 bot 重名（~/.claude/closecrab/$name 不是本地一键版建的）" "换一个 --name"
+        fail "   名字「${name}」跟本机已有的 bot 重名（~/.claude/closecrab/$name 不是本地一键版建的）" "换一个 --name"
     fi
 
     # 13  App
@@ -527,7 +529,7 @@ do_setup() {
         echo "$OK 模拟器 jar 已在：$EMU_JAR"
         return 0
     fi
-    echo "下载 $EMU_URL（约 130 MB）..."
+    echo "下载 ${EMU_URL}（约 130 MB）..."
     curl -fL --progress-bar -o "$EMU_JAR.part" "$EMU_URL" || die "下载失败"
     [ "$(sha256_of "$EMU_JAR.part")" = "$EMU_SHA256" ] || { rm -f "$EMU_JAR.part"; die "sha256 不对，已删除"; }
     mv "$EMU_JAR.part" "$EMU_JAR"
@@ -553,12 +555,12 @@ do_up() {
         local cur
         cur="$(cat "$ROOT/current")"
         if [ -f "$ROOT/$cur/run/firestore.pid" ] && kill -0 "$(cat "$ROOT/$cur/run/firestore.pid")" 2>/dev/null; then
-            die "另一套「$cur」正在跑，先 scripts/local-stack.sh down"
+            die "另一套「${cur}」正在跑，先 scripts/local-stack.sh down"
         fi
     fi
     set_paths "$name"
     if [ -f "$STACK_ENV" ] && load_stack_env && alive firestore; then
-        echo "「$NAME」已经在跑了："
+        echo "「${NAME}」已经在跑了："
         do_status
         return 0
     fi
@@ -575,21 +577,21 @@ do_up() {
     [ -n "$lk" ] || die "找不到 livekit-server"
     [ -f "$EMU_JAR" ] || die "模拟器 jar 没下载：scripts/local-stack.sh setup"
 
-    echo "启动「$NAME」（数据 $DIR）"
+    echo "启动「${NAME}」（数据 ${DIR}）"
 
     # ① Firestore 模拟器
     local seed_args=()
     local meta="$EXPORT_DIR/firestore_export/firestore_export.overall_export_metadata"
     if [ -f "$meta" ]; then
         seed_args=(--seed_from_export "$meta")
-        info "模拟器：从上次存档读回（$EXPORT_DIR）"
+        info "模拟器：从上次存档读回（${EXPORT_DIR}）"
     fi
     spawn firestore "$java" -Xmx512m -XX:+IgnoreUnrecognizedVMOptions -Duser.language=en \
         -jar "$EMU_JAR" --host 127.0.0.1 --port "$FS_PORT" --project_id "$FS_PROJECT" \
         ${seed_args[@]+"${seed_args[@]}"}
     wait_http "http://127.0.0.1:$FS_PORT/" 60 firestore \
         || { tail -20 "$LOGS/firestore.log"; down_all; die "Firestore 模拟器没起来（日志 $LOGS/firestore.log）"; }
-    info "$OK Firestore 模拟器 127.0.0.1:$FS_PORT（project $FS_PROJECT）"
+    info "$OK Firestore 模拟器 127.0.0.1:${FS_PORT}（project ${FS_PROJECT}）"
 
     # ② 种子
     if ! ( cd "$REPO" && FIRESTORE_EMULATOR_HOST="127.0.0.1:$FS_PORT" FIRESTORE_PROJECT="$FS_PROJECT" \
@@ -598,7 +600,7 @@ do_up() {
                 --livekit-url "ws://127.0.0.1:$SFU_PORT" --api-key "$LK_API_KEY" ) >>"$LOGS/seed.log" 2>&1; then
         tail -20 "$LOGS/seed.log"; down_all; die "写种子数据失败（$LOGS/seed.log）"
     fi
-    info "$OK 种子数据（bots/$NAME、config/livekit、config/global、rooms/$ROOM）"
+    info "$OK 种子数据（bots/${NAME}、config/livekit、config/global、rooms/${ROOM}）"
 
     # ③ SFU：--dev（回环、开发日志格式）但**不用开发模式那对人人都知道的 devkey/secret** ——
     #    那对密钥谁都能拿来自己签票，任何网页都能经 ws://127.0.0.1 进房间给 agent 下指令。
@@ -610,13 +612,13 @@ do_up() {
             "$SFU_PORT" "$SFU_UDP_PORT")"
     wait_http "http://127.0.0.1:$SFU_PORT/" 30 sfu \
         || { tail -20 "$LOGS/sfu.log"; down_all; die "LiveKit SFU 没起来（$LOGS/sfu.log）"; }
-    info "$OK LiveKit SFU ws://127.0.0.1:$SFU_PORT（媒体 udp $SFU_UDP_PORT，只走回环）"
+    info "$OK LiveKit SFU ws://127.0.0.1:${SFU_PORT}（媒体 udp ${SFU_UDP_PORT}，只走回环）"
 
     # ④ 签票服务
     spawn token /bin/sh -c "set -a; . '$TOKEN_ENV'; set +a; exec python3 '$REPO/infra/native-token/token_server.py'"
     wait_http "http://127.0.0.1:$TOKEN_PORT/healthz" 20 token \
         || { tail -20 "$LOGS/token.log"; down_all; die "签票服务没起来（$LOGS/token.log）"; }
-    info "$OK 签票服务 http://127.0.0.1:$TOKEN_PORT（发现接口 /api/local/info）"
+    info "$OK 签票服务 http://127.0.0.1:${TOKEN_PORT}（发现接口 /api/local/info）"
 
     # ⑤ 定时存档
     spawn saver "$0" _saver "$NAME"
@@ -624,10 +626,10 @@ do_up() {
 
     # ⑥ bot（run.sh，带本地模式环境）
     if [ -z "$(find_agy)" ]; then
-        echo "$WARN没有 agy，bot 不启动；SFU / 模拟器 / 签票照常在跑"
+        echo "${WARN}没有 agy，bot 不启动；SFU / 模拟器 / 签票照常在跑"
     else
         CLOSECRAB_LOCAL_ENV_FILE="$BOT_ENV" spawn bot "$REPO/run.sh" "$NAME"
-        info "$OK bot「$NAME」已拉起（run.sh pid $(pid_of bot)，日志 $STATE_DIR/bot.log）"
+        info "$OK bot「${NAME}」已拉起（run.sh pid $(pid_of bot)，日志 $STATE_DIR/bot.log）"
     fi
     echo
     echo "App：打开 Mac 版 CloseCrab，它会探测 http://127.0.0.1:$TOKEN_PORT/api/local/info"
@@ -679,7 +681,7 @@ do_down() {
     [ -n "$name" ] || die "没有在跑的本地套件（~/.closecrab-local/current 不存在）"
     set_paths "$name"
     load_stack_env || die "没有 $STACK_ENV"
-    echo "停止「$NAME」"
+    echo "停止「${NAME}」"
     down_all
     echo "$OK 已全部停掉，数据留在 $DIR"
 }
@@ -694,7 +696,7 @@ do_status() {
         set_paths "$name"
         load_stack_env || { echo "没有 $STACK_ENV"; return 1; }
     fi
-    echo "本地套件「$NAME」  数据 $DIR"
+    echo "本地套件「${NAME}」  数据 $DIR"
     local comp port
     for comp in firestore sfu token saver bot; do
         case $comp in
@@ -762,5 +764,5 @@ case "$cmd" in
         saver_loop ;;
     ""|-h|--help|help)
         sed -n '16,26p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) die "不认识的命令：$cmd（scripts/local-stack.sh --help）" ;;
+    *) die "不认识的命令：${cmd}（scripts/local-stack.sh --help）" ;;
 esac
