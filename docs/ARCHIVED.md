@@ -33,6 +33,7 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 
 下面两项按方向应当归档，但它们跟统一播放器 / LiveKit 共用的代码缠在一起，**这次没移除**。
 要做需要改共用代码，建议白天单独做、带着实机 LiveKit 语音回归。
+完整改法（含网页 `/voice` 通话、数字人两项）、风险和跟搬家的先后顺序见 [`architecture.md`](architecture.md) 第四节。
 
 ### Zello 对讲 ＋ HLS 直播
 
