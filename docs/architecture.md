@@ -1,6 +1,6 @@
 # CloseCrab 代码结构：现状、目标结构与搬家方案
 
-> 状态：**设计稿**（2027-01-01）。这份文档只做设计，没有搬任何代码。
+> 状态：设计稿（2027-01-01）；**第 0～6 批已执行**（2027-01-02，`night/e2-move`，记录见第九节）。第 7、8 批、四个归档、第 9 批未做。
 > 执行前提：「测试挪进 `tests/`」和「源码异常处理」这两个分支已经合并。执行的人照第六节分批做，
 > 每批做完回来在第九节打勾、把实际情况写进去。
 >
@@ -675,6 +675,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 - **接 CI 的做法**（第 0 批做）：在 `.github/workflows/ci.yml` 加一个 job 跑 `layers` 和 `check-imports`，先**只报告**
   （`continue-on-error: true`）。第 6 批做完以后生成 `docs/architecture-baseline.txt`，改成 `--baseline … --strict`，
   从那以后新增的反向依赖会让 CI 变红。第 9 批每消掉一条就删掉基线里的一行。改完 CI 要同步改 `docs/ci.md` 那张表。
+- **现状（第 6 批后）**：基线已生成，目前是空的 —— 还没搬的 `voice/`、`utils/` 模块不在分层表里（列在「不在分层表里的模块」），不参与校验；R9～R13 要到第 7、8 批把它们搬进 `livekit/`、`playback/` 才会显形，那时把当批确认的违规写进基线。CI 的 `arch` job 已改成挡合并。
 
 预演（`--planned`）目前剩下的违规，按模块对列出，也就是第 9 批和归档要消掉的：
 
@@ -715,13 +716,13 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 
 | 批 | 状态 | commit | 备注 |
 |---|---|---|---|
-| 0 | 完成 | 见 git log（night/e2-move） | `tests/_src.py::source_of`，约 30 个读源码的测试改用它；CI 加 `arch` job（只报告） |
-| 1 | 完成 | 见 git log（night/e2-move） | 按表搬 25 个文件 ＋ 3 个壳。**`inbound_debouncer`、`text_chunking` 留在 `utils/`**：`channels/host/` 要到第 5 批 host 变成包以后才存在（`host.py` 和 `host/` 目录不能并存）。`gbrain_index` 按 tsv 进了 `infra/`（归不归档仍待第八节定）。`speech/stt` 按文件加载同目录的 `chirp_phrases.py`，路径一起改了 |
-| 2 | 完成 | 见 git log（night/e2-move） | 按 3.3.7 做完：`core/playback_intent`（执行那一半先留在 `core/playback_commands`，第 3 批搬）、`core/text_commands`、`core/line_ids`、表情表下沉 `core/reactions`、`infra/feishu_reply_card`（`HostChannel._build_reply_card` 留别名）、`info_scorer.get_client`。R8 的做法：`turn_title.generate` 加 `get_client=`（真要调模型时才取客户端，快速标题命中不建客户端，跟原来一样），BotCore 传 `info_scorer.get_client`；`conftest` 改成桩掉 `info_scorer.get_client`。含 lazy 的大环从 18 个模块降到 9 个，`reactions ⇄ app_react` 小环消失 |
-| 3 | 完成 | 见 git log（night/e2-move） | 按表整文件搬 18 个。文件里原来的模块名（`app_chat_shadow`、`app_audio`…）在 import 处用 `as` 保留，函数体不动。`avatar_link` / `avatar_policy` 没搬（等归档）。按字符串找模块的地方（`sys.modules.get`）指的都是还没搬的 `livekit_out` / `discord_voice_sidecar`，不用改；`test_playback_rpc` 里按源码文本替换的那句 import 跟着改了 |
-| 4 | 完成 | 见 git log（night/e2-move） | `core/bot.py` → `bot/botcore.py`（rename commit）再按 3.3.2 拆成 10 个 mixin；方法体用 AST 比对过，只有相对 import 的写法变了。`bot/__init__.py` **没有**导出 `BotCore`：包里还有 `voice_client` 这类很多地方 lazy import 的轻模块，导出 BotCore 会让它们顺带加载全部 worker；仓库内一律 `from closecrab.bot.botcore import BotCore`。`main.py` 的 `build_system_prompt` 整个函数挪到 `system_prompt.py`（`SAME_LAYER_OK` 登记 `main → system_prompt`）；**给非 Claude worker 注入 MEMORY.md 那一段没挪**：它是 `main()` 里的一段内联代码，挪出去就得新建函数、改函数体，不算纯搬家 |
-| 5 | 完成 | 见 git log（night/e2-move） | 先删三个死方法（单独 commit），再 rename commit（`host.py` → `host/channel.py`，`utils/inbound_debouncer`、`utils/text_chunking` 也在这批搬进 `host/`），再按 3.3.1 拆。跟表的出入：`build_mentioned_*`、`_has_markdown`、`_should_use_card` 原来是类上的静态方法，**留在 `FeishuIOMixin` 里当静态方法**（不改成模块级函数，调用写法 `self._has_markdown(...)` 不用动）；`_inbox_debounce_key` 里写死的 `HostChannel._should_debounce_inbox` 改成 `InboxMixin._should_debounce_inbox`（同文件）。改名 `_voice_progress_updater` → `_register_voice_card`（3.4）。`channels/feishu.py` 兼容壳的 `__getattr__` 改成按顺序在各子模块里找 |
-| 6 | 完成 | 见 git log（night/e2-move） | rename commit 后按 3.3.3 拆成 `channel` ＋ `protocol` / `publish`（模块级）＋ `voice_in` / `files_in` / `rpcs` / `diag`（mixin，`voice_in`、`diag` 也放各自的模块级常量和函数）；`LiveKitChannel` → `AppChannel`。mixin 体内只改了两个名字的写法：被多个文件用、又被测试打补丁的 `_publish_line`、`_app_sender_ok` 写成 `publish.X(...)`（一个补丁点）；其余方法体 AST 比对不变。测试按「补丁打在用这个名字的模块上」改：`voice_in` 用的 `_VOICE_ATTS_WAIT` / `_archive_app_voice` / `archive_voice_corpus` 等补在 `voice_in`。logger 仍是 `closecrab.channels.livekit`；Firestore 配置键 `channels.livekit` 不动 |
+| 0 | 完成 | f4b66fd | `tests/_src.py::source_of`，约 30 个读源码的测试改用它；CI 加 `arch` job（只报告） |
+| 1 | 完成 | 27b71e9（rename）、1f169f3 | 按表搬 25 个文件 ＋ 3 个壳。**`inbound_debouncer`、`text_chunking` 留在 `utils/`**：`channels/host/` 要到第 5 批 host 变成包以后才存在（`host.py` 和 `host/` 目录不能并存）。`gbrain_index` 按 tsv 进了 `infra/`（归不归档仍待第八节定）。`speech/stt` 按文件加载同目录的 `chirp_phrases.py`，路径一起改了 |
+| 2 | 完成 | b871149 | 按 3.3.7 做完：`core/playback_intent`（执行那一半先留在 `core/playback_commands`，第 3 批搬）、`core/text_commands`、`core/line_ids`、表情表下沉 `core/reactions`、`infra/feishu_reply_card`（`HostChannel._build_reply_card` 留别名）、`info_scorer.get_client`。R8 的做法：`turn_title.generate` 加 `get_client=`（真要调模型时才取客户端，快速标题命中不建客户端，跟原来一样），BotCore 传 `info_scorer.get_client`；`conftest` 改成桩掉 `info_scorer.get_client`。含 lazy 的大环从 18 个模块降到 9 个，`reactions ⇄ app_react` 小环消失 |
+| 3 | 完成 | 4a87298（rename）、bb5b77f | 按表整文件搬 18 个。文件里原来的模块名（`app_chat_shadow`、`app_audio`…）在 import 处用 `as` 保留，函数体不动。`avatar_link` / `avatar_policy` 没搬（等归档）。按字符串找模块的地方（`sys.modules.get`）指的都是还没搬的 `livekit_out` / `discord_voice_sidecar`，不用改；`test_playback_rpc` 里按源码文本替换的那句 import 跟着改了 |
+| 4 | 完成 | b43ada3（rename）、8f50a0d、73a6679 | `core/bot.py` → `bot/botcore.py`（rename commit）再按 3.3.2 拆成 10 个 mixin；方法体用 AST 比对过，只有相对 import 的写法变了。`bot/__init__.py` **没有**导出 `BotCore`：包里还有 `voice_client` 这类很多地方 lazy import 的轻模块，导出 BotCore 会让它们顺带加载全部 worker；仓库内一律 `from closecrab.bot.botcore import BotCore`。`main.py` 的 `build_system_prompt` 整个函数挪到 `system_prompt.py`（`SAME_LAYER_OK` 登记 `main → system_prompt`）；**给非 Claude worker 注入 MEMORY.md 那一段没挪**：它是 `main()` 里的一段内联代码，挪出去就得新建函数、改函数体，不算纯搬家 |
+| 5 | 完成 | 0346cfd（删死方法）、ddde113（rename）、564c8e1 | 先删三个死方法（单独 commit），再 rename commit（`host.py` → `host/channel.py`，`utils/inbound_debouncer`、`utils/text_chunking` 也在这批搬进 `host/`），再按 3.3.1 拆。跟表的出入：`build_mentioned_*`、`_has_markdown`、`_should_use_card` 原来是类上的静态方法，**留在 `FeishuIOMixin` 里当静态方法**（不改成模块级函数，调用写法 `self._has_markdown(...)` 不用动）；`_inbox_debounce_key` 里写死的 `HostChannel._should_debounce_inbox` 改成 `InboxMixin._should_debounce_inbox`（同文件）。改名 `_voice_progress_updater` → `_register_voice_card`（3.4）。`channels/feishu.py` 兼容壳的 `__getattr__` 改成按顺序在各子模块里找 |
+| 6 | 完成 | 95814b4（rename）、eca773c ＋ 分层基线 / CI 挡合并那个 commit | rename commit 后按 3.3.3 拆成 `channel` ＋ `protocol` / `publish`（模块级）＋ `voice_in` / `files_in` / `rpcs` / `diag`（mixin，`voice_in`、`diag` 也放各自的模块级常量和函数）；`LiveKitChannel` → `AppChannel`。mixin 体内只改了两个名字的写法：被多个文件用、又被测试打补丁的 `_publish_line`、`_app_sender_ok` 写成 `publish.X(...)`（一个补丁点）；其余方法体 AST 比对不变。测试按「补丁打在用这个名字的模块上」改：`voice_in` 用的 `_VOICE_ATTS_WAIT` / `_archive_app_voice` / `archive_voice_corpus` 等补在 `voice_in`。logger 仍是 `closecrab.channels.livekit`；Firestore 配置键 `channels.livekit` 不动 |
 | A1 Zello | 未开始 | | |
 | A2 Discord 语音 | 未开始 | | |
 | A3 网页通话 | 未开始 | | |

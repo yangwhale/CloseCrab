@@ -71,12 +71,11 @@ jobs:
         run: ruff check --output-format=github .
 
   arch:
-    name: arch deps (report only)
+    name: arch deps
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # 先只报告、不挡合并：搬家（docs/architecture.md 第六节）第 6 批做完后生成分层基线，
-    # 再改成 `layers --baseline docs/architecture-baseline.txt --strict` 并去掉 continue-on-error。
-    continue-on-error: true
+    # 搬家第 0～6 批（docs/architecture.md 第六节）做完后从「只报告」改成挡合并：
+    # import 指不到、或出现基线（docs/architecture-baseline.txt）以外的分层违规，这个 job 就红。
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,8 +89,8 @@ jobs:
       - name: import check (every import, incl. lazy ones, resolves)
         run: python3 scripts/arch-deps.py check-imports tests scripts skills infra
 
-      - name: layer check
-        run: python3 scripts/arch-deps.py layers
+      - name: layer check (no violations beyond the baseline)
+        run: python3 scripts/arch-deps.py layers --baseline docs/architecture-baseline.txt --strict
 
   secrets:
     name: leak scan

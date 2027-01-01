@@ -1,0 +1,3 @@
+# arch-deps.py 分层违规基线：这些是已知违规（各有整改计划，见 docs/architecture.md），
+# layers --baseline 只报不在这里的新违规。整改掉一条就删一行。
+
