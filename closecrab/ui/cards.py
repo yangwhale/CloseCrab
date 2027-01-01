@@ -96,6 +96,8 @@ TABLE_CUT_HINT = "完整表见文字版"
 CC_FILE_PREFIX = "cc-file://"
 SHOW_KINDS = ("image", "video", "table")
 SHOW_CELL_MAX = 60
+#: 全屏动态画板（Live Lecture Stage）表格全文单格字符上限（解决放大看 60 字截断），仍受 TABLE_ROWS_KEEP × TABLE_COLS_KEEP（40×10）上限约束。
+SHOW_STAGE_CELL_MAX = 300
 
 
 def cc_file_ref(v: Any) -> str:
@@ -348,8 +350,11 @@ def _parse_show(d: dict) -> dict:
                  "section": _clip(d.get("section"), 40)}
     if kind == "table":
         t = _parse_table({"columns": d.get("columns"), "rows": d.get("rows")}, cell_max=SHOW_CELL_MAX)
+        full = _parse_table({"columns": d.get("stage_columns") or d.get("columns"),
+                             "rows": d.get("stage_rows") or d.get("rows")}, cell_max=SHOW_STAGE_CELL_MAX)
         out.update(columns=t["columns"], rows=t["rows"], n_rows=t["n_rows"], n_cols=t["n_cols"],
-                   note=_clip(d.get("note"), 80))
+                   note=_clip(d.get("note"), 80),
+                   stage_columns=full["columns"], stage_rows=full["rows"])
         return _show_audio(d, out)
     src = cc_file_ref(d.get("src"))
     if not src:
@@ -366,6 +371,45 @@ def _show_audio(d: dict, out: dict) -> dict:
         out["audio"] = audio
         out["audio_desc"] = _clip(d.get("audio_desc"), 40) or out["title"]
     return out
+
+
+def show_stage_payload(card: UICard, *, deck: str = "", fid: str = "", idx: int = 1, total: int = 1) -> dict:
+    """构造 `show` 卡片的动态画板元数据（写入影子行 `row.ui["stage"]`）。非 `show` 卡返回空 dict。
+
+    - `deck`：所属回合日志 id（同 `cc.reply.meta.log`）；`fid`：紧跟此卡的讲解段 fid（建卡即绑定，不等音频合成完）；
+    - `idx` / `total`：本回合第几张 / 共几张（1-based）；
+    - `table`：仅表格卡带全文结构（≤40 行 × 10 列、单格 ≤300 字），供全屏画板完整显示不截断。
+    """
+    if card.template != "show":
+        return {}
+    d = card.data or {}
+    stage: dict[str, Any] = {
+        "deck": str(deck or ""),
+        "fid": str(fid or ""),
+        "idx": max(1, int(idx)),
+        "total": max(1, int(total)),
+        "kind": d.get("kind", "image"),
+        "title": d.get("title", ""),
+    }
+    if d.get("section"):
+        stage["section"] = d["section"]
+    if d.get("caption"):
+        stage["caption"] = d["caption"]
+    if d.get("kind") == "table":
+        cols = d.get("stage_columns") or d.get("columns") or []
+        rows = d.get("stage_rows") or d.get("rows") or []
+        tbl: dict[str, Any] = {
+            "columns": list(cols[:TABLE_COLS_KEEP]),
+            "rows": [list(r[:TABLE_COLS_KEEP]) for r in rows[:TABLE_ROWS_KEEP]],
+            "n_rows": int(d.get("n_rows") or len(rows)),
+            "n_cols": int(d.get("n_cols") or len(cols)),
+        }
+        if d.get("note"):
+            tbl["note"] = d["note"]
+        stage["table"] = tbl
+    elif d.get("src"):
+        stage["src"] = d["src"]
+    return stage
 
 
 _PARSERS = {"bg_board": _parse_bg_board, "lesson": _parse_lesson, "checklist": _parse_checklist,

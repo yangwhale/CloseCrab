@@ -766,12 +766,21 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
                         return _reply(False, error="delta 不是数字")
                     if not -1.0 <= frac <= 1.0:
                         return _reply(False, error="delta 要在 -1..1 之间")
-            if method == "skip" and _sidecar() is None:
-                return _reply(False, error="语音栈没起")
-            if method == "replay" and not body.get("fid"):
-                pr = get_client().progress()
-                if not pr or not pr.fid:
-                    return _reply(False, error="没有可重播的段")
+            if method == "skip":
+                if _sidecar() is None:
+                    return _reply(False, error="语音栈没起")
+                scope = body.get("scope")
+                if scope not in (None, "", "turn", "section"):
+                    return _reply(False, error="scope 只能是 turn 或 section")
+            if method == "replay":
+                q = body.get("queue")
+                if q is not None and (not isinstance(q, list) or len(q) > 16
+                                      or not all(isinstance(x, str) and bool(x.strip()) for x in q)):
+                    return _reply(False, error="queue 必须是最多 16 个非空 fid 的数组")
+                if not body.get("fid"):
+                    pr = get_client().progress()
+                    if not pr or not pr.fid:
+                        return _reply(False, error="没有可重播的段")
             return _reply(get_client().rpc(method, body, who=who))
         return _h
 

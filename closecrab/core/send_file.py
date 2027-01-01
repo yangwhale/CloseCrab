@@ -105,6 +105,8 @@ class Parsed:
     files: list[SendFile] = field(default_factory=list)
     #: `parse` 留下的占位模板（含 `\x00SF<i>\x00`），供 `mark_undeliverable` 在原位重渲染被隐藏的卡片文件。
     _tpl: str = field(default="", repr=False, compare=False)
+    #: 被 `drop_ids` 静默剥掉的标签数量（供调用方区分「确实剥过标签」与「正文只提了 send-file 词」）
+    dropped: int = 0
 
     @property
     def ok_files(self) -> list[SendFile]:
@@ -185,24 +187,32 @@ def _render(tpl: str, files: list[SendFile], *, validate: bool = True,
 
 
 def parse(text: str, *, home: str | None = None, validate: bool = True,
-          hide_ids=()) -> Parsed:  # noqa: ANN001
+          hide_ids=(), drop_ids=()) -> Parsed:  # noqa: ANN001
     """剥掉 `<send-file>`、校验每个路径。返回剥干净的文字（标签原地换成提示行）和文件列表。
 
     `validate=False` 只剥不判（流式开场白那种「这段要念、不发文件」的地方用 `strip`）。
     `hide_ids`：指定 `att_id` 集合（被 `show` 卡片引用的附件），校验通过时不印「📎 已发到 App：…」，
-    但 `files` / `ok` 仍如实保留；校验失败或后续调用 `mark_undeliverable` 仍会在原位印出「⚠️ 没发 …」。"""
+    但 `files` / `ok` 仍如实保留；校验失败或后续调用 `mark_undeliverable` 仍会在原位印出「⚠️ 没发 …」。
+    `drop_ids`：指定 `att_id` 集合（被硬闸静默拦截的 `show` 卡片附件），直接整条剥掉，不占 `MAX_FILES` 名额、不校验、不印提示。"""
     if not text or "send-file" not in text.lower():
         return Parsed(text=text or "")
     files: list[SendFile] = []
+    dropped = frozenset(drop_ids) if drop_ids else frozenset()
+    dropped_count = 0
 
     def _sub(m: re.Match) -> str:
+        nonlocal dropped_count
         cm = _CAPTION_RE.search(m.group("attrs") or "")
         cap = (cm.group(1) if cm and cm.group(1) is not None else (cm.group(2) if cm else "")) or ""
         cap = " ".join(cap.split())[:200]
         im = _ID_ATTR_RE.search(_CAPTION_RE.sub("", m.group("attrs") or ""))
         aid = ((im.group(1) if im.group(1) is not None else im.group(2)) or "").strip() if im else ""
+        valid_aid = aid if _ATT_ID_RE.match(aid) else ""
+        if dropped and valid_aid and valid_aid in dropped:
+            dropped_count += 1
+            return ""
         f = SendFile(path=(m.group("path") or "").strip(), caption=cap,
-                     att_id=aid if _ATT_ID_RE.match(aid) else "")
+                     att_id=valid_aid)
         if len(files) >= MAX_FILES:
             f.reason = f"一条回复最多发 {MAX_FILES} 个"
         elif validate:
@@ -211,9 +221,11 @@ def parse(text: str, *, home: str | None = None, validate: bool = True,
         return "\x00SF%d\x00" % (len(files) - 1)
 
     tpl = _TAG_RE.sub(_sub, text)
-    tpl = _STRAY_RE.sub("", tpl)
+    tpl, stray_count = _STRAY_RE.subn("", tpl)
+    if not files and not dropped_count and not stray_count:
+        return Parsed(text=text)
     out = _render(tpl, files, validate=validate, hide_ids=hide_ids)
-    return Parsed(text=out, files=files, _tpl=tpl)
+    return Parsed(text=out, files=files, _tpl=tpl, dropped=dropped_count)
 
 
 def strip(text: str) -> str:

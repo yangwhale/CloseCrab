@@ -221,9 +221,32 @@ class BotCore:
         #: user_key -> 紧接着的 `dispatch_send_files` 要省略成功提示行的 `show` 卡片附件 id（`cc-file://<id>`），
         #: 无论 `timed` 真假都在 `dispatch_ui` 记录、由 `dispatch_send_files` 一次性取走。
         self._show_card_atts: dict[str, set[str]] = {}
+        #: user_key -> 多媒体讲课模式关闭时由 `dispatch_ui` 硬闸拦截的 `show` 卡配套附件 id（`dispatch_send_files` 一并丢弃）。
+        self._suppressed_show_atts: dict[str, set[str]] = {}
         #: `bots/{name}.ui_card_sync`（讲课投屏分段，默认开）的缓存和上次读的时刻（monotonic）
         self._card_sync: bool = True
         self._card_sync_at: float = 0.0
+        #: `bots/{name}.lecture_media`（多媒体讲课模式开关，默认开；与 `ui_card_sync` 正交）
+        self._lecture_media: bool = True
+        self._lecture_media_gen: int = 0
+        try:
+            import weakref as _weakref
+            from ..voice import bot_profile as _bp
+
+            _self_ref = _weakref.ref(self)
+
+            def _on_lecture_media_change(bot: str, on: bool) -> None:
+                inst = _self_ref()
+                if inst is None:
+                    _bp.remove_lecture_media_listener(_on_lecture_media_change)
+                    return
+                if not bot or bot == inst.bot_name:
+                    inst._lecture_media = bool(on)
+                    inst._lecture_media_gen = int(inst.__dict__.get("_lecture_media_gen", 0)) + 1
+
+            _bp.add_lecture_media_listener(_on_lecture_media_change)
+        except Exception:  # noqa: BLE001
+            pass
         # user_key -> asyncio.Lock (防并发 get_or_create)
         self._locks: dict[str, asyncio.Lock] = {}
         # user_key -> asyncio.Lock (整个 handle_message turn 串行化)
@@ -653,13 +676,32 @@ class BotCore:
             else card_timing.Step(emit=(lambda c=x[1]: (setattr(c, "done", True), c.push(now=True))),
                                   label=f"卡 {x[1].sid}")
             for x in steps])
-        # 卡 ＝ 这一节的开头：紧跟在卡后面的那一段就是这一节的讲解，它合成完把录音挂进这张卡（卡后面紧跟着又是卡 /
-        # 这一节没字可念的，这张卡就没有录音）。交给播放器之前登记，合成再快也接得住。
+        # 卡 ＝ 这一节的开头：紧跟在卡后面的那一段就是这一节的讲解；建卡阶段即把 `stage{deck,fid,idx,total,...}`
+        # 绑定到每张 show 卡（不等 TTS 合成完），并登记音频回调。交给播放器之前登记，合成再快也接得住。
         audio_fids = []
+        total_cards = sum(1 for x in steps if x[0] == "card")
+        card_idx = 0
         for i, x in enumerate(steps):
-            if x[0] == "card" and i + 1 < len(steps) and steps[i + 1][0] == "seg":
-                fid_k = steps[i + 1][3]
-                card_timing.want_audio(fid_k, lambda pcm, c=x[1], f=fid_k: c.attach_audio(f, pcm))
+            if x[0] != "card":
+                continue
+            card_idx += 1
+            c = x[1]
+            fid_k = steps[i + 1][3] if (i + 1 < len(steps) and steps[i + 1][0] == "seg") else ""
+            if c.store is not None:
+                try:
+                    e = c.store.get(c.sid)
+                    if e is not None:
+                        from closecrab.ui import cards as ui_cards
+                        stage = ui_cards.show_stage_payload(
+                            ui_cards.UICard.from_dict(e.spec),
+                            deck=turn_log, fid=fid_k, idx=card_idx, total=total_cards,
+                        )
+                        if stage:
+                            c.store.set_stage(c.sid, stage)
+                except Exception:  # noqa: BLE001
+                    log.debug("绑定 show 卡 stage 元数据失败 %s", c.sid, exc_info=True)
+            if fid_k:
+                card_timing.want_audio(fid_k, lambda pcm, c=c, f=fid_k: c.attach_audio(f, pcm))
                 audio_fids.append(fid_k)
         # 前言段是空的（第一节就是卡）：卡先推出去，再开始讲
         card_timing.lead(chain)
@@ -884,10 +926,18 @@ class BotCore:
             if _cs is not None:
                 from closecrab.core.playback_commands import ControlReply
                 return ControlReply(_cs, action="cardsync", ok=True)
+            try:
+                _lm = await self._try_lecture_command(msg.content)
+            except Exception:  # noqa: BLE001
+                log.warning("/lecture 处理失败", exc_info=True)
+                _lm = None
+            if _lm is not None:
+                from closecrab.core.playback_commands import ControlReply
+                return ControlReply(_lm, action="lecture", ok=True)
         try:
             await self.refresh_card_sync()
         except Exception:  # noqa: BLE001
-            log.debug("刷新 ui_card_sync 失败", exc_info=True)
+            log.debug("刷新 ui_card_sync / lecture_media 失败", exc_info=True)
 
         log.info("[handle_message] 等 lock: user=%s channel=%s", user_key[:12], msg.channel_type)
         lock = await self._acquire_user_task_lock(user_key)
@@ -982,6 +1032,10 @@ class BotCore:
                     )
             except Exception as e:
                 log.debug("S1 recall skipped: %s", e)
+
+        # 多媒体讲课模式关闭时：仅在送给 worker 的 `content` 前注入轮次级纯语音指令，
+        # 不污染 `original_user_text` / Firestore 日志 / S1 召回，免重启即时生效。
+        content = self._apply_lecture_media_directive(content, msg)
 
         on_input_needed = msg.metadata.get("on_input_needed")
 
@@ -1346,7 +1400,8 @@ class BotCore:
             # A2UI 卡片标签（`<ask-form>` / `<confirm-action>`）同一个出口剥：App 上推卡片，飞书拿文字版。
             # 写了 `<ask-form>` ⇒ 以它为准（`<ask-user>` 只留摘要不留按钮）；能降级的单选直接当 `<ask-user>`。
             # 语音模式（整段念）下按 show 卡切段、一段一段发（开关 `ui_card_sync`，见 `closecrab/ui/card_timing.py`）。
-            result, _ui_ask = self.dispatch_ui(result, user_key, timed=self.cards_timed(msg))
+            result, _ui_ask = self.dispatch_ui(result, user_key, timed=self.cards_timed(msg),
+                                               turn_log=turn_log_id)
             if _ui_ask is not None:
                 _ask, _ask_opts, _ask_labels = _ui_ask
             if _ask:
@@ -1807,10 +1862,11 @@ class BotCore:
         """
         try:
             from .send_file import mark_undeliverable, parse
-            show_atts = self.__dict__.setdefault("_show_card_atts", {}).pop(user_key, None) or ()
-            parsed = parse(text or "", hide_ids=show_atts)
+            show_atts = set(self.__dict__.setdefault("_show_card_atts", {}).pop(user_key, None) or ())
+            suppressed = set(self.__dict__.setdefault("_suppressed_show_atts", {}).pop(user_key, None) or ())
+            parsed = parse(text or "", hide_ids=show_atts, drop_ids=suppressed)
             if not parsed.files:
-                return text
+                return parsed.text if parsed.dropped else text
             ok = parsed.ok_files
             target = None
             for ch in list(getattr(self, "_channels", None) or []):
@@ -1848,7 +1904,8 @@ class BotCore:
             return strip(text or "")
 
     def dispatch_ui(self, text: str, user_key: str = "", *,
-                    timed: bool = False) -> tuple[str, Optional[tuple[str, list[str], list[str]]]]:
+                    timed: bool = False,
+                    turn_log: str = "") -> tuple[str, Optional[tuple[str, list[str], list[str]]]]:
         """剥 `<ask-form>` / `<confirm-action>` / `<ui-card>`（`closecrab/ui/`），返回 `(剥干净的文字, 举手覆盖)`。永远不抛。
 
         - App（有 `push_ui` 的通道，现在只有 LiveKit）：建卡、推 `cc.ui`。卡片内容**不进**正文，所以 TTS 不念。
@@ -1866,6 +1923,7 @@ class BotCore:
         能降级成 `<ask-user>` 的只有第一个简单单选，其余一律出卡片。
         """
         self.__dict__.setdefault("_show_card_atts", {}).pop(user_key, None)
+        self.__dict__.setdefault("_suppressed_show_atts", {}).pop(user_key, None)
         try:
             from closecrab.ui.tags import extract_ui_tags
             tags = extract_ui_tags(text or "")
@@ -1878,6 +1936,7 @@ class BotCore:
         ask: Optional[tuple[str, list[str], list[str]]] = None
         held: list = []
         show_atts: set[str] = set()
+        suppressed_show_atts: set[str] = set()
         try:
             from closecrab.ui import a2ui, ask_form, confirm
             from closecrab.ui.store import get_store
@@ -1926,13 +1985,29 @@ class BotCore:
                     out = (out + "\n\n" + confirm.text_version(spec)).strip()
             from closecrab.ui import cards as ui_cards
             hold_ok = timed and callable(getattr(target, "push_ui_now", None))
-            for i, raw in enumerate(tags.cards[:MAX_CARDS_PER_REPLY]):
+            media_on = self.lecture_media_enabled()
+            parsed_cards: list[tuple[int, Any]] = []
+            for i, raw in enumerate(tags.cards):
                 try:
                     card = ui_cards.parse(raw)
                 except ui_cards.CardError as e:
-                    log.warning("<ui-card> 不认识或写得不对，整张丢弃: %s", e)
+                    if i < MAX_CARDS_PER_REPLY:
+                        log.warning("<ui-card> 不认识或写得不对，整张丢弃: %s", e)
                     continue
+                if card.template == "show" and not media_on:
+                    for key in ("src", "audio"):
+                        ref = str((card.data or {}).get(key) or "")
+                        if ref.startswith(ui_cards.CC_FILE_PREFIX):
+                            suppressed_show_atts.add(ref[len(ui_cards.CC_FILE_PREFIX):])
+                    log.info("多媒体讲课模式已关闭，硬闸拦截 show 卡: %s", (card.data or {}).get("title") or "")
+                    continue
+                if i < MAX_CARDS_PER_REPLY:
+                    parsed_cards.append((i, card))
+            show_total = sum(1 for _, c in parsed_cards if c.template == "show")
+            show_idx = 0
+            for i, card in parsed_cards:
                 if card.template == "show":
+                    show_idx += 1
                     for key in ("src", "audio"):
                         ref = str((card.data or {}).get(key) or "")
                         if ref.startswith(ui_cards.CC_FILE_PREFIX):
@@ -1940,6 +2015,11 @@ class BotCore:
                 if can_card:
                     store = get_store(self.bot_name)
                     sid = store.create_ui_card(card)
+                    if card.template == "show":
+                        stage = ui_cards.show_stage_payload(card, deck=turn_log, fid="",
+                                                            idx=show_idx, total=show_total)
+                        if stage:
+                            store.set_stage(sid, stage)
                     hold = hold_ok and card.template == "show" and i < len(tags.card_spans)
                     if not self._push_ui_checked(target, sid, store, hold=hold):
                         out = (out + "\n\n" + ui_cards.text_version(card)).strip()
@@ -1955,6 +2035,8 @@ class BotCore:
             log.warning("卡片处理失败，只剥标签", exc_info=True)
         if show_atts:
             self.__dict__.setdefault("_show_card_atts", {})[user_key] = show_atts
+        if suppressed_show_atts:
+            self.__dict__.setdefault("_suppressed_show_atts", {})[user_key] = suppressed_show_atts
         if held:
             try:
                 from closecrab.ui.tags import split_at
@@ -2013,14 +2095,41 @@ class BotCore:
     def card_sync_enabled(self) -> bool:
         return bool(self.__dict__.get("_card_sync", True))
 
+    def lecture_media_enabled(self) -> bool:
+        """多媒体讲课模式开关（`bots/{name}.lecture_media`，默认 True；与 `ui_card_sync` 正交）。"""
+        return bool(self.__dict__.get("_lecture_media", True))
+
+    _LECTURE_VOICE_ONLY_DIRECTIVE = (
+        "[讲课模式: 普通纯语音（多媒体讲课投屏已关闭）。本轮禁止调用 lecture-show.py，"
+        "禁止输出 template:\"show\" 的 <ui-card> 与讲课投屏配图 <send-file>，"
+        "也不要口头说「给你弹了张图」「看屏幕」之类引向投屏的话；讲课内容请用纯口语讲清楚。"
+        "若用户主动要求发送文件或图片，仍照常发送普通 <send-file>。]"
+    )
+
+    _LECTURE_TEXT_NO_SHOW_DIRECTIVE = (
+        "[讲课模式: 多媒体讲课投屏已关闭。如本轮涉及讲课，禁止调用 lecture-show.py 或输出 template:\"show\" 的 <ui-card>；"
+        "普通文字问答、代码、表格、以及用户明确要图或要文件（<send-file>）均照常输出，不要求纯口语。]"
+    )
+
+    def _apply_lecture_media_directive(self, content: str, msg: Optional[UnifiedMessage] = None) -> str:
+        """关闭多媒体讲课模式时，按语音轮 vs 文字轮区分注入本轮约束（仅送 worker，不改 original_user_text）。"""
+        if self.lecture_media_enabled():
+            return content
+        if msg is not None and (msg.channel_type == "web" or msg.metadata.get("is_team_task")):
+            return content
+        from .speech import SPEECH_VOICE
+        is_voice = msg is not None and msg.metadata.get("speech") == SPEECH_VOICE
+        directive = self._LECTURE_VOICE_ONLY_DIRECTIVE if is_voice else self._LECTURE_TEXT_NO_SHOW_DIRECTIVE
+        return f"{directive}\n\n{content}" if content else directive
+
     def cards_timed(self, msg: UnifiedMessage) -> bool:
-        """这一轮要不要按 show 卡分段发：整段念的语音模式（`speech == voice`）且开关开着。
-        关着 / 不念 / 只念摘要 ⇒ 整段一个气泡、卡片一次推完（原来的行为）。"""
+        """这一轮要不要按 show 卡分段发：只看整段念语音模式（`speech == voice`）与底层开关 `ui_card_sync`（与 `lecture_media` 正交）。
+        `ui_card_sync` 关 ⇒ 根本不切段；`lecture_media` 关 ⇒ 切段开关照旧，只是硬闸不发 `show` 媒体卡。"""
         from .speech import SPEECH_VOICE
         return bool(msg is not None and msg.metadata.get("speech") == SPEECH_VOICE and self.card_sync_enabled())
 
     async def refresh_card_sync(self, force: bool = False) -> bool:
-        """隔 `_CARD_SYNC_TTL` 秒从 Firestore 读一次 `ui_card_sync`（运行时直接改 Firestore 也生效）。读不到保持原值。"""
+        """隔 `_CARD_SYNC_TTL` 秒从 Firestore 读一次 `ui_card_sync` 与 `lecture_media`（运行时直接改 Firestore 也生效）。"""
         now = time.monotonic()
         if not force and now - float(self.__dict__.get("_card_sync_at", 0.0)) < self._CARD_SYNC_TTL \
                 and self.__dict__.get("_card_sync_at"):
@@ -2029,17 +2138,92 @@ class BotCore:
         db = getattr(self, "_db", None)
         if db is None:
             return self.card_sync_enabled()
+        lm_gen = int(self.__dict__.get("_lecture_media_gen", 0))
         try:
             # 消息主路径上等这一读，Firestore 首读偶尔挂一分钟（tommy 12-30 实测 64 s），超时就沿用旧值
             doc = await asyncio.wait_for(
                 asyncio.to_thread(lambda: db.collection("bots").document(self.bot_name).get()),
                 timeout=self._CARD_SYNC_READ_TIMEOUT)
-            v = (doc.to_dict() or {}).get("ui_card_sync") if doc is not None and doc.exists else None
+            data = (doc.to_dict() or {}) if doc is not None and doc.exists else {}
+            v = data.get("ui_card_sync")
             if isinstance(v, bool):
                 self._card_sync = v
+            lm = data.get("lecture_media")
+            if isinstance(lm, bool):
+                if int(self.__dict__.get("_lecture_media_gen", 0)) != lm_gen:
+                    log.debug("refresh_card_sync 期间 lecture_media 已被切换，丢弃旧读数 %s", lm)
+                else:
+                    prev_lm = self.lecture_media_enabled()
+                    self._lecture_media = lm
+                    if lm != prev_lm:
+                        self._lecture_media_gen = lm_gen + 1
+                        try:
+                            from ..voice import bot_profile
+                            await asyncio.wait_for(
+                                asyncio.to_thread(bot_profile.sync_lecture_media, self.bot_name, lm, update_rooms=True),
+                                timeout=self._CARD_SYNC_READ_TIMEOUT,
+                            )
+                        except Exception:  # noqa: BLE001
+                            log.debug("刷新同步 lecture_media 到 bot_profile 失败", exc_info=True)
         except Exception as e:  # noqa: BLE001
-            log.debug("读 ui_card_sync 失败，保持 %s: %s", self.card_sync_enabled(), e)
+            log.debug("读 ui_card_sync / lecture_media 失败，保持 %s / %s: %s",
+                      self.card_sync_enabled(), self.lecture_media_enabled(), e)
         return self.card_sync_enabled()
+
+    async def set_lecture_media(self, on: bool) -> bool:
+        """切换多媒体讲课模式并写回 Firestore（同时异步同步 `bot_profile` / LiveKit 属性 `cc.lecture_media`）。"""
+        on = bool(on)
+        self._lecture_media = on
+        self._lecture_media_gen = int(self.__dict__.get("_lecture_media_gen", 0)) + 1
+        self._card_sync_at = time.monotonic()
+        saved = False
+        db = getattr(self, "_db", None)
+        if db is not None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(lambda: db.collection("bots").document(self.bot_name)
+                                      .set({"lecture_media": on}, merge=True)),
+                    timeout=self._CARD_SYNC_READ_TIMEOUT,
+                )
+                saved = True
+            except Exception as e:  # noqa: BLE001
+                log.warning("写 lecture_media 失败: %s", e)
+        try:
+            from ..voice import bot_profile
+            await asyncio.wait_for(
+                asyncio.to_thread(bot_profile.sync_lecture_media, self.bot_name, on, update_rooms=saved),
+                timeout=self._CARD_SYNC_READ_TIMEOUT,
+            )
+        except Exception:  # noqa: BLE001
+            log.debug("同步 lecture_media 到 bot_profile 失败", exc_info=True)
+        return saved
+
+    async def _try_lecture_command(self, content: str) -> Optional[str]:
+        """`/lecture media|voice|on|off|status`（飞书 / App 都从 `handle_message` 进来）。不是这条命令返回 None。"""
+        from .step_format import split_channel_header
+        _, body = split_channel_header(content or "")
+        parts = body.strip().split()
+        if not parts or parts[0].lower() != "/lecture":
+            return None
+        arg = parts[1].lower() if len(parts) > 1 else "status"
+        saved = True
+        if arg in ("media", "on", "多媒体", "开", "1", "true"):
+            saved = await self.set_lecture_media(True)
+        elif arg in ("voice", "plain", "off", "普通", "纯语音", "关", "0", "false"):
+            saved = await self.set_lecture_media(False)
+        elif arg not in ("status", "状态"):
+            return "用法：/lecture media | voice | status"
+        else:
+            await self.refresh_card_sync(force=True)
+        lm_flag = "on" if self.lecture_media_enabled() else "off"
+        cs_flag = "on" if self.card_sync_enabled() else "off"
+        state = (f"多媒体讲课模式（lecture_media={lm_flag}，ui_card_sync={cs_flag}）："
+                 f"讲课时按节弹出图/动图/表格，支持全屏动态画板与多端同步"
+                 if self.lecture_media_enabled()
+                 else f"普通讲课模式（纯语音，lecture_media={lm_flag}，ui_card_sync={cs_flag}）："
+                      f"切段开关照旧但关闭讲课投屏，仅口头讲解（交互确认/表单卡不受影响）")
+        tail = "" if saved else "（没写进 Firestore，重启后会回到 Firestore 里的值）"
+        return f"讲课模式：{state}{tail}"
 
     async def set_card_sync(self, on: bool) -> bool:
         """切开关并写回 Firestore（重启后保持）。返回写没写成功（内存里的值总是先改）。"""
@@ -2073,8 +2257,12 @@ class BotCore:
             return "用法：/cardsync on | off | status"
         else:
             await self.refresh_card_sync(force=True)
-        state = ("开：语音回复按 show 卡分段，每张卡是一节的开头，先出卡再念这一节，卡里挂这一节的录音" if self.card_sync_enabled()
-                 else "关：卡片在回复一出来时一次推完")
+        lm_flag = "on" if self.lecture_media_enabled() else "off"
+        cs_flag = "on" if self.card_sync_enabled() else "off"
+        state = (f"开：语音回复按 show 卡分段，每张卡是一节的开头，先出卡再念这一节，卡里挂这一节的录音"
+                 f"（ui_card_sync={cs_flag}，lecture_media={lm_flag}）"
+                 if self.card_sync_enabled()
+                 else f"关：不切段，卡片在回复一出来时一次推完（ui_card_sync={cs_flag}，lecture_media={lm_flag}）")
         tail = "" if saved else "（没写进 Firestore，重启后会回到 Firestore 里的值）"
         return f"卡片同步 {state}{tail}"
 

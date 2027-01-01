@@ -414,6 +414,11 @@ class BotVoiceClient:
             m = self._sidecar()
             if m is None:
                 return False
+            scope = str(body.get("scope") or "").strip().lower()
+            if scope not in ("", "turn", "section"):
+                return False
+            if scope == "section":
+                return bool(m.request_skip(fid, scope="section"))
             return bool(m.request_skip(fid))
         if method == "replay":
             if not fid:
@@ -421,10 +426,20 @@ class BotVoiceClient:
                 fid = pr[3] if pr else ""
                 if not fid:
                     return False
+            raw_q = body.get("queue")
+            queue: list[str] | None = None
+            if raw_q is not None:
+                if not isinstance(raw_q, list) or len(raw_q) > 16:
+                    return False
+                if not all(isinstance(x, str) and bool(x.strip()) for x in raw_q):
+                    return False
+                queue = [x.strip() for x in raw_q]
             # 重播改服务端播放状态（排进队列最前面、当前段让路，房间里每台设备一起放），语音栈没起才退回只动播放器的老路。
             m = self._sidecar()
             try:
                 if m is not None and m.replay_supported():
+                    if queue:
+                        return bool(m.request_replay(fid, queue=queue))
                     return bool(m.request_replay(fid))
             except Exception:
                 log.debug("走播放队列重播失败，退回直接重播", exc_info=True)

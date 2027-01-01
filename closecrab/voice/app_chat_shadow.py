@@ -417,9 +417,11 @@ class AppChatShadow:
 
     def line_status(self, line_id: str) -> dict:
         """`cc.line.get` 的影子那一半（S5）：有这行 ⇒ `{status: "line", line}`；没加载完 ⇒ `unknown`；都没有 ⇒ `gone`。
-        「正在处理的 cc.post」（`pending`）由通道那边先判。"""
+        「正在处理的 cc.post」（`pending`）由通道那边先判。单行超 14 KB 时按 `_cut_to_fit` 降级，保住 15 KiB RPC 上限。"""
         row = self.get_line(line_id)
         if row is not None:
+            if len(_dumps(row).encode("utf-8")) > HISTORY_BYTES_BUDGET:
+                row = _cut_to_fit(row, HISTORY_BYTES_BUDGET)
             return {"ok": True, "status": "line", "line": row}
         if not self._loaded.is_set():
             return {"ok": True, "status": "unknown"}
@@ -672,18 +674,29 @@ def _clean_quote(q) -> Optional[dict]:  # noqa: ANN001
 
 #: A2UI 卡片行的段 id 前缀（`cck-<id 主体>`）
 UI_PREFIX = "cck"
-UI_KEYS = ("v", "sid", "kind", "state", "place", "msgs", "template")
+UI_KEYS = ("v", "sid", "kind", "state", "place", "msgs", "template", "stage")
 #: 一张卡的 `ui` 序列化后上限（字节）。选项卡 / 确认卡 1–3 KB；场景卡 `bg_board` 满额（12 个助手、各 8 条未决）约 36 KB。
 #: 超了说明哪里不对，不记（App 只看到文字版）。Firestore 单文档上限 1 MiB，离得远。
 UI_MAX_BYTES = 64_000
 
 
 def _clean_ui(ui) -> Optional[dict]:  # noqa: ANN001
-    """卡片数据只留白名单键、限大小。不合格 ⇒ None。"""
+    """卡片数据只留白名单键、限大小（64 KB）。大表格超预算时先去掉 `stage.table` 并置 `table_cut=True`，
+    优先保住 `fid`/`idx`/`total` 与卡片本体；仍超才返回 None。"""
     if not isinstance(ui, dict) or not isinstance(ui.get("msgs"), list) or not isinstance(ui.get("sid"), str):
         return None
     out = {k: ui[k] for k in UI_KEYS if k in ui}
+    if "stage" in out and not isinstance(out["stage"], dict):
+        out.pop("stage", None)
     try:
+        if len(_dumps(out).encode("utf-8")) > UI_MAX_BYTES:
+            stage = out.get("stage")
+            if isinstance(stage, dict) and "table" in stage:
+                st2 = {k: v for k, v in stage.items() if k != "table"}
+                st2["table_cut"] = True
+                out["stage"] = st2
+                _log.info("卡片 %s 带 stage.table 超 %d 字节，已裁掉 stage.table 并标 table_cut=True",
+                          ui.get("sid"), UI_MAX_BYTES)
         if len(_dumps(out).encode("utf-8")) > UI_MAX_BYTES:
             _log.warning("卡片 %s 太大（>%d 字节），影子里不存卡片本体", ui.get("sid"), UI_MAX_BYTES)
             return None
@@ -709,20 +722,72 @@ def _notify_bot_line(line_id: str) -> None:
             _log.debug("bot 行监听者出错", exc_info=True)
 
 
-def _cut_to_fit(item: dict, room_bytes: int) -> dict:
-    """单独一行就超预算：文字截到放得下（二分找最长前缀），标 `cut: true`。"""
-    item = dict(item, cut=True)
-    text = item["text"]
-    lo, hi = 0, len(text)
+def _fit_text(item: dict, orig_text: str, room_bytes: int) -> tuple[dict, bool]:
+    """保持 item 其余字段不变，二分裁剪 `text` 使整行 JSON <= room_bytes。返回 (item, 是否装得下)。"""
+    cand = dict(item, text=orig_text)
+    if len(_dumps(cand).encode("utf-8")) <= room_bytes:
+        return cand, True
+    cand = dict(cand, cut=True, text="")
+    if len(_dumps(cand).encode("utf-8")) > room_bytes:
+        return cand, False
+    lo, hi = 0, len(orig_text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        item["text"] = text[:mid]
-        if len(_dumps(item).encode("utf-8")) <= room_bytes:
+        cand["text"] = orig_text[:mid]
+        if len(_dumps(cand).encode("utf-8")) <= room_bytes:
             lo = mid
         else:
             hi = mid - 1
-    item["text"] = text[:lo]
-    return item
+    cand["text"] = orig_text[:lo]
+    return cand, True
+
+
+def _cut_to_fit(item: dict, room_bytes: int) -> dict:
+    """单独一行就超预算（15 KiB RPC 回包保护）：按优先级优雅降级，保住卡片历史与 `stage` 同步元数据：
+      1) 先只截 `text`（标 `cut: true`）；
+      2) 仍超且含 `ui.stage.table` ⇒ 裁掉 `stage.table` 并标 `stage.table_cut = True`（保住 `fid`/`idx`/`total` 与 `msgs`）；
+      3) 仍超（`msgs` 本体就超预算）⇒ 裁掉 `ui.msgs` 并标 `ui.ui_trimmed = True`：先尝试保留原 `stage`（若 `stage.table`
+         本身很小则仍可直达全屏画板）；仍超再裁 `stage.table` 并标 `table_cut = True`；
+      4) 极端兜底 ⇒ 仅留 `stage` 最小索引字段（含 `src`），再截 `text`。
+    """
+    orig_text = str(item.get("text") or "")
+    fitted, ok = _fit_text(item, orig_text, room_bytes)
+    if ok:
+        return fitted
+    ui = item.get("ui")
+    if isinstance(ui, dict):
+        ui2 = dict(ui)
+        stage = ui2.get("stage")
+        ui_no_table = ui2
+        if isinstance(stage, dict) and "table" in stage:
+            st2 = {k: v for k, v in stage.items() if k != "table"}
+            st2["table_cut"] = True
+            ui_no_table = dict(ui2, stage=st2)
+            fitted, ok = _fit_text(dict(item, ui=ui_no_table), orig_text, room_bytes)
+            if ok:
+                return fitted
+        if "msgs" in ui2:
+            # `msgs` 本体已超预算：先裁 `msgs`，如果原 `stage`（含 `stage.table`）放得下就一并保住
+            ui3_full = {k: v for k, v in ui2.items() if k != "msgs"}
+            ui3_full["ui_trimmed"] = True
+            fitted, ok = _fit_text(dict(item, ui=ui3_full), orig_text, room_bytes)
+            if ok:
+                return fitted
+            ui3 = {k: v for k, v in ui_no_table.items() if k != "msgs"}
+            ui3["ui_trimmed"] = True
+            if ui3 != ui3_full:
+                fitted, ok = _fit_text(dict(item, ui=ui3), orig_text, room_bytes)
+                if ok:
+                    return fitted
+            st3 = ui3.get("stage")
+            if isinstance(st3, dict):
+                keep = {k: st3[k] for k in ("deck", "fid", "idx", "total", "kind", "title", "src", "table_cut")
+                        if k in st3}
+                ui4 = dict(ui3, stage=keep)
+                fitted, ok = _fit_text(dict(item, ui=ui4), orig_text, room_bytes)
+                if ok:
+                    return fitted
+    return fitted
 
 
 # ── 进程里唯一的那一份 ────────────────────────────────────────────────────

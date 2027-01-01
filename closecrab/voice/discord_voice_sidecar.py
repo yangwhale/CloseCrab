@@ -2588,9 +2588,11 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
         if _skipping(fid):
             # 跳过本段 / 用户发了新消息：这段到此为止。停掉播放器里这段（停着的也算），
             # 落盘文件等合成完补齐，之后照样能重播（App 那边本来就有整段音频）。
-            # 讲课分段：用户跳过 / 搁置这段 ⇒ 同一条回复后面的段也不再出声；「重播别的段」让路不算（重播完接着往下）
-            stopped = _skip_fids.get(fid, "") != "重播别的段"
-            log.info("TTS 跳过 fid=%s seq=%d（%s）", fid, job.seq, _skip_fids.get(fid, ""))
+            # 讲课分段：用户整轮跳过 / 搁置这段 ⇒ 同一条回复后面的段也不再出声；
+            # 「重播别的段」让路与「下一节」（scope="section"）不算停 —— 下一张卡与下一节照常放出并开播
+            skip_why = _skip_fids.get(fid, "")
+            stopped = skip_why not in ("重播别的段", "下一节")
+            log.info("TTS 跳过 fid=%s seq=%d（%s）", fid, job.seq, skip_why)
             # 告诉 App 这段不播了：它本地放着 / 停着这段（App 本地播、或者暂停时装到本地的那份）就停掉，
             # 按钮回到「播放」。按跳过的那台自己已经停了，别的设备靠这一包。
             livekit_out.publish_reply_turn(fid, job.seq, "skip")
@@ -2775,7 +2777,18 @@ def replay_supported() -> bool:
     return _speak_queue is not None and loop is not None and not loop.is_closed()
 
 
-def request_replay(fid: str, pos: float = 0.0) -> bool:
+#: `cc.playback.replay {fid, queue:[...]}` 历史回合连播后续段上限。
+_REPLAY_QUEUE_MAX = 16
+
+
+def _replay_fid_available(fid: str, queued_fids: set[str]) -> bool:
+    if fid in queued_fids or fid in _shelved_jobs:
+        return True
+    path = _buf_path(fid)
+    return bool(path and os.path.exists(path))
+
+
+def request_replay(fid: str, pos: float = 0.0, *, queue: list[str] | None = None) -> bool:
     """【任意线程】重播 `fid`（2026-12-15）：服务端播放状态换成这段，房间里每台设备一起放。
 
     - 就是当前段（放着 / 停着）：倒回 0 秒接着放（直播段只倒读句柄，合成不受影响）。
@@ -2786,63 +2799,109 @@ def request_replay(fid: str, pos: float = 0.0) -> bool:
     它的整段音频照样在 App 上可重播。
 
     `pos` > 0：继续一段「搁置」的段（2026-12-22）：同上，但从 `pos` 秒开始（`BotVoiceClient._resume_shelved`）。
+    `queue`（2027-01-01，Live Lecture Stage 历史回合连播）：可选的后续段 fid 列表（最多 16 个），
+    按顺序紧跟在 `fid` 之后入队，播完当前节自动顺播下一节，全端与锁屏耳机同步无竞态；
+    若 `fid`（首项）或 `queue` 中某项缓存已过期/缺失，自动跳过坏项并继续播下一个有效段，全部不可用才返回 False。
     """
     from . import playback
     if not fid or not _FID_RE.match(fid):
         return False
     pos = max(0.0, float(pos or 0.0))
     cur = _current_reply_fid
-    if fid == cur:
-        _skip_fids.pop(fid, None)
+    queued_fids: set[str] = set()
+    if _speak_queue is not None:
+        try:
+            queued_fids = {it.fid for it in list(_speak_queue._queue) if getattr(it, "fid", "")}  # noqa: SLF001
+        except Exception:
+            queued_fids = set()
+
+    # 汇总候选序列：[fid, *queue] 去重校验，并过滤出可播（队列中 / 搁置未合成完 / 7 天磁盘缓存仍在）的项
+    candidates: list[str] = [fid]
+    if queue:
+        seen = {fid}
+        for raw in queue[:_REPLAY_QUEUE_MAX]:
+            if not isinstance(raw, str):
+                continue
+            f = raw.strip()
+            if not f or f in seen or not _FID_RE.match(f):
+                continue
+            seen.add(f)
+            candidates.append(f)
+
+    valid: list[str] = [f for f in candidates if f == cur or _replay_fid_available(f, queued_fids)]
+    if not valid:
+        return False
+    head = valid[0]
+    head_pos = pos if head == fid else 0.0
+    extra = valid[1:]
+    if head != fid:
+        log.info("重播首项 fid=%s 缓存已过期/缺失，跳过并从下一有效段 %s 起播（剩余 %d 段）",
+                 fid, head, len(extra))
+
+    def _prepend_fids(fids_with_pos: list[tuple[str, float]]) -> None:
+        import time as _time
+        q = _speak_queue
+        if q is None or not fids_with_pos:
+            return
+        dq = q._queue  # noqa: SLF001
+        was_empty = not dq
+        picked: list = []
+        for f, p in fids_with_pos:
+            item = next((it for it in dq if it.fid == f), None)
+            if item is not None:
+                dq.remove(item)
+                item.start_pos = p
+                picked.append(item)
+            else:
+                picked.append(_SpeakItem(text="", fid=f, is_reply=True, enqueue_time=_time.monotonic(),
+                                         replay=True, start_pos=p))
+            _skip_fids.pop(f, None)
+        if was_empty:
+            # 队列原本为空：第一条走 put_nowait 唤醒可能挂在 await q.get() 上的 consumer，其余紧随其后。
+            q.put_nowait(picked[0])
+            for item in picked[1:]:
+                dq.append(item)
+        else:
+            for item in reversed(picked):
+                dq.appendleft(item)
+
+    if head == cur:
+        _skip_fids.pop(head, None)
         playback.clear_hold_next()
         if playback._player is not None and playback.player_progress() and \
-                playback.player_progress()[3] == fid:  # noqa: SLF001
-            playback.replay(fid)
-            if pos > 0:
-                playback.seek_seconds(pos)
-        playstate.STATE.seek_to(pos)
-        playstate.STATE.resume(pos)
-        playstate.STATE.unshelve(fid)
-        log.info("重播当前段 fid=%s：倒回 %.1f 秒", fid, pos)
+                playback.player_progress()[3] == head:  # noqa: SLF001
+            playback.replay(head)
+            if head_pos > 0:
+                playback.seek_seconds(head_pos)
+        playstate.STATE.seek_to(head_pos)
+        playstate.STATE.resume(head_pos)
+        playstate.STATE.unshelve(head)
+        if extra and replay_supported():
+            def _queue_extra() -> None:
+                _prepend_fids([(f, 0.0) for f in extra])
+                _refresh_state_queue()
+            try:
+                _sidecar_loop.call_soon_threadsafe(_queue_extra)
+            except RuntimeError:
+                pass
+        log.info("重播当前段 fid=%s：倒回 %.1f 秒%s", head, head_pos, f"，后续连播 {len(extra)} 段" if extra else "")
         return True
     loop = _sidecar_loop
     if not replay_supported():
         return False
-    queued = False
-    try:
-        queued = any(it.fid == fid for it in list(_speak_queue._queue))  # noqa: SLF001
-    except Exception:
-        queued = False
-    if not queued:
-        path = _buf_path(fid)
-        if fid not in _shelved_jobs and not (path and os.path.exists(path)):
-            return False
 
     def _go() -> None:
-        import time as _time
-        q = _speak_queue
-        if q is None:
-            return
         playback.clear_hold_next()
-        dq = q._queue  # noqa: SLF001
-        item = next((it for it in dq if it.fid == fid), None)
-        if item is not None:
-            dq.remove(item)
-            dq.appendleft(item)
-            item.start_pos = pos      # 以最后一次点的为准：先点「继续」又点「重播」⇒ 从头
-        else:
-            q.put_nowait(_SpeakItem(text="", fid=fid, is_reply=True, enqueue_time=_time.monotonic(),
-                                    replay=True, start_pos=pos))
-            dq.rotate(1)          # put_nowait 加在队尾：挪到最前面
-        _skip_fids.pop(fid, None)
+        _prepend_fids([(head, head_pos)] + [(f, 0.0) for f in extra])
         c = _current_reply_fid
-        if c and c != fid:
+        if c and c != head:
             _skip_fids[c] = "重播别的段"
         elif not c and _current_speak_task is not None and not _reply_in_flight:
             global _yield_transient
             _yield_transient = True   # 正念着提示音 / 开场白：让路，点了马上放
         _refresh_state_queue()
-        log.info("重播 fid=%s：排到最前面%s", fid, f"，当前段 {c} 让路" if c and c != fid else "")
+        log.info("重播 fid=%s：排到最前面%s%s", head, f"（含后续 {len(extra)} 段连播）" if extra else "",
+                 f"，当前段 {c} 让路" if c and c != head else "")
     try:
         loop.call_soon_threadsafe(_go)
     except RuntimeError:
@@ -2985,8 +3044,12 @@ def _skipping(fid: str) -> bool:
     return bool(fid) and fid in _skip_fids
 
 
-def request_skip(fid: str = "") -> bool:
+def request_skip(fid: str = "", *, scope: str = "turn") -> bool:
     """【任意线程】跳过本段：`fid` 为空 ＝ 当前段。暂停着按也一样（跳过＋继续）。
+
+    `scope`（2027-01-01，Live Lecture Stage）：
+    - `"turn"`（默认）：老行为 —— 讲课分段里跳过这一段后，同一条回复后面还排着的段也不再出声（`_finish_cards(..., stop=True)`）；
+    - `"section"`：仅跳过当前这一节，不静音后续节（`_finish_cards(..., stop=False)`），下一节卡片与语音立刻接上。
 
     后面没有排着的段（最后一段）也照跳：这段结束、播放器停掉、状态 `end` → `idle`（照常广播），
     不重播、不跳到别处（Chris 12-21 13:49「最后一条就等于直接播完，直接让它结束播放」；App 的 ⏭ 不再置灰）。
@@ -3008,9 +3071,11 @@ def request_skip(fid: str = "") -> bool:
             queued = False
     if fid != cur and not queued:
         return False
-    _skip_fids[fid] = "跳过本段"
+    marker = "下一节" if scope == "section" else "跳过本段"
+    _skip_fids[fid] = marker
     _refresh_state_queue()
-    log.info("跳过本段 fid=%s（%s）", fid, "当前段" if fid == cur else "排着的")
+    log.info("跳过本段 fid=%s（%s，scope=%s）", fid, "当前段" if fid == cur else "排着的",
+             "section" if scope == "section" else "turn")
     return True
 
 
@@ -3149,7 +3214,10 @@ def _drop_item(item) -> bool:  # noqa: ANN001
         return False
     _skip_fids.pop(item.fid, None)
     log.info("TTS 不播 fid=%s：%s（整段音频照样在 App 上，可重播）", item.fid, why)
-    _finish_cards(item.fid, "这段不播了", stop=True)
+    if why == "下一节":
+        _finish_cards(item.fid, "下一节", stop=False)
+    else:
+        _finish_cards(item.fid, "这段不播了", stop=True)
     job = item.job
     try:
         from . import livekit_out

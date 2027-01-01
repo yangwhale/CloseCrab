@@ -96,6 +96,7 @@ class Entry:
     expires: float = 0.0
     line_id: str = ""
     extra: dict = field(default_factory=dict)
+    stage: dict = field(default_factory=dict)
 
 
 def _new_line_id() -> str:
@@ -211,6 +212,18 @@ class SurfaceStore:
                 e.seq += 1
                 self._save_locked()
 
+    def set_stage(self, sid: str, stage: dict) -> bool:
+        """为 `show` 卡片绑定动态画板元数据（`deck` / `fid` / `idx` / `total` / 媒体与全文表格）。"""
+        if not isinstance(stage, dict) or not stage:
+            return False
+        with self._lock:
+            e = self._entries.get(sid)
+            if e is None or e.kind != KIND_CARD:
+                return False
+            e.stage = dict(stage)
+            self._save_locked()
+            return True
+
     # ── 快照 ──────────────────────────────────────────────────────────────
 
     def get(self, sid: str) -> Entry | None:
@@ -230,6 +243,7 @@ class SurfaceStore:
                 self._save_locked()
             kind, spec, state, answer = e.kind, dict(e.spec), e.state, e.answer
             ticket, expires, line_id, extra = e.ticket, e.expires, e.line_id, dict(e.extra or {})
+            stage = dict(e.stage) if isinstance(e.stage, dict) and e.stage else None
         if kind == KIND_CARD:
             card = cards.UICard.from_dict(spec)
             msgs = cards.build_messages(sid, card, state, extra)
@@ -247,6 +261,8 @@ class SurfaceStore:
         meta = {"sid": sid, "kind": kind, "state": state, "place": PLACE[kind], "line": line_id, "text": text}
         if kind == KIND_CARD:
             meta["template"] = spec.get("template", "")
+        if stage:
+            meta["stage"] = stage
         return msgs, meta
 
     def text_version(self, sid: str) -> str:

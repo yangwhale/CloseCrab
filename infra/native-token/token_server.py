@@ -114,14 +114,17 @@ _rooms_cache: list | None = None
 # 名片字段（2026-12-20，Chris 20:26 / 20:30）：bot 登记时从主库 `bots/{bot}` 抄进 `rooms/{room}`
 # （`closecrab/voice/bot_profile.py`），这里原样带给 App。这台机器仍然只读 `livekit` 库。
 # 2026-12-31 加 `voice`：当前生效的 TTS 声音（主库 `tts.voice`，没有就退回旧字段），App 换声音用。
-PROFILE_FIELDS = ("display_name", "avatar", "voice", "profile_rev")
+# 2027-01-01 加 `lecture_media`：多媒体讲课模式开关（bool，缺省 true），App 顶栏/房间设置读取。
+PROFILE_FIELDS = ("display_name", "avatar", "voice", "lecture_media", "profile_rev")
 _rooms_meta: dict = {}
 
 
 def _fs_scalar(v: dict):
-    """Firestore REST 的一个值 → Python。只认名片会用到的三种，别的当没有。"""
+    """Firestore REST 的一个值 → Python。只认名片会用到的四种，别的当没有。"""
     if "stringValue" in v:
         return v["stringValue"]
+    if "booleanValue" in v:
+        return bool(v["booleanValue"])
     if "integerValue" in v:
         try:
             return int(v["integerValue"])
@@ -146,7 +149,7 @@ def parse_rooms_page(d: dict) -> tuple[list, dict]:
             val = _fs_scalar(fields.get(k) or {})
             if isinstance(val, str):
                 val = val.strip()
-            if val not in (None, ""):
+            if val is not None and val != "":
                 m[k] = val
         meta[name] = m
     return names, meta
@@ -195,8 +198,8 @@ def room_entry(name: str, live, profile: dict) -> dict:
     """`/api/rooms` 里的一项。老 App 只解码 name / online / ready / participants，多出的键忽略。
 
     `avatar` **总是出现**（没有就是 null）：新 App 靠「键在不在」分辨「新签发服务说没有头像」
-    和「老签发服务根本不知道头像」—— 后者不能拿来清掉本机缓存。`voice` 同理总是出现（12-31）。
-    `display_name` 没有就不出现。
+    和「老签发服务根本不知道头像」—— 后者不能拿来清掉本机缓存。`voice` / `lecture_media` 同理总是出现
+    （`lecture_media` 缺省由 App 当 true，2027-01-01 加）。`display_name` 没有就不出现。
     """
     info = live.get(name) if live is not None else None
     entry = {
@@ -207,6 +210,7 @@ def room_entry(name: str, live, profile: dict) -> dict:
         "participants": info["participants"] if info else None,
         "avatar": profile.get("avatar"),
         "voice": profile.get("voice"),
+        "lecture_media": profile.get("lecture_media"),
     }
     if profile.get("display_name"):
         entry["display_name"] = profile["display_name"]

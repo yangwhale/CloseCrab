@@ -61,6 +61,27 @@ def row_ui(msgs: list, meta: dict) -> dict:
            "msgs": msgs}
     if meta.get("template"):
         out["template"] = meta["template"]
+    if isinstance(meta.get("stage"), dict) and meta["stage"]:
+        out["stage"] = meta["stage"]
+    return out
+
+
+def _stage_attrs(stage: dict | None) -> dict[str, str]:
+    """文本流 topic `cc.ui` 每条消息附带的动态画板 `attributes`（非 LiveKit 参与者属性；老 App 忽略）：
+    `cc.log` / `cc.fid` / `cc.stage_idx` / `cc.stage_total`。"""
+    if not isinstance(stage, dict) or not stage:
+        return {}
+    out: dict[str, str] = {}
+    deck = str(stage.get("deck") or "")
+    fid = str(stage.get("fid") or "")
+    if deck:
+        out["cc.log"] = deck
+    if fid:
+        out["cc.fid"] = fid
+    if stage.get("idx") is not None:
+        out["cc.stage_idx"] = str(stage["idx"])
+    if stage.get("total") is not None:
+        out["cc.stage_total"] = str(stage["total"])
     return out
 
 
@@ -73,10 +94,13 @@ def publish_card(store, sid: str) -> dict | None:  # noqa: ANN001
     if snap is None:
         return None
     msgs, meta = snap
-    row = app_chat_shadow.record(meta["line"], "bot", "app", meta["text"], ui=row_ui(msgs, meta))
+    stage = meta.get("stage") if isinstance(meta.get("stage"), dict) else None
+    deck = str((stage or {}).get("deck") or "")
+    row = app_chat_shadow.record(meta["line"], "bot", "app", meta["text"],
+                                 log=(deck or None), ui=row_ui(msgs, meta))
     attrs = {"lk.segment_id": meta["line"], "cc.sid": sid, "cc.kind": meta["kind"], "cc.state": meta["state"],
              "cc.place": meta["place"], **({"cc.template": meta["template"]} if meta.get("template") else {}),
-             **app_chat_shadow.line_attrs(row)}
+             **app_chat_shadow.line_attrs(row), **_stage_attrs(stage)}
     body = json.dumps(msgs, ensure_ascii=False, separators=(",", ":"))
 
     async def _do(room) -> None:  # noqa: ANN001

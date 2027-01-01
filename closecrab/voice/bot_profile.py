@@ -45,13 +45,15 @@ import logging
 import threading
 import time
 import unicodedata
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from . import voices
 
 log = logging.getLogger("closecrab.voice.bot_profile")
 
 RPC = "cc.profile.set"
+#: LiveKit 参与者属性（实时对齐多端「多媒体讲课模式」开关）：`"1"` ＝ 多媒体讲课模式，`"0"` ＝ 普通纯语音模式。
+LECTURE_MEDIA_ATTR = "cc.lecture_media"
 #: 头像是**一个** emoji，但一个 emoji 可以是好几个码位（家庭、肤色、国旗）。16 个码位够任何单个 emoji，挡住长文本。
 AVATAR_MAX = 16
 DISPLAY_NAME_MAX = 32
@@ -95,7 +97,19 @@ def clean_voice(v: Any) -> tuple[Optional[str], Optional[str]]:
     return s, None
 
 
-_FIELDS = (("avatar", clean_avatar), ("display_name", clean_display_name), ("voice", clean_voice))
+def clean_lecture_media(v: Any) -> tuple[Optional[bool], Optional[str]]:
+    """多媒体讲课模式开关：只收严格 bool（True ＝ 多媒体，False ＝ 纯语音），其余一律 bad_request。"""
+    if not isinstance(v, bool):
+        return None, "bad_request"
+    return v, None
+
+
+_FIELDS = (
+    ("avatar", clean_avatar),
+    ("display_name", clean_display_name),
+    ("voice", clean_voice),
+    ("lecture_media", clean_lecture_media),
+)
 
 
 def parse_request(payload: Any) -> tuple[Optional[dict], Optional[str]]:
@@ -128,6 +142,8 @@ class Profile:
         self.avatar = ""
         self.voice = ""          # 主库 tts.voice（按 bot 的覆盖）
         self.legacy_voice = ""   # 主库 channels.discord.tts_voice（旧字段，只读）
+        self.lecture_media = True       # 多媒体讲课模式开关（缺省开）
+        self._lecture_media_set = False # 主库里是否显式写过（供 if_unset 判断）
         self.rev = 0
 
     def load_from(self, doc: dict) -> None:
@@ -138,6 +154,13 @@ class Profile:
             self.voice = str((tts.get("voice") if isinstance(tts, dict) else "") or "").strip()
             legacy = ((doc.get("channels") or {}).get("discord") or {}) if isinstance(doc.get("channels"), dict) else {}
             self.legacy_voice = str((legacy.get("tts_voice") if isinstance(legacy, dict) else "") or "").strip()
+            lm = doc.get("lecture_media")
+            if isinstance(lm, bool):
+                self.lecture_media = lm
+                self._lecture_media_set = True
+            else:
+                self.lecture_media = True
+                self._lecture_media_set = False
             try:
                 self.rev = int(doc.get("profile_rev") or 0)
             except (TypeError, ValueError):
@@ -163,6 +186,14 @@ class Profile:
                 if not (req.get("if_unset") and (self.voice or self.legacy_voice)):
                     self.voice = req["voice"]
                     changed = True
+            if "lecture_media" in req:
+                if req.get("if_unset") and self._lecture_media_set:
+                    applied = False
+                else:
+                    if req["lecture_media"] != self.lecture_media:
+                        self.lecture_media = req["lecture_media"]
+                        changed = True
+                    self._lecture_media_set = True
             if changed:
                 self.rev = max(now_ms, self.rev + 1)
             return applied, changed
@@ -173,9 +204,9 @@ class Profile:
             return self.voice or self.legacy_voice
 
     def snapshot(self) -> dict:
-        """回给 App 的名片。空字段不出现。"""
+        """回给 App 的名片。空字段不出现；`lecture_media` 总是带当前布尔值。"""
         with self._lock:
-            out: dict = {"rev": self.rev}
+            out: dict = {"rev": self.rev, "lecture_media": self.lecture_media}
             if self.display_name:
                 out["display_name"] = self.display_name
             if self.avatar:
@@ -183,6 +214,11 @@ class Profile:
             if self.voice or self.legacy_voice:
                 out["voice"] = self.voice or self.legacy_voice
             return out
+
+    def lecture_media_ready(self) -> bool:
+        """名片是否已加载或已由权威来源同步过 `lecture_media`（未就绪前不抢写参与者属性）。"""
+        with self._lock:
+            return self.loaded or self._lecture_media_set
 
     def stored_fields(self) -> dict:
         """要写进 LiveKit 库 rooms 的字段（主库同名，`voice` 除外——主库的声音在 `tts.voice`，见 `_persist`）。
@@ -193,12 +229,81 @@ class Profile:
             return {"display_name": self.display_name or None,
                     "avatar": self.avatar or None,
                     "voice": (self.voice or self.legacy_voice) or None,
+                    "lecture_media": self.lecture_media,
                     "profile_rev": self.rev or None}
 
 
 STATE = Profile()
 _bot: str = ""
 _room: str = ""
+_lecture_media_listeners: list[Callable[[str, bool], None]] = []
+_listener_lock = threading.Lock()
+
+
+def add_lecture_media_listener(fn: Callable[[str, bool], None]) -> None:
+    """监听 `lecture_media` 变更（BotCore 用来即时同步开关，不必等 60s Firestore 刷新）。"""
+    with _listener_lock:
+        if fn not in _lecture_media_listeners:
+            _lecture_media_listeners.append(fn)
+
+
+def remove_lecture_media_listener(fn: Callable[[str, bool], None]) -> None:
+    with _listener_lock:
+        if fn in _lecture_media_listeners:
+            _lecture_media_listeners.remove(fn)
+
+
+def _notify_lecture_media(bot: str, on: bool) -> None:
+    with _listener_lock:
+        fns = list(_lecture_media_listeners)
+    for fn in fns:
+        try:
+            fn(bot, bool(on))
+        except Exception:  # noqa: BLE001
+            log.debug("lecture_media 监听回调失败", exc_info=True)
+
+
+def lecture_media_attr_value() -> str:
+    return "1" if STATE.lecture_media else "0"
+
+
+async def publish_lecture_media(room) -> None:  # noqa: ANN001
+    """把当前多媒体讲课模式写入 LiveKit 参与者属性 `cc.lecture_media`（`"1"` / `"0"`）。
+    名片尚未加载且未经权威同步前不抢写默认值（宁旧/空勿误写）。"""
+    if not STATE.lecture_media_ready():
+        return
+    try:
+        await room.local_participant.set_attributes({LECTURE_MEDIA_ATTR: lecture_media_attr_value()})
+    except Exception as e:  # noqa: BLE001
+        log.warning("写参与者属性 %s 失败: %s", LECTURE_MEDIA_ATTR, e)
+
+
+def _push_lecture_media_attr() -> None:
+    if not STATE.lecture_media_ready():
+        return
+    try:
+        from . import livekit_out
+        livekit_out.run_in_room(publish_lecture_media)
+    except Exception:  # noqa: BLE001
+        log.debug("推参与者属性 %s 失败", LECTURE_MEDIA_ATTR, exc_info=True)
+
+
+def sync_lecture_media(bot: str, on: bool, *, update_rooms: bool = True) -> None:
+    """BotCore（如 `/lecture` 命令或 Firestore 定时刷新）发现 `lecture_media` 变化后同步到名片内存、rooms 副本与 LiveKit 参与者属性。"""
+    on = bool(on)
+    with STATE._lock:  # noqa: SLF001
+        changed = STATE.lecture_media != on or not STATE._lecture_media_set  # noqa: SLF001
+        STATE.lecture_media = on
+        STATE._lecture_media_set = True  # noqa: SLF001
+        if changed:
+            STATE.rev = max(int(time.time() * 1000), STATE.rev + 1)
+    if update_rooms and _room and (not _bot or _bot == bot):
+        try:
+            from . import livekit_registry
+            livekit_registry.update(_room, {"lecture_media": on, "profile_rev": STATE.rev or None})
+        except Exception as e:  # noqa: BLE001
+            log.warning("同步 lecture_media 到 rooms 失败 (room=%s): %s", _room, e)
+    _push_lecture_media_attr()
 
 
 def _main_db():
@@ -231,25 +336,31 @@ def registry_fields() -> dict:
     return STATE.stored_fields()
 
 
-def _persist(fields: dict, tts_voice: Any = _UNSET) -> None:
+def _persist(fields: dict, tts_voice: Any = _UNSET, lecture_media: Any = _UNSET) -> None:
     """【executor】写回主库 ＋ LiveKit 库。`None` 值 ＝ 删除字段。失败只 warning（内存里已经是新值，下次重启以主库为准）。
 
-    `fields` 是 `stored_fields()`：原样抄进 rooms；主库不收 `voice`（那是生效值的副本）。
-    `tts_voice` 给了（`str` 或 `None` ＝ 删除）才写主库 `tts.voice` —— 嵌套 merge，`tts.model` 不动。
-    只在这次 RPC 改了声音时给，免得把别处（控制台 / 脚本）刚改的 `tts.voice` 用内存旧值盖回去。
+    `fields` 是 `stored_fields()`：主库不收 `voice`（那是生效值的副本），也不盲写 `lecture_media`。
+    `tts_voice` / `lecture_media` 各自只在本次 RPC 确实改动了该字段时才给 —— 免得换头像/改昵称时把别处
+    （控制台 / 脚本直接改 Firestore）刚改的 `tts.voice` 或 `lecture_media` 用内存旧值盖回去。
     """
     if not fields:
         return
     try:
         from google.cloud import firestore
-        doc = {k: (firestore.DELETE_FIELD if v is None else v) for k, v in fields.items() if k != "voice"}
+        doc = {k: (firestore.DELETE_FIELD if v is None else v)
+               for k, v in fields.items() if k not in ("voice", "lecture_media")}
         if tts_voice is not _UNSET:
             doc["tts"] = {"voice": firestore.DELETE_FIELD if not tts_voice else tts_voice}
+        if lecture_media is not _UNSET:
+            doc["lecture_media"] = bool(lecture_media)
         _main_db().collection("bots").document(_bot).set(doc, merge=True)
     except Exception as e:  # noqa: BLE001
         log.warning("写 bot 名片到主库失败 (bot=%s): %s", _bot, e)
     from . import livekit_registry
-    livekit_registry.update(_room, fields)
+    rooms_fields = dict(fields)
+    if lecture_media is _UNSET:
+        rooms_fields.pop("lecture_media", None)
+    livekit_registry.update(_room, rooms_fields)
 
 
 async def handle_rpc(data) -> str:  # noqa: ANN001
@@ -262,15 +373,32 @@ async def handle_rpc(data) -> str:  # noqa: ANN001
     if err or req is None:
         return _json.dumps({"ok": False, "error": err or "bad_request"})
     loop = asyncio.get_running_loop()
-    if not STATE.loaded and not await loop.run_in_executor(None, _load):
-        return _json.dumps({"ok": False, "error": "not_ready"})
+    just_loaded = False
+    if not STATE.loaded:
+        if not await loop.run_in_executor(None, _load):
+            return _json.dumps({"ok": False, "error": "not_ready"})
+        just_loaded = True
     voice_before = STATE.voice
+    lecture_before = STATE.lecture_media
     applied, changed = STATE.apply(req, int(time.time() * 1000))
     if changed:
-        if STATE.voice != voice_before:
+        voice_changed = STATE.voice != voice_before
+        lecture_changed = STATE.lecture_media != lecture_before
+        if voice_changed and lecture_changed:
+            await loop.run_in_executor(None, _persist, STATE.stored_fields(), STATE.voice or None, STATE.lecture_media)
+        elif voice_changed:
             await loop.run_in_executor(None, _persist, STATE.stored_fields(), STATE.voice or None)
+        elif lecture_changed:
+            await loop.run_in_executor(None, _persist, STATE.stored_fields(), _UNSET, STATE.lecture_media)
         else:
             await loop.run_in_executor(None, _persist, STATE.stored_fields())
+        if lecture_changed:
+            _push_lecture_media_attr()
+            _notify_lecture_media(_bot, STATE.lecture_media)
+        elif just_loaded:
+            _push_lecture_media_attr()
+    elif just_loaded:
+        _push_lecture_media_attr()
     log.info("cc.profile.set (from=…%s) %s → applied=%s changed=%s", caller[-8:],
              {k: v for k, v in req.items() if k != "if_unset"} | ({"if_unset": True} if req["if_unset"] else {}),
              applied, changed)
@@ -278,9 +406,17 @@ async def handle_rpc(data) -> str:  # noqa: ANN001
 
 
 def register(room) -> None:  # noqa: ANN001
-    """`livekit_out._session` 每次连上房间调一次：注册 `cc.profile.set`。"""
+    """`livekit_out._session` 每次连上房间调一次：注册 `cc.profile.set`，名片已加载时同步 `cc.lecture_media` 参与者属性。"""
     try:
         room.local_participant.register_rpc_method(RPC, handle_rpc)
         log.info("bot 名片 RPC 已注册: %s", RPC)
     except Exception:
         log.exception("注册 RPC 失败: %s", RPC)
+    if not STATE.lecture_media_ready():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if callable(getattr(getattr(room, "local_participant", None), "set_attributes", None)):
+        loop.create_task(publish_lecture_media(room))

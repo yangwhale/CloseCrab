@@ -178,7 +178,13 @@ def test_rpc_registered_on_connect():
 # ── 4. 能力 ＋ 契约表 ──────────────────────────────────────────────────────
 
 def test_caps_and_contract_doc():
-    assert json.loads(Q.caps_value()) == ["quote", "react", "pipeline2", "stop", "cancel", "voiceack", "resubmit", "voiceatts", "a2ui", "voice"]
+    assert json.loads(Q.caps_value()) == [
+        "quote", "react", "pipeline2", "stop", "cancel", "voiceack",
+        "resubmit", "voiceatts", "a2ui", "voice", "lecture_mode", "live_stage",
+    ]
     doc = open("docs/livekit-cross-end-contract.md", encoding="utf-8").read()
-    for name in ("`cc.react`", "`cc.line.react`", "`reactions`", '["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui","voice"]'):
+    for name in (
+        "`cc.react`", "`cc.line.react`", "`reactions`",
+        '["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui","voice","lecture_mode","live_stage"]',
+    ):
         assert name in doc, name

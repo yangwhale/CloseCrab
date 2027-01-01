@@ -69,7 +69,7 @@ def test_apply_sets_and_bumps_rev():
     # 钟往回拨：rev 仍只增
     assert s.apply({"avatar": "🐶", "if_unset": False}, 10) == (True, True)
     assert s.rev == 1001
-    assert s.snapshot() == {"rev": 1001, "display_name": "铁木", "avatar": "🐶"}
+    assert s.snapshot() == {"rev": 1001, "lecture_media": True, "display_name": "铁木", "avatar": "🐶"}
 
 
 def test_if_unset_first_push_wins():
@@ -86,8 +86,9 @@ def test_if_unset_first_push_wins():
 def test_clear_avatar():
     s = _loaded(avatar="🐰", profile_rev=5)
     assert s.apply({"avatar": "", "if_unset": False}, 1000) == (True, True)
-    assert s.snapshot() == {"rev": 1000}
-    assert s.stored_fields() == {"display_name": None, "avatar": None, "voice": None, "profile_rev": 1000}
+    assert s.snapshot() == {"rev": 1000, "lecture_media": True}
+    assert s.stored_fields() == {"display_name": None, "avatar": None, "voice": None,
+                                 "lecture_media": True, "profile_rev": 1000}
 
 
 # ── 3. 存库字段 ───────────────────────────────────────────────────────────────
@@ -98,8 +99,10 @@ def test_stored_fields_unloaded_writes_nothing():
 
 def test_stored_fields_loaded():
     s = _loaded(display_name=" 小爱同学 ", avatar="🎀", profile_rev="123")
-    assert s.stored_fields() == {"display_name": "小爱同学", "avatar": "🎀", "voice": None, "profile_rev": 123}
-    assert _loaded().stored_fields() == {"display_name": None, "avatar": None, "voice": None, "profile_rev": None}
+    assert s.stored_fields() == {"display_name": "小爱同学", "avatar": "🎀", "voice": None,
+                                 "lecture_media": True, "profile_rev": 123}
+    assert _loaded().stored_fields() == {"display_name": None, "avatar": None, "voice": None,
+                                         "lecture_media": True, "profile_rev": None}
 
 
 # ── 4. RPC ───────────────────────────────────────────────────────────────────
@@ -244,11 +247,11 @@ def test_room_entry_shape():
     live = {"tiemu": {"participants": 2, "agents": 0, "speaker": True}}
     e = T.room_entry("tiemu", live, {"display_name": "铁木", "avatar": "🪵", "profile_rev": 5})
     assert e == {"name": "tiemu", "online": True, "ready": True, "participants": 2,
-                 "avatar": "🪵", "voice": None, "display_name": "铁木", "profile_rev": 5}
+                 "avatar": "🪵", "voice": None, "lecture_media": None, "display_name": "铁木", "profile_rev": 5}
     e = T.room_entry("hulk", live, {})
-    # avatar / voice 键总在（null），display_name / profile_rev 没有就不出现
+    # avatar / voice / lecture_media 键总在（null），display_name / profile_rev 没有就不出现
     assert e == {"name": "hulk", "online": False, "ready": False, "participants": None,
-                 "avatar": None, "voice": None}
+                 "avatar": None, "voice": None, "lecture_media": None}
     e = T.room_entry("tiemu", live, {"voice": "Kore"})
     assert e["voice"] == "Kore"
     e = T.room_entry("hulk", None, {})
@@ -260,7 +263,8 @@ def test_room_entry_shape():
 def test_contract_registered():
     doc = pathlib.Path("docs/livekit-cross-end-contract.md").read_text()
     assert "cc.profile.set" in doc and "display_name" in doc and "/api/rooms" in doc
-    assert "voice?" in doc and "tts.voice" in doc and '"voice"]' in doc
+    assert "voice?" in doc and "tts.voice" in doc and '"voice"' in doc
+    assert "lecture_media" in doc and "cc.lecture_media" in doc and '"lecture_mode"' in doc and '"live_stage"' in doc
 
 
 # ── 8. 声音（2026-12-31）──────────────────────────────────────────────────────
