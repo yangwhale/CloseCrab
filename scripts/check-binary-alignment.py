@@ -22,6 +22,7 @@ import argparse
 import datetime as dt
 import json
 import re
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -33,7 +34,9 @@ def get_bot_process(bot: str) -> dict | None:
     """Return {pid, lstart_dt, cmdline} for the running bot, or None."""
     try:
         out = subprocess.check_output(
-            ["ps", "-eo", "pid,lstart,cmd"], text=True
+            ["ps", "-eo", "pid,lstart,cmd"], text=True,
+            # lstart 按 locale 输出，中文 locale 下是「六 1月 2 ...」，下面的英文格式解析会失败
+            env={**os.environ, "LC_ALL": "C"},
         )
     except subprocess.CalledProcessError as e:
         return {"error": f"ps failed: {e}"}
