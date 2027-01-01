@@ -61,9 +61,8 @@ def test_tables_disjoint():
 def test_trusted_source():
     assert sc.is_trusted_source("jarvis-voice", "jarvis")
     assert sc.is_trusted_source("Jarvis-Voice", "jarvis")
-    assert sc.is_trusted_source("chris", "jarvis")
-    assert sc.is_trusted_source("chrisya", "jarvis")
-    for f in ["hulk", "jarvis", "hulk-voice", "", "voice", "jarvis-voice2"]:
+    # inbox 的 from 是写入方自填的：自称 chris / chrisya 不再当真人（2027-01-01）
+    for f in ["chris", "chrisya", "Chris", "hulk", "jarvis", "hulk-voice", "", "voice", "jarvis-voice2"]:
         assert not sc.is_trusted_source(f, "jarvis"), f
     assert not sc.is_trusted_source("-voice", "")
 
@@ -95,6 +94,8 @@ def test_try_handle_stops_and_cancels_pending():
 def test_try_handle_untrusted_or_not_stop():
     core = FakeCore()
     assert asyncio.run(sc.try_handle(core, "u1", "停止", from_bot="hulk", bot_name="jarvis")) is None
+    # 自称 chris 的 inbox 不能急停（from 是写入方自填的）
+    assert asyncio.run(sc.try_handle(core, "u1", "停止", from_bot="chris", bot_name="jarvis")) is None
     assert asyncio.run(sc.try_handle(core, "u1", "讲讲这个", from_bot="jarvis-voice",
                                      bot_name="jarvis")) is None
     assert asyncio.run(sc.try_handle(core, "u1", "停一下", from_bot="jarvis-voice",

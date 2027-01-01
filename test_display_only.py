@@ -2,8 +2,8 @@
 """「念」和「显示」分开（Chris 2027-01-01 13:03）。
 
 要钉住的：
-  1. 收件箱轮判定 `speech.is_inbox_turn`：`[from: Inbox · x]` / `[from: Inbox]` 头、metadata source=inbox（非真人）算；
-     真人经 inbox、语音助手转交、正文里提到 `[from: Inbox` 不算
+  1. 收件箱轮判定 `speech.is_inbox_turn`：`[from: Inbox · x]` / `[from: Inbox]` 头、metadata source=inbox 算；
+     语音助手转交、正文里提到 `[from: Inbox` 不算（inbox 里自称 chris 的照算）
   2. 收件箱轮 `BotCore.speak_reply` 不念（播放器在线也不调 say_route），返回 ""
   3. `<display>` 剥离：整段 / 多块 / 没闭合 / 多余闭合 / 反引号字面 / 标签独占一行不留空行；
      流式 `DisplayFilter` 在任意位置切开都跟整段一样
@@ -56,7 +56,8 @@ def _run(coro_fn, vc=None):
     ("[channel: text]\n[from: Inbox · tommy]\n改完了", {}, True),
     ("[channel: text]\n[from: Inbox]\n多阶段完成", {}, True),
     ("随便", {"source": "inbox"}, True),
-    ("今晚几点开会", {"source": "inbox", "human": True}, False),          # 真人经 inbox
+    ("今晚几点开会", {"source": "inbox", "human": True}, True),           # inbox 里没有真人：旧 human 标记不再豁免
+    ("[channel: text]\n[from: Inbox · chris]\n今晚几点开会", {"source": "inbox"}, True),   # 自称 chris 也照 bot
     ("[channel: voice]\n[from: 语音频道]\n帮我查一下", {}, False),         # 语音助手转交
     ("[channel: text][from: CloseCrab App]\n看看 [from: Inbox · x] 啥意思", {}, False),   # 正文里提到
     ("[channel: text]\n[from: DM]\n你好", {"source": "feishu"}, False),

@@ -189,15 +189,18 @@ def is_inbox_turn(msg) -> bool:  # noqa: ANN001
     判据（以代码里已有的字段为准）：
     - 用户消息开头那串通道标记里有 `[from: Inbox…]`（飞书 `_execute_task` 拼的 `[from: Inbox · <sender>]`，
       多阶段任务没有 sender 时是 `[from: Inbox]`；BotCore 判「别的 bot 派来的」也是这一条）；
-    - 或 `metadata["source"] == "inbox"` 且不是真人（`metadata["human"]`）。
+    - 或 `metadata["source"] == "inbox"`。
 
-    不算：语音助手（`<bot>-voice`）经 inbox 转交的 —— 那是真人用嘴说的，头是 `[from: 语音频道]`；
-    真人（chris）经 inbox 发来的 —— 飞书把它合成一条普通私聊（`metadata["human"] = True`），照常念。
+    不算：语音助手（`<bot>-voice`）经 inbox 转交的 —— 那是真人用嘴说的，头是 `[from: 语音频道]`。
+
+    inbox 里没有「真人」（2027-01-01 起）：`from` 是写入方自填的，发件人写 chris / chrisya
+    也照 bot 派来的活处理。飞书不再把这类消息合成主人私聊，也不再设 `metadata["human"]`，
+    这里也不再看这个字段。
     """
     if msg is None:
         return False
     md = getattr(msg, "metadata", None) or {}
-    if md.get("source") == "inbox" and not md.get("human"):
+    if md.get("source") == "inbox":
         return True
     from .step_format import split_channel_header
     head, _ = split_channel_header(getattr(msg, "content", "") or "")

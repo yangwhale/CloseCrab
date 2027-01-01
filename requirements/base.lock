@@ -12,7 +12,7 @@
 # This lock captures the FULL closure at a known-good snapshot.
 
 aiohappyeyeballs==2.6.1
-aiohttp==3.13.5
+aiohttp==3.14.5
 aiosignal==1.4.0
 annotated-doc==0.0.4
 annotated-types==0.7.0
@@ -69,4 +69,4 @@ typing-inspection==0.4.2
 urllib3==2.7.0
 uvicorn==0.46.0
 websockets==13.1
-yarl==1.23.0
+yarl==1.25.1

@@ -19,17 +19,37 @@ import logging
 log = logging.getLogger("closecrab.core.auth")
 
 
+def allowlist_permits(allowed, user_id, allow_all: bool = False) -> bool:
+    """白名单判定的唯一口径（Discord / 飞书 / 钉钉共用）。
+
+    空白名单＝拒绝所有人（2027-01-01 起，原来是放行所有人）。要对所有人开放，
+    必须在 Firestore 配置里显式写 `allow_all: true`。
+    """
+    if allow_all is True:
+        return True
+    return bool(allowed) and user_id in allowed
+
+
 class Auth:
     """用户鉴权，基于白名单。
 
     Args:
-        allowed_user_ids: 允许的用户 ID 集合。空集合表示允许所有用户。
+        allowed_user_ids: 允许的用户 ID 集合。空集合表示**拒绝所有用户**。
+        allow_all: 显式开放给所有人（对应配置里的 `allow_all: true`）。
     """
 
-    def __init__(self, allowed_user_ids: set[int] = None):
+    def __init__(self, allowed_user_ids: set[int] = None, allow_all: bool = False):
         self._allowed = allowed_user_ids or set()
+        self._allow_all = allow_all is True
+        if self._allow_all:
+            log.warning("auth: allow_all=true — this bot accepts messages from ANY user")
+        elif not self._allowed:
+            log.warning("auth: allowlist is empty — all users will be rejected "
+                        "(set allowed users, or allow_all: true to open it)")
+
+    @property
+    def allow_all(self) -> bool:
+        return self._allow_all
 
     def is_allowed(self, user_id: int) -> bool:
-        if not self._allowed:
-            return True
-        return user_id in self._allowed
+        return allowlist_permits(self._allowed, user_id, self._allow_all)

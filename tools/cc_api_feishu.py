@@ -1,5 +1,6 @@
 """CC API — Feishu 模块：以 Chris 身份发飞书消息（文字 + 语音）。"""
 import asyncio
+import hmac
 import logging
 import os
 import pathlib
@@ -9,8 +10,18 @@ from aiohttp import web
 
 log = logging.getLogger("cc-api.feishu")
 
-_API_KEY = os.environ.get("FEISHU_API_KEY", "[REDACTED-SECRET]")
+# 只从环境变量读，没有默认值；缺失时 register_routes() 拒绝启动。
+_API_KEY = os.environ.get("FEISHU_API_KEY", "").strip()
 _SEND_SCRIPT = str(pathlib.Path(__file__).parent.parent / "skills" / "feishu-user-msg" / "scripts" / "send_as_user.py")
+
+
+def _key_ok(key) -> bool:
+    if not _API_KEY or not isinstance(key, str) or not key:
+        return False
+    # 兼容 iOS 字体或键盘把大写 I 输成小写 l 的情况（仅当 key 以 "UI" 开头）
+    alt_key = _API_KEY.replace("UI", "Ul") if _API_KEY.startswith("UI") else _API_KEY
+    k = key.encode()
+    return hmac.compare_digest(k, _API_KEY.encode()) or hmac.compare_digest(k, alt_key.encode())
 
 
 def _check_key(request, body=None):
@@ -18,9 +29,7 @@ def _check_key(request, body=None):
         key = body.get("key", request.headers.get("X-API-Key", ""))
     else:
         key = request.headers.get("X-API-Key", request.query.get("key", ""))
-    # 兼容 iOS 字体或键盘把大写 I 输成小写 l 的情况 (UIxg vs Ulxg)
-    alt_key = _API_KEY.replace("UI", "Ul") if _API_KEY.startswith("UI") else _API_KEY
-    return key in (_API_KEY, alt_key)
+    return _key_ok(key)
 
 
 async def api_send(request):
@@ -76,7 +85,7 @@ async def api_send_audio(request):
                         f.write(chunk)
                 log.info("Received audio: %s (%d bytes)", audio_path, os.path.getsize(audio_path))
 
-        if key != _API_KEY:
+        if not _key_ok(key):
             return web.json_response({"error": "unauthorized"}, status=401)
         if not audio_path:
             return web.json_response({"error": "missing audio file"}, status=400)
@@ -98,6 +107,10 @@ async def api_send_audio(request):
 
 
 def register_routes(app: web.Application):
+    if not _API_KEY:
+        log.error("FEISHU_API_KEY is not set; refusing to start "
+                  "(the Feishu send-as-user API has no default key)")
+        raise SystemExit(1)
     app.router.add_post("/feishu/send", api_send)
     app.router.add_post("/feishu/api/send", api_send)
     app.router.add_post("/feishu/send_audio", api_send_audio)

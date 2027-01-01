@@ -109,7 +109,8 @@ def _resolve_config(bot_name: str) -> dict:
         # 飞书专属
         "app_id": cfg.get("app_id", ""),
         "app_secret": cfg.get("app_secret", ""),
-        "allowed_open_ids": set(cfg.get("allowed_open_ids", [])),
+        "allowed_open_ids": set(str(x) for x in cfg.get("allowed_open_ids", [])),
+        "allow_all": cfg.get("allow_all") is True,
         "auto_respond_chats": set(str(x) for x in cfg.get("auto_respond_chats", [])),
         "log_chat_id": cfg.get("log_chat_id", ""),
         "accelerator_override": cfg.get("accelerator_override", ""),
@@ -680,7 +681,7 @@ def main():
     from .core.bot import BotCore
     from .utils.stt import STTEngine
 
-    auth = Auth(allowed_user_ids=cfg["allowed_user_ids"])
+    auth = Auth(allowed_user_ids=cfg["allowed_user_ids"], allow_all=cfg.get("allow_all", False))
     session_mgr = SessionManager(state_dir=cfg["state_dir"])
 
     # Channel 切换检测：如果 channel 变了，清掉所有 active session 防止跨 channel resume 崩溃
@@ -822,6 +823,7 @@ def main():
             team_config=cfg.get("team"),
             log_chat_id=cfg.get("log_chat_id", ""),
             allowed_open_ids=cfg.get("allowed_open_ids", set()),
+            allow_all=cfg.get("allow_all", False),
             inbox_config=cfg.get("inbox"),
             state_dir=cfg["state_dir"],
             domain=domain,
@@ -844,6 +846,7 @@ def main():
             stt_engine=stt,
             bot_name=bot_name,
             allowed_staff_ids=cfg.get("allowed_open_ids", set()),
+            allow_all=cfg.get("allow_all", False),
             state_dir=cfg["state_dir"],
         )
     elif channel_type == "web":

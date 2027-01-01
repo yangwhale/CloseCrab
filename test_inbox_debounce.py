@@ -58,9 +58,9 @@ def test_receipt_bypasses():
 
 
 @pytest.mark.parametrize("sender", ["chris", "Chris", "chrisya", "CHRISYA"])
-def test_human_sender_bypasses(sender):
-    """真人经 inbox 说话走聊天路径，合并会打乱对话节奏。"""
-    assert _should(item(from_bot=sender)) is False
+def test_self_declared_human_sender_is_debounced_like_a_bot(sender):
+    """inbox 里没有真人（from 是写入方自填的，2027-01-01）：自称 chris 的照 bot 合并。"""
+    assert _should(item(from_bot=sender)) is True
 
 
 @pytest.mark.parametrize("sender", ["bunny-voice", "jarvis-voice", "BUNNY-VOICE"])

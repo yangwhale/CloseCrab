@@ -120,6 +120,9 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
         # 飞书收发开关 "on" / "off"（缺省 on ＝ 老行为）。off 只切飞书 WebSocket 和飞书出站，
         # 其余照常。原值透传，解析在 channels/feishu_link.parse。
         "feishu_link": data.get("feishu_link"),
+        # 白名单为空一律拒绝；要对所有人开放必须显式写 allow_all: true
+        # （bot 顶层或 channels.<active>.allow_all 任一处，只认布尔 true）。
+        "allow_all": data.get("allow_all") is True or channel_cfg.get("allow_all") is True,
     }
 
     # Flatten channel-specific config to top level
@@ -142,6 +145,10 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
     elif active_channel == "dingtalk":
         cfg["app_id"] = channel_cfg.get("client_id", "")
         cfg["app_secret"] = channel_cfg.get("client_secret", "")
+        # 钉钉白名单（staff id）。字段名优先 allowed_staff_ids，兼容 allowed_open_ids；
+        # main.py 统一以 allowed_open_ids 传给 DingTalkChannel。
+        cfg["allowed_open_ids"] = (channel_cfg.get("allowed_staff_ids")
+                                   or channel_cfg.get("allowed_open_ids") or [])
     elif active_channel == "web":
         # web channel 自己起 HTTP server，没有平台凭据，只有监听地址
         cfg["web_host"] = channel_cfg.get("host", "127.0.0.1")

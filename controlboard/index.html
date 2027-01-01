@@ -1959,18 +1959,12 @@
         }
       }
 
-      // If active_channel changed, send restart command via inbox
+      // active_channel changed: the bot must be restarted to pick it up.
+      // Restart via inbox ([system:restart]) is disabled since 2027-01-01 (inbox
+      // senders are self-declared); restart on the bot's host with
+      // scripts/self-restart.py --bot <name>.
       if (card === 'channel' && updates.active_channel && updates.active_channel !== cfg.active_channel) {
-        await addDoc(collection(db, "messages"), {
-          from: "control-board",
-          to: selectedBot,
-          instruction: `[system:restart] channel switched to ${updates.active_channel}`,
-          task_id: "",
-          status: "pending",
-          result: "",
-          created_at: Timestamp.now(),
-        });
-        showToast(`Configuration saved · ${selectedBot} restarting...`);
+        showToast(`Configuration saved · restart ${selectedBot} to apply (self-restart.py --bot ${selectedBot})`);
       } else {
         showToast('Configuration saved');
       }

@@ -630,6 +630,7 @@ class FeishuChannel(Channel):
         inbox_config: dict | None = None,
         state_dir: str | None = None,
         domain=None,
+        allow_all: bool = False,
         livekit_config: dict | None = None,
         feishu_link: bool = True,
     ):
@@ -651,6 +652,12 @@ class FeishuChannel(Channel):
         self._log_chat_id = log_chat_id
         self._log_buffer: _LogBuffer | None = None
         self._allowed_open_ids = allowed_open_ids or set()
+        # 白名单为空＝拒绝所有人；显式 allow_all: true 才开放（core/auth.allowlist_permits）
+        self._allow_all = allow_all is True
+        if self._allow_all:
+            log.warning("feishu: allow_all=true — accepting messages from ANY open_id")
+        elif not self._allowed_open_ids:
+            log.warning("feishu: allowlist is empty — all users will be rejected")
 
         # voice IO 实例引用 (run() 时如果 livekit_config 启用, 实例化并 await start)
         # 注: voice 不做异步双推 — bg callback 只发飞书,
@@ -732,9 +739,6 @@ class FeishuChannel(Channel):
         # 多阶段任务协议 V1 (详见 docs/inbox-task-protocol.md):
         # task_id -> _TaskState. 进程内存, jarvis 重启即丢 (V1 接受).
         self._task_registry: dict[str, _TaskState] = {}
-        # 真人经 inbox 发来、转成合成飞书事件的那些 message_id（见 _on_inbox_message_impl）：
-        # 走到镜像点时只同步回复到 App、不再同步原话（原话在 inbox 入口已经扇出过）。
-        self._inbox_synth_ids: set[str] = set()
         # CloseCrab App 经 host_turn → inject_synthetic_text 注入的合成 message_id → 原始 source
         # （供 is_control_reply 这种不走播放器的文字回执按原路扇回 App，绝不进 TTS）。
         self._app_synth_sources: dict[str, str] = {}
@@ -764,6 +768,12 @@ class FeishuChannel(Channel):
             on_flush=self._on_inbox_debounced_flush,
         )
 
+    def _open_id_allowed(self, open_id: str) -> bool:
+        """飞书白名单判定：空名单拒绝所有人，显式 allow_all 才开放（core/auth.allowlist_permits）。"""
+        from ..core.auth import allowlist_permits
+        return allowlist_permits(self._allowed_open_ids, open_id,
+                                 getattr(self, "_allow_all", False))
+
     @staticmethod
     def _inbox_debounce_key(item: dict) -> Optional[str]:
         """待合并的归到同一个 buffer；直通的返回 None。
@@ -783,17 +793,15 @@ class FeishuChannel(Channel):
         """只合并「无 phase 的独立任务」。
 
         V1 多阶段协议的 kickoff / progress / done 带顺序语义，揉进一个 turn 会
-        破坏它；系统命令和回执各有短路分支，合并了会走错路。这些一律零延迟直通。
+        破坏它；系统命令（一律拒绝）和回执各有短路分支，合并了会走错路。这些一律零延迟直通。
         """
         if item.get("phase"):
             return False
         ins = item.get("instruction") or ""
         if ins.startswith("[system:restart]") or ins.startswith("✅ 任务完成:"):
             return False
-        # 真人经 inbox 说话走的是聊天路径，合并会打乱对话节奏
+        # （发件人叫 chris / chrisya 的不再特殊对待：inbox 里没有真人，照 bot 合并。）
         from_bot = (item.get("from_bot") or "").lower()
-        if from_bot in {"chris", "chrisya"}:
-            return False
         # 语音转交同样是真人在说话。合并两句会让两个回答揉成一段 TTS 念出来，
         # 用户分不清哪句答的是哪个问题 —— 语音没有滚动条可以回看。
         if from_bot.endswith(_VOICE_SENDER_SUFFIX):
@@ -1716,7 +1724,7 @@ class FeishuChannel(Channel):
         群聊里别人互相 reaction 触发 bot。
         """
         # 鉴权：reactor 必须在白名单
-        if self._allowed_open_ids and user_open_id not in self._allowed_open_ids:
+        if not self._open_id_allowed(user_open_id):
             log.info(f"reaction from unauthorized {user_open_id}, ignored")
             return
 
@@ -2042,7 +2050,7 @@ class FeishuChannel(Channel):
     async def _handle_bot_menu_async(self, user_open_id: str, event_key: str) -> None:
         """处理 bot menu 点击：鉴权 → 找 chat → 转为文本命令或合成消息。"""
         # 鉴权
-        if self._allowed_open_ids and user_open_id not in self._allowed_open_ids:
+        if not self._open_id_allowed(user_open_id):
             log.warning(f"BOT_MENU unauthorized: {user_open_id}")
             return
 
@@ -2676,7 +2684,8 @@ class FeishuChannel(Channel):
         """处理 inbox 收到的消息.
 
         路由优先级:
-        1. 系统命令 ([system:restart]) 短路
+        1. 系统命令 ([system:restart]) 一律拒绝 —— inbox 的 from 是写入方自填的，
+           不能凭它重启进程（同机重启走 scripts/self-restart.py --bot）
         2. 老式回执 (✅ 任务完成:) 短路 — 向后兼容老 receipt 协议
         3. 有 phase 字段 -> 走多阶段任务协议 V1 (kickoff/progress/done)
         4. 无 phase 字段 -> 老 fallback (单条消息当独立任务执行)
@@ -2689,20 +2698,18 @@ class FeishuChannel(Channel):
         self._last_inbox_activity_at = datetime.now(timezone.utc)
         loop = asyncio.get_running_loop()
 
-        # 系统重启命令（如 control board 切换 channel 后触发）
+        # 经 inbox 的重启指令一律拒绝（2027-01-01 起）：inbox 的 from 由写入方
+        # 自填，任何能写 messages 集合的进程都能借它重启别的 bot。不执行、不交给模型。
         if instruction.startswith("[system:restart]"):
-            log.info(f"System restart requested via inbox: {instruction}")
+            log.warning(
+                f"Rejected inbox restart command from {from_bot!r} "
+                f"(record {record_id}): restart via inbox is disabled"
+            )
             if self._inbox:
                 await loop.run_in_executor(
-                    None, self._inbox.mark_done, record_id, "restarting"
+                    None, self._inbox.mark_done, record_id,
+                    "❌ rejected: restart via inbox is disabled",
                 )
-            from ..core import self_restart as _sr
-            _chat = self._self_restart_target()[1]
-            await self._say_restart_status("🔄 正在重启…", _chat)
-            await asyncio.sleep(0.5)
-            _sr.write_notice(self._state_path, _chat)
-            self._restart_requested = True
-            loop.stop()  # 让 run_forever() 退出，触发 run.sh 重启
             return
 
         # 回执消息：展示给用户，但不再执行（防止乒乓循环）
@@ -2756,61 +2763,8 @@ class FeishuChannel(Channel):
                 )
             return
 
-        # 人类用户通过 inbox 发消息时, 不回写 inbox (他们直接看飞书窗口)
-        _HUMAN_SENDERS = {"chris", "chrisya"}
-        is_human = from_bot.lower() in _HUMAN_SENDERS
-
-        if is_human and self._inbox:
-            await loop.run_in_executor(
-                None, self._inbox.mark_done, record_id, "human-sender, reply in chat"
-            )
-            user_open_id = next(iter(self._user_chats), "")
-            synthetic_id = f"inbox:{record_id}:{int(loop.time()*1000)}"
-            fake_data = {
-                "schema": "2.0",
-                "header": {
-                    "event_id": synthetic_id,
-                    "event_type": "im.message.receive_v1",
-                    "create_time": "0", "token": "",
-                    "app_id": self._app_id, "tenant_key": "",
-                },
-                "event": {
-                    "sender": {
-                        "sender_id": {"open_id": user_open_id},
-                        "sender_type": "user", "tenant_key": "",
-                    },
-                    "message": {
-                        "message_id": synthetic_id,
-                        "root_id": "", "parent_id": "",
-                        "create_time": "0",
-                        "chat_id": chat_id,
-                        "chat_type": "p2p",
-                        "message_type": "text",
-                        "content": json.dumps({"text": instruction}),
-                        "mentions": [],
-                    },
-                },
-            }
-            try:
-                synthetic_event = P2ImMessageReceiveV1(fake_data)
-            except Exception as e:
-                log.warning(f"inbox human synthetic event failed: {e}")
-                return
-            log.info(f"Inbox human sender {from_bot} → normal chat path: {instruction[:60]}")
-            await self._async_send_text(chat_id, f"📨 {from_bot}: {instruction}")
-            # 别的通道（App）：原话这里扇出（合成事件可能在命令 / 急停那几处就截走了，到不了镜像点）；
-            # 回复由 _handle_message_async 的镜像那条路补（记下这个合成 id，让它只镜像回复、不再镜像原话）。
-            await self._fanout(
-                "incoming", instruction, sender=from_bot, origin="inbox", human=True,
-                user_key=user_open_id)
-            if not hasattr(self, "_inbox_synth_ids"):
-                self._inbox_synth_ids = set()
-            if len(self._inbox_synth_ids) > 200:
-                self._inbox_synth_ids.clear()
-            self._inbox_synth_ids.add(synthetic_id)
-            await self._handle_message_async(synthetic_event)
-            return
-
+        # inbox 的 from 是写入方自填的，发件人叫 chris / chrisya 也不当真人：
+        # 不再合成「主人私聊」事件，一律按 bot 派来的活处理（is_inbox_turn，只显示不念）。
         await self._execute_task(
             task_id=task_id, summary=instruction, description="",
             chat_id=chat_id, id_type="chat_id",
@@ -3933,8 +3887,8 @@ class FeishuChannel(Channel):
                 return  # 其他 bot 消息忽略
 
             # 鉴权
-            if not is_team_msg and self._allowed_open_ids:
-                if sender_open_id not in self._allowed_open_ids:
+            if not is_team_msg:
+                if not self._open_id_allowed(sender_open_id):
                     # P2-1: 用户撤回原消息时不应 silent fail，fallback 到顶层 send
                     self._reply_text(
                         message_id,
@@ -4301,19 +4255,10 @@ class FeishuChannel(Channel):
             _mirror = (chat_type == "p2p" and not is_team_msg and bool(raw_content)
                        and str(message_id or "").startswith("om_")
                        and user_key == self._core.session_key())
-            # 真人经 inbox 发来的（合成事件）：原话在 inbox 入口已经扇出过了，这里只让回复也同步过去。
-            _synth_ids = getattr(self, "_inbox_synth_ids", None) or set()
-            _inbox_synth = str(message_id or "") in _synth_ids
-            if _inbox_synth:
-                _synth_ids.discard(str(message_id))
             if _mirror:
                 metadata["display_text"] = raw_content
                 metadata["source"] = "feishu"
                 metadata["voice"] = msg_type == "audio"
-            elif _inbox_synth:
-                metadata["source"] = "inbox"
-                # 真人经 inbox 发来的：照普通私聊念回复（`speech.is_inbox_turn` 只让 bot 派来的不念）
-                metadata["human"] = True
             # bot 回点表情（`<react/>`，App 表情回应第二期）挂到哪：飞书原消息（只认真消息 om_…，
             # `react_to_user` 判）；App 注入的那条带着 App 上那一行的段 id。
             metadata["message_id"] = str(message_id or "")
@@ -4438,12 +4383,11 @@ class FeishuChannel(Channel):
                 await reply_fn(str(result))
                 # ControlReply 绝不进 TTS / 播放器（不会发 ccr-），必须把文字回执显式同步到 App
                 # （特别是从 App 注入或 feishu_link=off 时，否则 App 侧完全无回音）。
-                if _mirror or _inbox_synth or _app_synth:
+                if _mirror or _app_synth:
                     _ctrl_origin = (
                         _app_synth_src if _app_synth_src
                         else ("closecrab-app-voice" if (_app_synth and _injected_voice)
-                              else ("closecrab-app" if _app_synth
-                                    else ("inbox" if _inbox_synth else "feishu")))
+                              else ("closecrab-app" if _app_synth else "feishu"))
                     )
                     await self._fanout(
                         "reply", str(result), origin=_ctrl_origin, user_key=user_key,
@@ -4501,7 +4445,7 @@ class FeishuChannel(Channel):
                 # （语音模式整段念；否则念 <voice-summary> 或去格式的正文）。2026-12-09 第 3 步。
                 # 主人私聊里的这一轮再同步到 App（没念出来的那种，念了的由播放器推）。
                 asyncio.create_task(self._core.finish_reply(
-                    msg, raw_result, self, shown=result if (_mirror or _inbox_synth) else None))
+                    msg, raw_result, self, shown=result if _mirror else None))
                 # bot 举手且带了推荐答案：正文后面补一张按钮卡。
                 await self._send_ask_options_card(chat_id, user_key)
             else:
@@ -4768,7 +4712,7 @@ class FeishuChannel(Channel):
             await self._async_send_text(chat_id, result or "No active session.")
 
         elif cmd == "/restart":
-            if self._allowed_open_ids and user_key not in self._allowed_open_ids:
+            if not self._open_id_allowed(user_key):
                 await self._async_send_text(chat_id, "Not authorized.")
                 return
             await self._say_restart_status("🔄 正在重启…", chat_id)

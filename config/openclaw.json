@@ -2,7 +2,7 @@
   "gateway": {
     "auth": {
       "mode": "token",
-      "token": "[REDACTED-SECRET]"
+      "token": "${OPENCLAW_GATEWAY_TOKEN}"
     },
     "mode": "local"
   },

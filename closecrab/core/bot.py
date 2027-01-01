@@ -620,7 +620,7 @@ class BotCore:
         mode = speech if speech is not None else msg.metadata.get("speech")
         # 别的 bot 经收件箱派来的这一轮：最终回复只显示、不念（Chris 2027-01-01 13:03 —— 满屏提交号、
         # 文件名、类名念出来没法听）。返回 "" ⇒ 调用方照「没进播放器」把文字发出去（`finish_reply` 扇给 App 一行
-        # `ccm-`，影子 source=inbox、spoken=false）。语音助手转交、真人经 inbox 的不算，见 `is_inbox_turn`。
+        # `ccm-`，影子 source=inbox、spoken=false）。语音助手转交的不算（发件人叫 chris 也照 bot 算），见 `is_inbox_turn`。
         if is_inbox_turn(msg):
             log.info("收件箱触发的这一轮：回复只显示不念（%d 字）", len(result or ""))
             if plan is not None:

@@ -1205,8 +1205,17 @@ with open(path, 'w') as f:
 
         if [[ ! -f "$HOME/.openclaw/openclaw.json" ]]; then
             if [[ -f "$SCRIPT_DIR/config/openclaw.json" ]]; then
-                envsubst < "$SCRIPT_DIR/config/openclaw.json" > "$HOME/.openclaw/openclaw.json"
-                echo "  已生成 ~/.openclaw/openclaw.json"
+                # gateway 令牌每台机器一把：外部没给就现生成，绝不用仓库里的固定值。
+                # 只在子 shell 里 export，不落 ~/.zshenv；令牌只存在生成的配置文件里。
+                (
+                    umask 077
+                    if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
+                        OPENCLAW_GATEWAY_TOKEN="$(python3 -c "import secrets;print(secrets.token_hex(24))")"
+                    fi
+                    export OPENCLAW_GATEWAY_TOKEN
+                    envsubst < "$SCRIPT_DIR/config/openclaw.json" > "$HOME/.openclaw/openclaw.json"
+                )
+                echo "  已生成 ~/.openclaw/openclaw.json（gateway 令牌为本机随机生成）"
             fi
         else
             echo "  ~/.openclaw/openclaw.json 已存在, 跳过"

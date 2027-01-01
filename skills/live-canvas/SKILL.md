@@ -31,9 +31,12 @@ Jarvis (curl API)  ──→  cc-api.py (port 8766)  ──→  WebSocket  ─�
 # 检查
 ss -tlnp | grep 8766
 
-# 没跑的话启动
+# 没跑的话启动（FEISHU_API_KEY 必须在环境里，缺了 cc-api 拒绝启动）
 cd ~/CloseCrab && setsid python3 tools/cc-api.py --port 8766 > /tmp/live-board.log 2>&1 &
 ```
+
+默认只监听 `127.0.0.1`。要让内网其他机器直接看实时画布，显式加 `--host 0.0.0.0`
+（或环境变量 `CC_API_HOST`）。
 
 ### 2. 画图 API
 

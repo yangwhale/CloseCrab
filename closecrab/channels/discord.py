@@ -681,13 +681,16 @@ class DiscordChannel(Channel):
         self._inbox_processing.add(doc_id)
         log.info(f"Processing inbox message from {from_bot}: {instruction[:60]}")
 
-        # System restart command (e.g. from control board after channel switch)
+        # 经 inbox 的重启指令一律拒绝（2027-01-01 起）：inbox 的 from 由写入方自填，
+        # 不能凭它重启进程。同机重启走 scripts/self-restart.py --bot。
         if instruction.startswith("[system:restart]"):
-            log.info(f"System restart requested via inbox: {instruction}")
+            log.warning(
+                f"Rejected inbox restart command from {from_bot!r} "
+                f"(doc {doc_id}): restart via inbox is disabled"
+            )
             if self._inbox:
-                self._inbox.mark_done(doc_id, "restarting")
-            self._restart_requested = True
-            await self._bot.close()
+                self._inbox.mark_done(doc_id, "❌ rejected: restart via inbox is disabled")
+            self._inbox_processing.discard(doc_id)
             return
 
         # Receipt messages: feed into session so bot knows about it, don't execute as task
@@ -784,7 +787,7 @@ class DiscordChannel(Channel):
                 self._inbox.mark_done(doc_id, "❌ 无可用的会话")
             return
 
-        # 语音助手（`<bot>-voice`）或真人经 inbox 发来的急停口令：跟直接打字急停
+        # 语音助手（`<bot>-voice`）经 inbox 发来的急停口令：跟直接打字急停
         # 一样，抢在 worker.send 之前处理。别的 bot 发「停止」不触发。
         # 见 closecrab/core/stop_commands.py（跟 feishu 的 _try_inbox_stop 同一套）。
         from ..core import stop_commands
@@ -816,9 +819,9 @@ class DiscordChannel(Channel):
         try:
             await self._send_long(target_channel, f"📨 **{from_bot}** 派活：{instruction[:200]}")
             # inbox 回合对所有通道对等显示（2026-12-10）：收到的指令、回复同时扇出到 App。
+            # inbox 里没有真人：发件人叫 chris 也照 bot 显示（from 是写入方自填的）
             await self._fanout(
-                "incoming", instruction, sender=from_bot, origin="inbox",
-                human=from_bot.lower() in ("chris", "chrisya"))
+                "incoming", instruction, sender=from_bot, origin="inbox", human=False)
             result = await worker.send(
                 instruction,
                 on_input_needed=self._make_input_callback(target_channel, user_key, is_inbox=True),

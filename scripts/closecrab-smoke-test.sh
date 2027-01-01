@@ -288,7 +288,7 @@ check_bot_log_recent() {
     else
         fail bot_log_recent "log silent ${age}s (>24h)"
         _suggest bot_log_recent \
-            "python3 ~/CloseCrab/scripts/inbox-send.py $bot '/restart'" \
+            "python3 ~/CloseCrab/scripts/self-restart.py --bot $bot --note 'smoke-test: log silent >24h'" \
             "Bot log silent >24h -- likely stuck, restart it."
     fi
 }

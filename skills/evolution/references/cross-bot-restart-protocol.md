@@ -10,6 +10,10 @@
 | `SIGHUP` | main.py signal handler → `sys.exit(129)` → run.sh restart | ✅ 干净，保留 session_id，evolution 用这个 |
 | `SIGTERM` | main.py signal handler → `sys.exit(143)` → run.sh **不重启** | 用于停止，不是重启 |
 | `SIGKILL` | OS 立杀进程 | 丢未 flush 的 Firestore log + 子进程 zombie，**禁用** |
+| inbox `[system:restart]` / inbox 发 `/restart` | **已取消（2027-01-01）**：bot 收到一律拒绝并记 warning | inbox 的 `from` 是写入方自填的，不能凭它重启进程 |
+
+`restart-peer-bot.sh` 只能重启**同一台机器**上的 bot。目标 bot 在别的机器上时，
+不要再试 inbox 重启：用 `scripts/dispatch-bot.sh`（经 SSH 操作那台机器），或者找人。
 
 ## Why nohup + sleep + setsid
 

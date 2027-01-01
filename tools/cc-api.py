@@ -6,9 +6,13 @@
   cc_api_feishu.py  飞书消息 API（以 Chris 身份发消息）
 
 用法:
-    python3 tools/cc-api.py --port 8766
+    FEISHU_API_KEY=... python3 tools/cc-api.py --port 8766
+
+默认只监听 127.0.0.1；要对外暴露用 --host 或环境变量 CC_API_HOST 显式指定。
+飞书模块要求环境变量 FEISHU_API_KEY，缺失时拒绝启动。
 """
 import logging
+import os
 from aiohttp import web
 
 log = logging.getLogger("cc-api")
@@ -34,7 +38,7 @@ if __name__ == "__main__":
     import argparse
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--host", default=os.environ.get("CC_API_HOST", "127.0.0.1"))
     args = p.parse_args()
     app = create_app()
     log.info("CC API starting on %s:%d", args.host, args.port)

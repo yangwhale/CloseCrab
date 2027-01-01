@@ -43,6 +43,7 @@ from dingtalk_stream import (
 
 from .base import Channel
 from ..utils.model_display import shorten_model_name
+from ..core.auth import allowlist_permits
 from ..core.types import UnifiedMessage
 from ..core.playback_commands import is_control_reply
 from ..utils.stt import STTEngine
@@ -158,6 +159,7 @@ class DingTalkChannel(Channel):
         bot_name: str = "default",
         allowed_staff_ids: set[str] | None = None,
         state_dir: str | None = None,
+        allow_all: bool = False,
     ):
         self._client_id = client_id
         self._client_secret = client_secret
@@ -168,6 +170,12 @@ class DingTalkChannel(Channel):
         self._boot_time = time.time()  # self-restart 冷却基准
         self._ready = False
         self._allowed_staff_ids = allowed_staff_ids or set()
+        # 白名单为空＝拒绝所有人；显式 allow_all: true 才开放（core/auth.allowlist_permits）
+        self._allow_all = allow_all is True
+        if self._allow_all:
+            log.warning("dingtalk: allow_all=true — accepting messages from ANY staff id")
+        elif not self._allowed_staff_ids:
+            log.warning("dingtalk: allowlist is empty — all senders will be rejected")
 
         # user_key -> 最后一条 incoming_message（用于主动发消息）
         self._user_last_msg: dict[str, ChatbotMessage] = {}
@@ -357,12 +365,11 @@ class DingTalkChannel(Channel):
             log.info(f"MSG: sender={sender_id} conv_type={conversation_type} "
                      f"msg_type={message_type} conv_id={msg.conversation_id}")
 
-            # 鉴权
-            if self._allowed_staff_ids:
-                if sender_id not in self._allowed_staff_ids:
-                    self._reply_text_sync(msg, "You are not authorized to use this bot.")
-                    log.warning(f"Unauthorized: {sender_id}")
-                    return
+            # 鉴权：白名单为空一律拒绝（不再「名单空就跳过」）
+            if not allowlist_permits(self._allowed_staff_ids, sender_id, self._allow_all):
+                self._reply_text_sync(msg, "You are not authorized to use this bot.")
+                log.warning(f"Unauthorized: {sender_id}")
+                return
 
             # 解析消息内容
             content = ""

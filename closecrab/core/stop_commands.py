@@ -21,10 +21,11 @@ Chris 2026-11-30 定的划分：
 ## 只认谁发来的
 
 只认本 bot 自己的语音助手（sender == `<bot>-voice`，lk-gemini-agent 和
-gemini_live_bridge 都这么写）和真人（chris / chrisya）。**别的 bot 经 inbox
-发来的「停止」不触发** —— 否则 bot 之间互相派活时一句「停止」就能把对方急停。
-（真人走 inbox 的那条在飞书里本来就转进了普通聊天路径，那里已有急停检查；
-这里认它只是为了 Discord 这种没有聊天路径转接的 channel。）
+gemini_live_bridge 都这么写）。**别的 bot 经 inbox 发来的「停止」不触发** ——
+否则 bot 之间互相派活时一句「停止」就能把对方急停。
+
+发件人叫 chris / chrisya 的也不认（2027-01-01 起）：inbox 的 `from` 是写入方
+自填的，inbox 里没有「真人」。真人急停直接在飞书 / Discord / App 里说。
 
 ## 为什么在 channel 的 inbox 入口、而不是 BotCore.handle_message 里
 
@@ -57,7 +58,6 @@ STOP_WORDS: tuple[str, ...] = (
 # 语音助手发给本体的标准急停命令（所有急停词都归一成这一句再发）。
 STANDARD = "停止"
 
-HUMAN_SENDERS = frozenset({"chris", "chrisya"})
 VOICE_SENDER_SUFFIX = "-voice"
 
 REPLY_STOPPED = "⏹ 已中断。"
@@ -78,12 +78,10 @@ def match(text: str) -> Optional[str]:
 
 
 def is_trusted_source(from_bot: str, bot_name: str) -> bool:
-    """只有本 bot 的语音助手和真人能经 inbox 急停。别的 bot 不行。"""
+    """只有本 bot 的语音助手能经 inbox 急停。别的 bot（包括自称 chris 的）不行。"""
     f = (from_bot or "").strip().lower()
     if not f:
         return False
-    if f in HUMAN_SENDERS:
-        return True
     b = (bot_name or "").strip().lower()
     return bool(b) and f == b + VOICE_SENDER_SUFFIX
 
