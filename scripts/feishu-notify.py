@@ -3,7 +3,7 @@
 
 2026-12-10 起对等显示：bot 在跑时交给 bot（Firestore inbox 一条 `notify_only` 消息，bot 收到后
 **不跑 LLM**，照原样发飞书 ＋ 以 notice 扇给 App 等其他通道）；bot 不在（6 秒没人认领）才自己直发飞书。
-飞书上看到的跟原来一模一样，不会发两遍。细节见 `closecrab/utils/feishu_notify.py`。
+飞书上看到的跟原来一模一样，不会发两遍。细节见 `closecrab/infra/feishu_notify.py`。
 `--to` / `--voice` / `--direct` 仍是老路（直发飞书）。
 bot 配了 `feishu_link=off` 时：交接照走（bot 只推 App）；需要直发飞书的情况一律不发，打印「feishu_link=off，未发送」。
 
@@ -46,7 +46,7 @@ DEFAULT_BOT = os.environ.get("BOT_NAME") or ""
 
 def _db():
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from closecrab.utils.gcp_env import firestore_client
+    from closecrab.infra.gcp_env import firestore_client
     return firestore_client()
 
 
@@ -58,9 +58,9 @@ def _load_bot(bot: str) -> dict:
 
 
 def _host_cfg(bot_doc: dict) -> dict:
-    """主通道配置：channels.host 优先、没有再读旧的 channels.feishu（closecrab/utils/host_config.py）。"""
+    """主通道配置：channels.host 优先、没有再读旧的 channels.feishu（closecrab/infra/host_config.py）。"""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from closecrab.utils.host_config import host_channel_config
+    from closecrab.infra.host_config import host_channel_config
     return host_channel_config(bot_doc)[1]
 
 
@@ -152,7 +152,7 @@ def main() -> None:
     id_type = args.id_type or ("open_id" if target.startswith("ou_") else "chat_id")
 
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from closecrab.utils import feishu_notify as fn
+    from closecrab.infra import feishu_notify as fn
 
     # 对等显示：纯文字、发给默认收件人（主人）时先交给在跑的 bot —— 它照原样发飞书，再扇给 App。
     # bot 6 秒没认领（不在跑 / 老版本）就收回、往下走老路直发。

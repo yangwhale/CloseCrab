@@ -1,4 +1,4 @@
-"""TTS 模型 / 音色实时配置（closecrab/voice/tts_config.py）的单测，全部 mock Firestore。
+"""TTS 模型 / 音色实时配置（closecrab/speech/tts_config.py）的单测，全部 mock Firestore。
 
 守的事：
 1. 优先级：模型 env > bots.tts > global.tts > 默认；音色 bots.tts > 旧字段 > global.tts > 抛
@@ -20,7 +20,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from closecrab.voice import tts_config as tc  # noqa: E402
+from closecrab.speech import tts_config as tc  # noqa: E402
 
 M31, M38, M38L = "gemini-3.1-flash-tts-preview", "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"
 
@@ -268,13 +268,13 @@ def test_not_started_ignores_local_file(tmp_path, monkeypatch):
     (home / ".closecrab" / "tts_model").write_text(M38L + "\n")
     monkeypatch.setenv("HOME", str(home))
     assert tc.tts_model() == tc.DEFAULT_TTS_MODEL
-    from closecrab.voice import gemini_tts as gt
+    from closecrab.speech import gemini_tts as gt
     assert gt.tts_model() == tc.DEFAULT_TTS_MODEL
     assert gt.DEFAULT_TTS_MODEL == tc.DEFAULT_TTS_MODEL
 
 
 def test_gemini_tts_follows_live_config():
-    from closecrab.voice import gemini_tts as gt
+    from closecrab.speech import gemini_tts as gt
     c = _client()
     tc.start("jarvis", client=c)
     assert gt.tts_model() == M31

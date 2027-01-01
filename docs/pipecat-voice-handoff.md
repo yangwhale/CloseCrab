@@ -5,7 +5,7 @@
 > 唯一提到 pipecat 的地方是 `deploy.sh`（搜 `pipecat`） —— 一段**删除**遗留
 > pipecat MCP 配置的清理代码。没有实现、没有调用方、零入链。
 >
-> 语音最终走的是另一条路（Channel 层 STT + `voice/tts_config.py`）。
+> 语音最终走的是另一条路（Channel 层 STT + `speech/tts_config.py`）。
 > 本文保留为选型记录，**不要照着实施**。
 
 

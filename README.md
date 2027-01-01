@@ -65,8 +65,8 @@ CloseCrab 把 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实�
 | **Channels (4)** | `closecrab/channels/` | `host.py`（主通道，所有 bot 共用的主处理流程；原名 `feishu.py`，旧名留了兼容壳）· `discord.py` · `dingtalk.py` · `web.py`（**不是平台适配器**，自建 aiohttp 请求–响应入口，出站文本走 `sanitize_outbound()`） |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
 | **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、三个哑出口）· `discord_voice_sidecar.py`（直播流 + DAVE E2EE）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `zello_voice_sidecar.py`（PTT）· `instant_ack.py` / `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/`（自带网页语音端 + Live2D） |
-| **STT** | `closecrab/utils/stt.py` | Gemini → Chirp2 → Whisper fallback 链 |
-| **Inbox** | `closecrab/utils/firestore_inbox.py` | Bot 间实时消息（Firestore `on_snapshot`） |
+| **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback 链 |
+| **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot 间实时消息（Firestore `on_snapshot`） |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | 单例 daemon 30s tick，定时任务与长跑盯梢共用一条时间线 |
 
 ---
@@ -302,9 +302,9 @@ skills/tts-generator/scripts/tts-generate.py "[casually] hello"
 
 | 机制 | 代码 | 它干什么 | 怎么关 |
 |---|---|---|---|
-| **会话自动召回（记忆第五层）** | `utils/session_recall.py` + `session_search.py` | 消息超过一定长度时，自动到历史会话里检索相关片段**前置注入 prompt**；每 turn 还起一次小模型给召回结果打相关性分。本地 SQLite FTS5 索引 | 见 `core/bot.py` 里的召回开关 |
-| **GBrain 索引注入** | `utils/gbrain_index.py` | 启动时把知识库索引塞进 system prompt，吃 cold-start token | `bots/{name}.gbrain_index.enabled = false` |
-| **Vertex 用量策略兜底** | `utils/usage_policy_fallback.py` | 撞到 Usage Policy 限制时**静默换一个模型用 SDK 重发** —— 你拿到的回复可能不是配置里那个模型出的 | 看日志里的 fallback 记录 |
+| **会话自动召回（记忆第五层）** | `infra/session_recall.py` + `session_search.py` | 消息超过一定长度时，自动到历史会话里检索相关片段**前置注入 prompt**；每 turn 还起一次小模型给召回结果打相关性分。本地 SQLite FTS5 索引 | 见 `core/bot.py` 里的召回开关 |
+| **GBrain 索引注入** | `infra/gbrain_index.py` | 启动时把知识库索引塞进 system prompt，吃 cold-start token | `bots/{name}.gbrain_index.enabled = false` |
+| **Vertex 用量策略兜底** | `bot/usage_policy_fallback.py` | 撞到 Usage Policy 限制时**静默换一个模型用 SDK 重发** —— 你拿到的回复可能不是配置里那个模型出的 | 看日志里的 fallback 记录 |
 | **入站消息防抖** | `utils/inbound_debouncer.py` | 连发几条消息会被合并成一次 turn（bot 会先「愣一下」），省 token | — |
 
 ### 语音相关的两个标签
@@ -341,7 +341,7 @@ scripts/publish-cc-page.sh <本地html> [--to pages|assets|both]
 | **MCP API keys** | GitHub · Context7 · Jina——各解锁一个 MCP server |
 | **Zello 账号** | PTT 对讲通道（开发者 token 由本地私钥每次登录现签） |
 
-> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，Discord 语音 sidecar 在新系统上需要先装 `audioop-lts`。音色配置模块 `voice/tts_config.py` 已刻意做成零重依赖，不受影响。
+> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，Discord 语音 sidecar 在新系统上需要先装 `audioop-lts`。音色配置模块 `speech/tts_config.py` 已刻意做成零重依赖，不受影响。
 
 ---
 

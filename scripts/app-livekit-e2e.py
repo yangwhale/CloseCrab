@@ -93,7 +93,7 @@ def setup_bot(room: str, tmp: str):
     L._archive_app_voice = lambda *a, **k: None
     L.archive_voice_corpus = lambda *a, **k: None
 
-    from closecrab.utils.secrets import livekit_api_secret
+    from closecrab.infra.secrets import livekit_api_secret
     shared = _load_shared_cfg()
     cfg = {"url": shared["url"], "api_key": shared["api_key"],
            "api_secret": livekit_api_secret(), "room": room}

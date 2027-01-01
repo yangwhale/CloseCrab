@@ -17,7 +17,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from closecrab.utils import firestore_inbox as fi  # noqa: E402
+from closecrab.infra import firestore_inbox as fi  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("wt", _ROOT / "scripts" / "watch-task.py")
 wt = importlib.util.module_from_spec(_spec)

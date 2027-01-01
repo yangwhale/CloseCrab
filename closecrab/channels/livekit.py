@@ -19,7 +19,7 @@
 收两样东西，都来自 bot 自己那个房间里的 App 用户：
 
     lk.chat   文字（聊天框、锁屏实时活动的快捷回复，都是 `session.send(text:)`）
-    cc.voice  按住说话录的一段（字节流）→ 共用的 STT（`utils/stt.py`）转文字
+    cc.voice  按住说话录的一段（字节流）→ 共用的 STT（`speech/stt.py`）转文字
 
 收下之后交给 **BotCore**（`submit_from_channel`），不再借飞书频道。BotCore 负责把
 这条用户消息同步给会话挂着的其他通道显示（飞书画那行「📱 CloseCrab：…」），再决定
@@ -91,14 +91,14 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from .base import Channel
 from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
-from ..utils.stt import archive_voice_corpus
+from ..speech.stt import archive_voice_corpus
 from ..voice import app_attention, app_audio, app_chat_shadow, app_files, app_quote, app_react, app_ui, livekit_out
 from ..core import app_queue
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
 if TYPE_CHECKING:
     from ..core.bot import BotCore
-    from ..utils.stt import STTEngine
+    from ..speech.stt import STTEngine
 
 log = logging.getLogger("closecrab.channels.livekit")
 

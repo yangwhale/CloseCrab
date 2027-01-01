@@ -53,7 +53,7 @@ def _done():
 
 import pytest  # noqa: E402
 
-from closecrab.voice import gemini_tts as gt  # noqa: E402
+from closecrab.speech import gemini_tts as gt  # noqa: E402
 
 _MISSING = object()
 
@@ -105,7 +105,7 @@ def test_default_model_resolution():
     check("TTS_MODEL 空白 → 默认", gt.tts_model() == M38)
     os.environ.pop("TTS_MODEL", None)
     os.environ["HOME"] = _old_home
-    check("gemini_tts.tts_model 走 tts_config", "_live_tts_model()" in source_of("closecrab.voice.gemini_tts"))
+    check("gemini_tts.tts_model 走 tts_config", "_live_tts_model()" in source_of("closecrab.speech.gemini_tts"))
     src = "[focus] 好，结果出来了。[thinking] 见 [1]。"
     check("_clean_text_for_tts 不动方括号情绪标签", gt._clean_text_for_tts(src) == src)
     check("不再有剥标签的 prepare_tts_text（Chris 定：标签留在正文）", not hasattr(gt, "prepare_tts_text"))
@@ -174,7 +174,7 @@ def test_cache_key_and_stream_path():
     # 12-16 起请求文本叫 req_text（0 字节后会换成去掉情绪标签的版本再试），config 也要跟着它算
     calls = re.findall(r"generate_content_stream\(\s*model=model, contents=req_text,\s*config=([^\n]+)", sidecar_src)
     check("两处正式请求都用 config_for_text", len(calls) == 2 and all("config_for_text(config, req_text" in c for c in calls), calls)
-    check("LiveKit GeminiTTS 默认也走 tts_model()", "model or tts_model()" in source_of("closecrab.voice.gemini_tts"))
+    check("LiveKit GeminiTTS 默认也走 tts_model()", "model or tts_model()" in source_of("closecrab.speech.gemini_tts"))
     _done()
 
 

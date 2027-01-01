@@ -67,13 +67,13 @@ def _gemini_client():
     global _gemini
     if _gemini is None:
         from google import genai
-        from ..utils.gcp_env import vertex_project
+        from ..infra.gcp_env import vertex_project
         _gemini = genai.Client(vertexai=True, project=vertex_project(), location=LOCATION)
     return _gemini
 
 
 async def _call_claude(model: str, text: str) -> str:
-    from closecrab.utils.info_scorer import _get_client
+    from closecrab.infra.info_scorer import _get_client
     client = await _get_client()
     if client is None:
         raise RuntimeError("AsyncAnthropicVertex 不可用")

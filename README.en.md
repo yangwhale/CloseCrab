@@ -52,8 +52,8 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 | **Channels (4)** | `closecrab/channels/` | `host.py` (the host channel — the main pipeline every bot shares; formerly `feishu.py`, which remains as a compatibility shim) · `discord.py` · `dingtalk.py` · `web.py` (**not a platform adapter** — a self-hosted aiohttp request/response entrance; outbound text goes through `sanitize_outbound()`) |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
 | **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, three dumb sinks) · `discord_voice_sidecar.py` (live stream + DAVE E2EE) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `zello_voice_sidecar.py` (PTT) · `instant_ack.py` / `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/` (built-in web voice client + Live2D) |
-| **STT** | `closecrab/utils/stt.py` | Gemini → Chirp2 → Whisper fallback chain |
-| **Inbox** | `closecrab/utils/firestore_inbox.py` | Bot-to-bot real-time messaging (Firestore `on_snapshot`) |
+| **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback chain |
+| **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot-to-bot real-time messaging (Firestore `on_snapshot`) |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | Single-instance daemon on a 30 s tick; scheduled jobs and long-run watchers share one timeline |
 | **Voice install** | `scripts/install-livekit.sh` | LiveKit SFU + frontend + Gemini Live agent + Caddy, installed per component |
 
@@ -538,7 +538,7 @@ Three differences to remember before changing it:
 | **MCP API keys** | GitHub · Context7 · Jina — each unlocks an MCP server |
 | **Zello account** | PTT lane (the developer token is signed on the fly by a local private key at each login) |
 
-> **Python 3.13+ note**: `audioop` was removed by PEP 594, so the Discord voice sidecar needs `audioop-lts` installed first on newer systems. The voice-config module `voice/tts_config.py` was deliberately kept dependency-free and is unaffected.
+> **Python 3.13+ note**: `audioop` was removed by PEP 594, so the Discord voice sidecar needs `audioop-lts` installed first on newer systems. The voice-config module `speech/tts_config.py` was deliberately kept dependency-free and is unaffected.
 
 ---
 

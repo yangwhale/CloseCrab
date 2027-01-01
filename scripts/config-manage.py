@@ -27,7 +27,7 @@ Examples:
     config-manage.py set jarvis model claude-sonnet-4-6@default
 
 主通道（host）：原名 feishu，2027-01-01 改名。`active_channel` 写 host 或 feishu 都行；
-配置段 channels.host 优先、没有再读 channels.feishu（closecrab/utils/host_config.py）。
+配置段 channels.host 优先、没有再读 channels.feishu（closecrab/infra/host_config.py）。
 老 bot 迁移用 scripts/migrate-feishu-to-host.py。
 """
 
@@ -40,7 +40,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from closecrab.constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
-from closecrab.utils.host_config import HOST_CHANNEL_NAMES, host_config_section, is_host_channel
+from closecrab.infra.host_config import HOST_CHANNEL_NAMES, host_config_section, is_host_channel
 from google.cloud import firestore
 
 def _detect_claude_bin() -> str:
@@ -260,7 +260,7 @@ def cmd_set_livekit(args):
     """Write bots/{bot_name}.livekit field for voice IO.
 
     **不再往 bot 文档里抄 api_secret**（2026-12-30 起）：它只在 Secret Manager
-    （`livekit-api-secret`），bot 启动时由 `closecrab/utils/secrets.py` 现读。
+    （`livekit-api-secret`），bot 启动时由 `closecrab/infra/secrets.py` 现读。
     这里只写 url / api_key / frontend_url 等不敏感项。
 
     api_key 两种来源:

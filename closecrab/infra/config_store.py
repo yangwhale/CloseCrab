@@ -35,7 +35,7 @@ Document structure:
             app_id: str
             app_secret: str
             allowed_open_ids, voice_mode_users, auto_respond_chats, log_chat_id ...
-        feishu:                 # 旧名。没有 channels.host 时读这一段（见 utils/host_config.py）
+        feishu:                 # 旧名。没有 channels.host 时读这一段（见 infra/host_config.py）
             app_id: str
             app_secret: str
         lark:
@@ -61,7 +61,7 @@ from google.cloud import firestore
 from ..constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
 from .host_config import HOST_CHANNEL_TYPE, host_config_section, is_host_channel
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("closecrab.utils.config_store")  # logger 名沿用搬家前的，见 docs/architecture.md 2.3
 
 def _resolve_claude_bin(configured: str) -> str:
     """Resolve Claude CLI path: verify configured path exists, fallback to shutil.which."""
@@ -136,7 +136,7 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
         "effort_level": data.get("effort_level", ""),
         "claude_proxy_url": data.get("claude_proxy_url"),
         # LiveKit voice IO 配置 (顶层, 跟 channel 解耦):
-        # {url, api_key, frontend_url, enabled}；api_secret 在 Secret Manager（utils/secrets.py）
+        # {url, api_key, frontend_url, enabled}；api_secret 在 Secret Manager（infra/secrets.py）
         "livekit": data.get("livekit") or {},
         # GBrain index injection 配置: {list_limit, salience_days, base_url, creds_path, timeout, enabled}
         "gbrain_index": data.get("gbrain_index") or {},

@@ -42,11 +42,11 @@ from dingtalk_stream import (
 )
 
 from .base import Channel
-from ..utils.model_display import shorten_model_name
+from ..core.model_display import shorten_model_name
 from ..core.auth import allowlist_permits
 from ..core.types import UnifiedMessage
 from ..core.playback_commands import is_control_reply
-from ..utils.stt import STTEngine
+from ..speech.stt import STTEngine
 
 if TYPE_CHECKING:
     from ..core.bot import BotCore

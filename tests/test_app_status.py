@@ -23,7 +23,7 @@ sys.path.insert(0, ".")
 import pytest  # noqa: E402
 
 from closecrab.core.app_status import build_app_status  # noqa: E402
-from closecrab.utils.model_display import shorten_worker_name  # noqa: E402
+from closecrab.core.model_display import shorten_worker_name  # noqa: E402
 from closecrab.voice import livekit_out as M  # noqa: E402
 
 
@@ -56,7 +56,7 @@ def test_worker_short_names():
 
 
 def test_unlisted_gemini_names_stay_short():
-    from closecrab.utils.model_display import shorten_model_name as s
+    from closecrab.core.model_display import shorten_model_name as s
     assert s("gemini-4-alpha-high") == "Alpha H"         # 变体名 + 思考档首字母
     assert s("gemini-4-neon-xhigh") == "Neon XH"
     assert s("gemini-4-alpha") == "Alpha"

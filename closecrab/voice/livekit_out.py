@@ -169,7 +169,7 @@ def _load_config(bot_name: str, *, require_enabled: bool = True) -> dict | None:
         log.warning("读 LiveKit 配置失败: %s", e)
         return None
 
-    from ..utils.secrets import SecretUnavailable, livekit_api_secret
+    from ..infra.secrets import SecretUnavailable, livekit_api_secret
     try:
         api_secret = livekit_api_secret()
     except SecretUnavailable as e:

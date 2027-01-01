@@ -71,10 +71,10 @@ try:
 except ImportError:
     _lk_google = None
 
-from .chirp_stt import ChirpSTT, _DEFAULT_PHRASE_BOOST
-from .chirp_phrases import default_phrases as _default_chirp_phrases
-from .gemini_stt import GeminiSTT
-from .gemini_tts import GeminiTTS, CloudStreamingTTS
+from ..speech.chirp_stt import ChirpSTT, _DEFAULT_PHRASE_BOOST
+from ..speech.chirp_phrases import default_phrases as _default_chirp_phrases
+from ..speech.gemini_stt import GeminiSTT
+from ..speech.gemini_tts import GeminiTTS, CloudStreamingTTS
 
 if TYPE_CHECKING:
     from ..channels.host import HostChannel
@@ -146,7 +146,7 @@ def strip_voice_summary_and_file(text: str) -> str:
     """剥掉 <voice-summary> 和 <voice-file> 标签（飞书才用，voice 别念），
     以及举手标记 <ask-user…>、卡片标签 <ask-form> / <confirm-action>（BotCore 已统一剥过，这里兜底，
     正则只有 utils/ask_user 和 ui/tags 各一份）。"""
-    from ..utils.ask_user import strip_ask_user
+    from ..core.ask_user import strip_ask_user
     from ..ui.tags import strip_ui_tags
     text = strip_ui_tags(text)
     text = re.sub(r"<voice-summary>.*?</voice-summary>", "", text, flags=re.DOTALL)
@@ -924,7 +924,7 @@ def _build_stt():
             phrases=phrases,
         )
     if provider == "funasr":
-        from .funasr_stt import FunASRSTT
+        from ..speech.funasr_stt import FunASRSTT
         phrases = _default_chirp_phrases()
         hotword_str = " ".join(p for p, _ in phrases) if phrases else ""
         return FunASRSTT(hotword=hotword_str)

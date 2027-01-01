@@ -49,7 +49,7 @@
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
 | `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 | `cc.attention` | `{}`（**2026-12-19 加**，App 闲置休眠的全局联动，`voice/app_attention.py`）。App 有用户操作时发给当前房间 bot 的嘴：Mac 看本 App 的键鼠事件、iPhone / iPad 前台时，**App 端节流 60 秒一次**。服务端记「用户最后活跃时刻」（服务端钟毫秒），写进属性 `cc.attention`（§2）。只认 App 用户调 | `{ok:true, t}`（t ＝ 记下的毫秒时刻）/ `{ok:false, error:"not_app"}`。老服务端回 1400（方法不存在），App 忽略 | ✅（`CCAttention`，2026-12-19）|
-| `cc.profile.set` | `{v:1, avatar?, display_name?, voice?, lecture_media?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`voice/bot_profile.py`；**`voice` 12-31 加**；**`lecture_media` 2027-01-01 加**）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`voice` 必须是 `voice/voices.py` 那 18 个名字之一（区分大小写，女声 Achernar Aoede Despina Erinome Gacrux Kore Leda Sulafat Zephyr，男声 Achird Alnilam Charon Fenrir Orus Rasalgethi Sadachbia Schedar Zubenelgenubi），写主库 `bots/{bot}.tts.voice`（merge，不动 `tts.model`），bot **下一句话**就换声音、不用重启；清掉 ＝ 删 `tts.voice`，退回旧字段 `channels.discord.tts_voice` / 全局 `config/global.tts.voice`；`lecture_media` 为严格布尔（`true` ＝ 多媒体讲课模式，`false` ＝ 普通纯语音模式，缺省 `true`），写主库 `bots/{bot}.lecture_media`、抄入 `rooms/{room}`、立刻更新参与者属性 `cc.lecture_media` 并通知 `BotCore` 下一轮生效；`if_unset:true` ＝ 迁移用，服务端已有对应字段就不改（先到先得）。服务端 `cc.caps` 有 `voice` / `lecture_mode` 才发对应键 | `{ok:true, applied, profile:{rev, lecture_media, display_name?, avatar?, voice?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值；`voice` ＝ **当前生效值**，`tts.voice` 没有就退回旧字段，**可能不在 18 个名单里**，例如 bunny 的 `Puck`）；`error:"bad_request"`（含 `voice` 不在名单 / `lecture_media` 非 bool / 不是字符串）/ `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在；没有对应能力的老 bot 收到新键会忽略它（只改认识的键；只带不认识的键回 `bad_request`） | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）；`voice` ⏳ App 在做（12-31）；`lecture_media` ⏳ App 待接（2027-01-01）|
+| `cc.profile.set` | `{v:1, avatar?, display_name?, voice?, lecture_media?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`voice/bot_profile.py`；**`voice` 12-31 加**；**`lecture_media` 2027-01-01 加**）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`voice` 必须是 `speech/voices.py` 那 18 个名字之一（区分大小写，女声 Achernar Aoede Despina Erinome Gacrux Kore Leda Sulafat Zephyr，男声 Achird Alnilam Charon Fenrir Orus Rasalgethi Sadachbia Schedar Zubenelgenubi），写主库 `bots/{bot}.tts.voice`（merge，不动 `tts.model`），bot **下一句话**就换声音、不用重启；清掉 ＝ 删 `tts.voice`，退回旧字段 `channels.discord.tts_voice` / 全局 `config/global.tts.voice`；`lecture_media` 为严格布尔（`true` ＝ 多媒体讲课模式，`false` ＝ 普通纯语音模式，缺省 `true`），写主库 `bots/{bot}.lecture_media`、抄入 `rooms/{room}`、立刻更新参与者属性 `cc.lecture_media` 并通知 `BotCore` 下一轮生效；`if_unset:true` ＝ 迁移用，服务端已有对应字段就不改（先到先得）。服务端 `cc.caps` 有 `voice` / `lecture_mode` 才发对应键 | `{ok:true, applied, profile:{rev, lecture_media, display_name?, avatar?, voice?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值；`voice` ＝ **当前生效值**，`tts.voice` 没有就退回旧字段，**可能不在 18 个名单里**，例如 bunny 的 `Puck`）；`error:"bad_request"`（含 `voice` 不在名单 / `lecture_media` 非 bool / 不是字符串）/ `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在；没有对应能力的老 bot 收到新键会忽略它（只改认识的键；只带不认识的键回 `bad_request`） | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）；`voice` ⏳ App 在做（12-31）；`lecture_media` ⏳ App 待接（2027-01-01）|
 | `cc.ui.action` | `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?: "wobble"}`（**2026-12-29 加**，A2UI 卡片第一批，见 **§5g**）。`message` 就是官方 Swift 渲染器 `outboundListener` 给的那条 `{"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}` 原样 JSON；也可以是 `{"version":"1.0","error":{…}}`（渲染出错报上来，服务端只记日志）。`gesture` 只在头部手势触发时带，确认卡一律拒。入参上限 8 KB | `{ok, result, sid?, line?, reason?, detail?}`（`line` ＝ 这张卡在影子里的行 id `cck-…`）：`result` ∈ `sent_to_model`（收下，已交给 bot）/ `logged`（error 已记）/ `ignored`（重复点击，见下）/ `rejected`；**防重（12-29 第三轮）**：同一张卡、同一个 `name` ＋ `sourceComponentId`、同样的 `context`，在第一次被收下后 **5 秒内**再来 ⇒ `{ok: true, result: "ignored", reason: "duplicate"}`，不交给 bot、不改卡、不推 `cc.ui`（App 当成功处理即可，别提示失败）；讲课追问每次问题不同，不受影响；`reason` ∈ `duplicate` `bad_request` `bad_version` `unknown_surface` `already_answered` `bad_action` `bad_value` `gesture_not_allowed` `bad_ticket` `unknown_ticket` `wrong_surface` `expired` `already_used` `failed`；`detail` 是给人看的中文原因（`ok:false` 时 App 显示「没成功：detail」）。成功后服务端改影子里卡片那一行（新 seq / trev，oseq 不变）并把新快照经 `cc.ui` 推给**所有** App | ⏳ App 待接（Mac 先做）|
 
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
@@ -186,7 +186,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `ccr-<fid>` | 播放器收下（`publish_reply_text`）；BotCore 自己跑 App 打字那轮的回复 | 左边气泡，挂播放控制（fid 认段） | bot |
 | `ccm-` | 别的通道那轮没念出来的回复（`show_bot_reply`：飞书私聊、**inbox 回合**）。**别的 bot 经收件箱派来的那一轮，最终回复一律只显示不念**（2027-01-01，`speech.is_inbox_turn`：消息头 `[from: Inbox…]`，或 metadata source=inbox；语音助手转交的照常念。inbox 里没有真人：发件人叫 chris 也照 bot 算），所以总是走这一行，影子 source=inbox、`spoken=false` | 左边气泡 | bot |
 | `ccu-` | 主人在别的通道说的（`show_user_message`：飞书私聊「💬 飞书：」、语音助手转交「🎙️」。inbox 来的一律 `ccn-`，发件人叫 chris 也不算主人） | 右边气泡 | user |
-| `ccn-` | 提示行（`show_notice`，2026-12-10）：**bot 重启状态**「🔄 准备重启…」「✅ 重启完成（断开 N 秒，版本 …）」（2026-12-22，有意重启才有，飞书同一行；另各念一句「我要重启了，稍等。」「重启好了。」，正式回复在念 / 暂停着不念）、**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停、**`scripts/feishu-notify.py` 的通知**（12-10 起 bot 在跑时交给 bot 零 turn 显示，见 `utils/feishu_notify.py`） | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
+| `ccn-` | 提示行（`show_notice`，2026-12-10）：**bot 重启状态**「🔄 准备重启…」「✅ 重启完成（断开 N 秒，版本 …）」（2026-12-22，有意重启才有，飞书同一行；另各念一句「我要重启了，稍等。」「重启好了。」，正式回复在念 / 暂停着不念）、**别的 bot 经 inbox 发来的指令「📨 tommy：…」**、回执「📬 … 回报」、多阶段任务的开始 / 进度 / 完成、inbox 急停、**`scripts/feishu-notify.py` 的通知**（12-10 起 bot 在跑时交给 bot 零 turn 显示，见 `infra/feishu_notify.py`） | 居中小灰字（跟「用时 · 步数」一个样子） | notice |
 | `ccv-<clip id>` | 主人在**另一台设备**上按住说话的转写（`🎤 …`，发给除发送方以外的 App，12-10）；老版 App（不带 clip id）的语音转写回显 | 右边 | — |
 | `cca-<字节流 id>` | 主人在**另一台设备**上打的字，发给除发送方以外的 App（12-10，手机和 Mac 同步） | 右边 | — |
 | `cca-<cid>` | 主人在一台设备上发的**带附件的消息**（`cc.post`），发给除发送方以外的 App（先 `cc.line.atts`，后缩略图）；App 本机发送时就用这个 id 记了一行 | 右边，附件气泡 | user |
@@ -214,7 +214,7 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 
 > **主通道改名（2027-01-01）**：所有 bot 共用的那套主处理流程原名 feishu（`channels/feishu.py` / `FeishuChannel`），
 > 现名 **host**（`channels/host.py` / `HostChannel`，中文「主通道」）。`active_channel: feishu` 和旧配置段
-> `channels.feishu` 仍兼容（`channels.host` 优先，见 `utils/host_config.py`）；真正连飞书那部分仍由 `feishu_link` 开关管。
+> `channels.feishu` 仍兼容（`channels.host` 优先，见 `infra/host_config.py`）；真正连飞书那部分仍由 `feishu_link` 开关管。
 > 本文里「飞书私聊 / 飞书卡片 / 飞书回显」说的是飞书这个平台本身，不是主通道。
 
 - 只收 token 服务给人签的 identity `voice_assistant_user_<小写 UUID>`
@@ -275,7 +275,7 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 ⚠️ **2026-12-07 起：手机上的「按住说话」不再开麦给语音助手，改成录一段发给 bot。**
 跟飞书里直接推一条语音消息一个意思：bot 进程里的 LiveKit 通道
 （`channels/livekit.py` 的 `_deliver_voice`）收下、落临时文件，在 BotCore 的 loop 里用
-**飞书语音消息同一个 STT 引擎**（共用的 `utils/stt.py`，按 bot 配置的
+**飞书语音消息同一个 STT 引擎**（共用的 `speech/stt.py`，按 bot 配置的
 `stt_engine`）转文字，交给 BotCore：飞书里回显一行 `📱🎤 CloseCrab 语音：…`，
 飞书照 `inject_synthetic_text(..., voice=True)` 那条路跑这一轮，头部
 `[channel: voice]` / `[当前时间: …]` / `[from: CloseCrab App · 按住说话]`。
@@ -285,7 +285,7 @@ App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<f
 
 - 发送方校验、按 stream id 10 分钟去重，跟 `lk.chat` 同一套（去重账本分开记）。
 - < 512 字节当空录音丢；> 5 MB 整段丢、飞书里说一声。客户端多短都发（12-07 17:15 起不再丢 < 0.5 秒的），前台最长录 120 秒、后台 30 秒。
-- **客户端不判静音**（手机自动增益让电平判不准），全靠服务端：`utils/stt.py` 先用 **Silero VAD**（2026-12-20 起，替掉原来的能量门）判一道 ——
+- **客户端不判静音**（手机自动增益让电平判不准），全靠服务端：`speech/stt.py` 先用 **Silero VAD**（2026-12-20 起，替掉原来的能量门）判一道 ——
   增益拉到 p95 = -20 dBFS（最多 +30 dB）后跑 `silero_vad.onnx`，进入门 0.35，检出语音合计 < 0.2 s 判无人声、不调转写；
   放过的再由转写模型（Transcribe 1，兜底 Chirp 3）对静音返回空。离线对照：转写为空 6/6、短按幻觉 4/4 拦下，误拦真内容 2/492。
   Silero 用不了（没装 onnxruntime / 模型文件）就不拦、照常送转写。无人声：飞书写一行、不念；真失败才念一句。
@@ -511,7 +511,7 @@ LiveKit 通道拷进附件仓库、记一行 `ccf-`、发 `cc.line.atts` ＋ `lk
   没连着的房间 App 先记成「待推」，连上后再发。
 - **迁移**：App 升级后把本机设过的 emoji 用 `if_unset:true` 推一次；几台设备都有本地值时先到先得，之后以服务端为准、本机只做缓存。
 - **声音**：App 发 `cc.profile.set {voice:"Kore"}`，bot 写主库 `tts.voice`（merge，`tts.model` 不动）并抄进 rooms 的 `voice`；
-  `tts_config` 的 on_snapshot 收到后**下一句话**就用新声音，不用重启。可选的 18 个名字、性别、中文特征词在 `closecrab/voice/voices.py`
+  `tts_config` 的 on_snapshot 收到后**下一句话**就用新声音，不用重启。可选的 18 个名字、性别、中文特征词在 `closecrab/speech/voices.py`
   （区分大小写；名单外回 `bad_request`）。`""` / `null` ＝ 删掉按 bot 的覆盖，退回旧字段 / 全局默认。
   服务端 `cc.caps` 有 `voice` 才发；在主库里直接改 `tts.voice`（不经 RPC）同样立刻生效，但 rooms 里的副本要等 bot 重启（或 App 改一次）才更新。
 - **只有 emoji**：图片头像不同步（Chris 20:30），设过图片的设备上图片照旧盖在 emoji 上面；活脸（`CCFaceSkin`）也仍是每台设备各自的。

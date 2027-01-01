@@ -106,10 +106,10 @@ def _setup_bootstrap():
 FIRESTORE_PROJECT, FIRESTORE_DATABASE = _setup_bootstrap()
 
 # 本地一键版：没指向模拟器 / project 不是 demo- 前缀就直接抛，绝不连上云端（见 gcp_env）。
-from .utils.gcp_env import assert_local_mode_safe as _assert_local_mode_safe  # noqa: E402
+from .infra.gcp_env import assert_local_mode_safe as _assert_local_mode_safe  # noqa: E402
 _assert_local_mode_safe(FIRESTORE_PROJECT)
 
-# ── Secret Manager：LiveKit 两把密钥（读法见 closecrab/utils/secrets.py）──
+# ── Secret Manager：LiveKit 两把密钥（读法见 closecrab/infra/secrets.py）──
 # 默认跟主库同一个项目；环境变量 CLOSECRAB_SECRETS_PROJECT /
 # CLOSECRAB_LIVEKIT_API_SECRET_NAME / CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME 可覆盖。
 SECRETS_PROJECT_DEFAULT = FIRESTORE_PROJECT

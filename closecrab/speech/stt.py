@@ -292,8 +292,8 @@ def _load_chirp_phrases_mod():
     if _chirp_phrases_mod is None:
         import importlib.util
         import os
-        # 直接按文件加载，不 import closecrab.voice 包（那个包的模块会拉 livekit 依赖）。
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "voice", "chirp_phrases.py")
+        # 直接按文件加载同目录的 chirp_phrases.py（它跟 stt 在同一个 speech 包里，按文件加载是沿用搬家前的写法）。
+        path = os.path.join(os.path.dirname(__file__), "chirp_phrases.py")
         spec = importlib.util.spec_from_file_location("_cc_chirp_phrases", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -304,7 +304,7 @@ def _load_chirp_phrases_mod():
 def _chirp_adaptation():
     """内置术语表 ＋ 学习词表 → SpeechAdaptation。
 
-    内置那份在 `closecrab/voice/chirp_phrases.py`（跟实时语音那条同一份）；学习词表是
+    内置那份在 `closecrab/speech/chirp_phrases.py`（跟实时语音那条同一份）；学习词表是
     `scripts/stt-learn.py` 写的 `~/.closecrab/stt_learned_phrases.json`。**按学习词表的
     mtime 热加载**：文件一变，下一条语音就用新词表，不用重启 bot。每次只多一次 stat。
     """
@@ -659,7 +659,7 @@ class STTEngine:
         from google import genai
         from google.genai import types
 
-        from .genai_gateway import gateway_client, gateway_enabled
+        from ..infra.genai_gateway import gateway_client, gateway_enabled
 
         if gateway_enabled():
             # GOOGLE_GEMINI_BASE_URL 设了 → 走 Gemini-API 兼容网关（api key 模式），不碰 Vertex

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from ..utils.model_display import shorten_model_name, shorten_worker_name
+from .model_display import shorten_model_name, shorten_worker_name
 
 __all__ = ["build_app_status"]
 

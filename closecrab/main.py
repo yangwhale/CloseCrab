@@ -37,7 +37,7 @@ RESTART_EXIT_CODE = 42
 
 def _load_bot_config(bot_name: str) -> dict:
     """从 Firestore 加载指定 bot 的配置。"""
-    from .utils.config_store import load_bot_config_from_firestore
+    from .infra.config_store import load_bot_config_from_firestore
 
     # 这时日志还没配好（日志文件路径在配置里），只能打到终端 / run.sh 的输出
     try:
@@ -164,7 +164,7 @@ def _resolve_config(bot_name: str) -> dict:
         "gbrain_index": cfg.get("gbrain_index") or {},
         # 飞书收发开关（缺省 on）。见 channels/feishu_link.py
         "feishu_link": cfg.get("feishu_link"),
-        # 主通道配置读自 channels.host 还是旧的 channels.feishu（utils/host_config.py）；
+        # 主通道配置读自 channels.host 还是旧的 channels.feishu（infra/host_config.py）；
         # HostChannel 运行中回写（voice_mode_users）写回同一段
         "host_section": cfg.get("host_section"),
     }
@@ -225,7 +225,7 @@ def build_system_prompt(
         channel_type: 主通道传 "feishu"（内部标记，见 utils/host_config.HOST_CHANNEL_TYPE）；
             传 "host" 也认，等同 "feishu"。
     """
-    from .utils.host_config import HOST_CHANNEL_TYPE
+    from .infra.host_config import HOST_CHANNEL_TYPE
     if channel_type == "host":
         channel_type = HOST_CHANNEL_TYPE
     if channel_type in ("feishu", "lark"):
@@ -683,7 +683,7 @@ def main():
         os.setsid()
 
     # 同一个 bot 只许一个实例（daemon fork 之后拿，锁跟着真正干活的那个进程）。
-    from .utils import instance_lock
+    from .infra import instance_lock
     instance_lock.acquire(cfg["state_dir"], bot_name)
 
     log.info(f"Starting CloseCrab '{bot_name}'...")
@@ -725,7 +725,7 @@ def main():
     from .core.auth import Auth
     from .core.session import SessionManager
     from .core.bot import BotCore
-    from .utils.stt import STTEngine
+    from .speech.stt import STTEngine
 
     # 这份是 Discord 的名单：只有 Discord 通道拿它鉴权，别的通道名单空着是正常的，不打「全部拒绝」警告
     auth = Auth(allowed_user_ids=cfg["allowed_user_ids"], allow_all=cfg.get("allow_all", False),
@@ -809,7 +809,7 @@ def main():
     gbrain_cfg = cfg.get("gbrain_index") or {}
     if gbrain_index_enabled(gbrain_cfg):
         import asyncio as _asyncio_for_gbrain
-        from closecrab.utils.gbrain_index import fetch_gbrain_index
+        from closecrab.infra.gbrain_index import fetch_gbrain_index
         try:
             gbrain_md = _asyncio_for_gbrain.run(fetch_gbrain_index(
                 creds_path=gbrain_cfg.get("creds_path", "~/.gbrain/cc-tw-claude-creds.json"),
@@ -959,7 +959,7 @@ def main():
 
     if worker_type == "jetski":
         try:
-            from .utils.jetski_cert_watch import ensure_watch
+            from .workers.jetski_cert_watch import ensure_watch
             from .workers.jetski_acp import _resolve_jetski_bin
             ensure_watch(bot_name, _resolve_jetski_bin())
         except Exception as e:
@@ -975,7 +975,7 @@ def main():
 
     # 自注册到 Firestore registry
     try:
-        from .utils.registry import register_bot
+        from .infra.registry import register_bot
         register_bot(bot_name, {**cfg, "channel": channel_type})
     except Exception as e:
         log.warning(f"Registry self-registration failed (non-fatal): {e}")
@@ -992,7 +992,7 @@ def main():
     def _warmup_bg():
         try:
             import asyncio as _asyncio
-            from .utils.usage_policy_fallback import warmup as _fb_warmup
+            from .bot.usage_policy_fallback import warmup as _fb_warmup
             _asyncio.run(_fb_warmup(timeout_s=10))
         except Exception as e:
             log.warning(
@@ -1091,7 +1091,7 @@ def main():
         # 非自重启的退出（SIGTERM / 关机 / 崩溃）：registry 标 offline，否则会一直显示 online。
         # 自重启（42）几秒后就会重新 register，不标，免得 status 闪一下。
         try:
-            from .utils.registry import mark_offline
+            from .infra.registry import mark_offline
             mark_offline(bot_name)
         except Exception as e:  # noqa: BLE001
             log.warning(f"mark_offline 调用失败 (non-fatal): {e}")

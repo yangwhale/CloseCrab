@@ -25,7 +25,7 @@ CACHE_DIR = os.path.expanduser("~/.closecrab/tts-cache")
 
 # Default: 3.8 Flash TTS (2026-12-04: Flash-Lite was faster but dropped the emotion carried
 # by square-bracket tags). Resolution order, read once per invocation, same as
-# closecrab/voice/tts_config.py: env TTS_MODEL > Firestore bots/{BOT_NAME}.tts.model
+# closecrab/speech/tts_config.py: env TTS_MODEL > Firestore bots/{BOT_NAME}.tts.model
 # > config/global.tts.model > default. Change it in Firestore to switch without restarts.
 # (The old per-machine file ~/.closecrab/tts_model is no longer read.)
 _DEFAULT_TTS_MODEL = "gemini-3.8-flash-tts"
@@ -276,7 +276,7 @@ STYLE_MAP = {
     "seriously": "serious and measured",
     "serious": "serious and measured",
     # whispering is too quiet on phone speakers (Chris 2026-09-17) — same rule as
-    # closecrab/voice/gemini_tts.py normalize_tts_tags(): treat it as casual.
+    # closecrab/speech/gemini_tts.py normalize_tts_tags(): treat it as casual.
     "whispers": "casual and relaxed, conversational",
     "whisper": "casual and relaxed, conversational",
     "whispering": "casual and relaxed, conversational",

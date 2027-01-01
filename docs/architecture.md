@@ -716,7 +716,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | 批 | 状态 | commit | 备注 |
 |---|---|---|---|
 | 0 | 完成 | 见 git log（night/e2-move） | `tests/_src.py::source_of`，约 30 个读源码的测试改用它；CI 加 `arch` job（只报告） |
-| 1 | 未开始 | | |
+| 1 | 完成 | 见 git log（night/e2-move） | 按表搬 25 个文件 ＋ 3 个壳。**`inbound_debouncer`、`text_chunking` 留在 `utils/`**：`channels/host/` 要到第 5 批 host 变成包以后才存在（`host.py` 和 `host/` 目录不能并存）。`gbrain_index` 按 tsv 进了 `infra/`（归不归档仍待第八节定）。`speech/stt` 按文件加载同目录的 `chirp_phrases.py`，路径一起改了 |
 | 2 | 未开始 | | |
 | 3 | 未开始 | | |
 | 4 | 未开始 | | |

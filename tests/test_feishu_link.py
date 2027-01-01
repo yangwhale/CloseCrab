@@ -94,7 +94,7 @@ def test_off_client_never_touches_network(monkeypatch):
 
 
 def test_feishu_notify_send_text_ok_with_off_client():
-    from closecrab.utils import feishu_notify as FN
+    from closecrab.infra import feishu_notify as FN
     assert FN.send_text(FL.make_client("bunny"), "ou_x", "open_id", "hi") is None
     assert FN.send_text(FL.make_client("bunny"), "ou_x", "open_id", "| a |\n|---|\n| 1 |") is None
 
@@ -153,7 +153,7 @@ def _patch_run_side_effects(monkeypatch, ch):
     monkeypatch.setattr(ch, "_post_restart_notice", _noop)
     monkeypatch.setattr(ch, "_post_restart_greet", _noop)
     monkeypatch.setattr(ch, "_global_watchdog_ticker", _noop)
-    from closecrab.utils import registry
+    from closecrab.infra import registry
     monkeypatch.setattr(registry, "heartbeat_loop", _noop)
 
 
@@ -242,7 +242,7 @@ def test_notify_script_off_does_not_send(monkeypatch, capsys, argv):
     monkeypatch.setattr(mod, "_load_bot", lambda bot: {
         "feishu_link": "off", "channels": {"feishu": {"voice_mode_users": ["ou_x"], "app_id": "a", "app_secret": "s"}}})
     monkeypatch.setattr(mod, "_db", lambda: object())
-    from closecrab.utils import feishu_notify as FN
+    from closecrab.infra import feishu_notify as FN
     monkeypatch.setattr(FN, "bot_accepts_notify", lambda db, bot: False)
     import lark_oapi
 
@@ -261,7 +261,7 @@ def test_notify_script_off_still_hands_off_to_running_bot(monkeypatch, capsys):
     monkeypatch.setattr(mod, "_load_bot", lambda bot: {
         "feishu_link": "off", "channels": {"feishu": {"voice_mode_users": ["ou_x"]}}})
     monkeypatch.setattr(mod, "_db", lambda: object())
-    from closecrab.utils import feishu_notify as FN
+    from closecrab.infra import feishu_notify as FN
     monkeypatch.setattr(FN, "bot_accepts_notify", lambda db, bot: True)
     monkeypatch.setattr(FN, "handoff_to_bot", lambda *a, **k: True)
     monkeypatch.setattr(sys, "argv", ["feishu-notify.py", "--bot", "bunny", "hello"])
@@ -272,7 +272,7 @@ def test_notify_script_off_still_hands_off_to_running_bot(monkeypatch, capsys):
 # ── 6. 接线 ──────────────────────────────────────────────────────────────
 
 def test_wiring():
-    cs = source_of("closecrab.utils.config_store")
+    cs = source_of("closecrab.infra.config_store")
     assert '"feishu_link": data.get("feishu_link")' in cs
     mn = source_of("closecrab.main")
     assert '"feishu_link": cfg.get("feishu_link")' in mn

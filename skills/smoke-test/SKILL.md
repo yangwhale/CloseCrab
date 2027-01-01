@@ -114,7 +114,7 @@ set -u
 token=$(timeout 5 python3 -c "
 import os, sys
 sys.path.insert(0, os.path.expanduser('~/CloseCrab'))
-from closecrab.utils.gcp_env import firestore_client
+from closecrab.infra.gcp_env import firestore_client
 db = firestore_client()
 d = db.collection('bots').document('$BOT').get().to_dict() or {}
 print((d.get('discord') or {}).get('token','')[:10])

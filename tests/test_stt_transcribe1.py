@@ -1,5 +1,5 @@
 """Transcribe 1 主引擎：抛异常才兜底到 Chirp 3；返回空（没人声）不兜底。"""
-from closecrab.utils import stt as S
+from closecrab.speech import stt as S
 
 
 def _eng():

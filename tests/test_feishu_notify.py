@@ -22,7 +22,7 @@ sys.path.insert(0, ".")
 
 import pytest  # noqa: E402
 
-from closecrab.utils import feishu_notify as FN  # noqa: E402
+from closecrab.infra import feishu_notify as FN  # noqa: E402
 
 
 # ── 1. 脚本交接 ──────────────────────────────────────────────────────────
@@ -139,7 +139,7 @@ def test_get_errors_keep_waiting_then_take_back():
 # ── 2. inbox listener ────────────────────────────────────────────────────
 
 def _inbox(notify=True, cas_ok=True, monkeypatch=None):
-    from closecrab.utils import firestore_inbox as FI
+    from closecrab.infra import firestore_inbox as FI
     ib = FI.FirestoreInbox.__new__(FI.FirestoreInbox)
     ib._bot_name = "jarvis"
     ib._database = "closecrab"

@@ -3,10 +3,10 @@
 
 不查 IAM 角色 —— 权限、API 开没开、区域、模型名、配额、组织策略，一次真调全能暴露。
 
-  1. 朗读：Vertex 上的 TTS 模型（默认同 bot：`closecrab.voice.tts_config.DEFAULT_TTS_MODEL`，
+  1. 朗读：Vertex 上的 TTS 模型（默认同 bot：`closecrab.speech.tts_config.DEFAULT_TTS_MODEL`，
      `TTS_MODEL` 可覆盖）念一句短话，拿到 PCM，存成 WAV
   2. 听写：拿上一步那段 WAV 去识别 —— Chirp 3（bot 的主听写）和 Gemini（兜底）各一次，
-     走 bot 同一份代码（`closecrab.utils.stt.STTEngine`）
+     走 bot 同一份代码（`closecrab.speech.stt.STTEngine`）
 
 输出一行一项 JSON：{"item": "tts"|"chirp3"|"gemini_stt", "ok": bool, "detail": "..."}。
 退出码：全过 0，有失败 1。朗读失败时听写两项用不了音频，标失败并说明原因。
@@ -39,7 +39,7 @@ def emit(item: str, ok: bool, detail: str) -> None:
 def do_tts(project: str, voice: str) -> tuple[bytes, str]:
     from google import genai
     from google.genai import types
-    from closecrab.voice.tts_config import DEFAULT_TTS_MODEL
+    from closecrab.speech.tts_config import DEFAULT_TTS_MODEL
     model = os.environ.get("TTS_MODEL") or DEFAULT_TTS_MODEL
     client = genai.Client(vertexai=True, project=project,
                           location=os.environ.get("GOOGLE_CLOUD_LOCATION", "global"),
@@ -95,7 +95,7 @@ def main() -> int:
         fails += 1
         emit("tts", False, f"{type(e).__name__}: {str(e)[:400]}")
 
-    from closecrab.utils.stt import STTEngine
+    from closecrab.speech.stt import STTEngine
     eng = STTEngine(engine="chirp3", project=args.project)
     for item, fn in (("chirp3", eng._transcribe_chirp3), ("gemini_stt", eng._transcribe_gemini)):
         if not wav_path:

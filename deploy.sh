@@ -1339,7 +1339,7 @@ with open(path, 'w') as f:
                 # JSON 的 "$schema" 字段当 shell var 替换成空 string -> Kilo 报
                 # "Configuration is invalid: Unrecognized key:" (因为 $schema 变成 "")
                 # 项目不写死（公开仓库）：环境变量 → .env → Firestore config/global.gcp_project
-                _kilo_proj="${ANTHROPIC_VERTEX_PROJECT_ID:-$(PYTHONPATH="$SCRIPT_DIR" python3 -W ignore -m closecrab.utils.gcp_env vertex_project 2>/dev/null)}"
+                _kilo_proj="${ANTHROPIC_VERTEX_PROJECT_ID:-$(PYTHONPATH="$SCRIPT_DIR" python3 -W ignore -m closecrab.infra.gcp_env vertex_project 2>/dev/null)}"
                 [[ -n "$_kilo_proj" ]] || echo "  ⚠️ 不知道 Vertex 项目（设 ANTHROPIC_VERTEX_PROJECT_ID），kilo.json 里的 project 会是空的"
                 HOME="$HOME" \
                 ANTHROPIC_VERTEX_PROJECT_ID="$_kilo_proj" \
@@ -1561,7 +1561,7 @@ EOF
     python3 -c '
 from closecrab.core.bot import BotCore
 from closecrab.workers.claude_code import ClaudeCodeWorker
-from closecrab.utils.stt import STTEngine
+from closecrab.speech.stt import STTEngine
 print("  核心模块 OK")
 # Channel imports (任一可用即可)
 ok = []

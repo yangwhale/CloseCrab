@@ -126,7 +126,7 @@ def _sentences(n, mark_at=None, mark="甲"):
 def gem(monkeypatch):
     """把 `_gemini_tts_stream` 接到假 Gemini 上（真的分批、预取、截断劈开逻辑一行不改）。"""
     from closecrab.voice import discord_voice_sidecar as D
-    from closecrab.voice import gemini_tts as G
+    from closecrab.speech import gemini_tts as G
     fake = FakeGemini()
     monkeypatch.setattr(G, "_build_genai_client", lambda _x: fake)
     monkeypatch.setattr(G, "tts_model", lambda: "fake-tts")
@@ -153,8 +153,8 @@ def gem(monkeypatch):
 
 def _expected_bytes(D, text):
     """整段文字全部念出来应有的 48k 立体声字节数（每批按字数出音频，24k 单声道 → ×4）。"""
-    from closecrab.voice.gemini_tts import _clean_text_for_tts
-    from closecrab.voice.gemini_tts import normalize_tts_tags
+    from closecrab.speech.gemini_tts import _clean_text_for_tts
+    from closecrab.speech.gemini_tts import normalize_tts_tags
     batches = D._plan_tts_batches(_clean_text_for_tts(normalize_tts_tags(text)))
     return sum(len(b) for b in batches) * BPC * 4, batches
 

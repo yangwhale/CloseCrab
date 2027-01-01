@@ -3,7 +3,7 @@
 
 2026-12-07：App 上「按住说话」不再开麦给语音助手，改成按住录音、松手把这一段发给 bot，
 跟飞书直接推语音消息同一个 STT（`[channel: voice]` 进对话）。
-2026-12-09 解耦第 2 步：STT 直接调共用的 `utils/stt.py`（不再借飞书的 transcribe_audio_file），
+2026-12-09 解耦第 2 步：STT 直接调共用的 `speech/stt.py`（不再借飞书的 transcribe_audio_file），
 结果交给 BotCore；飞书在时由它回显、照 `inject_synthetic_text(voice=True)` 那条路跑。
 
 要钉住的：

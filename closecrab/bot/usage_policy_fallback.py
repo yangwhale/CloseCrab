@@ -93,7 +93,7 @@ async def _get_client():
                 )
                 return None
             try:
-                from .gcp_env import vertex_project
+                from ..infra.gcp_env import vertex_project
                 _client = AsyncAnthropicVertex(
                     project_id=vertex_project(), region=_REGION
                 )

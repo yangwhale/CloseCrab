@@ -12,7 +12,7 @@ def _firestore_feishu_config(bot_name: str) -> dict:
     db = Client(project=FIRESTORE_PROJECT, database=FIRESTORE_DATABASE)
     doc = db.document(f"bots/{bot_name}").get()
     # 主通道配置：channels.host（2027-01-01 起的新名）优先，没有再读旧的 channels.feishu
-    # （规则跟 closecrab/utils/host_config.py 一致）
+    # （规则跟 closecrab/infra/host_config.py 一致）
     chs = doc.to_dict().get("channels", {})
     host = chs.get("host")
     return host if isinstance(host, dict) and host else chs.get("feishu", {})

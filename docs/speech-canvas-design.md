@@ -58,7 +58,7 @@ App 有一块展示区，回复里可以放表格、卡片或结构图，边讲�
 - **讲稿配合**：
   - 表格不逐格念，只念「看第几行 / 哪个最大 / 差多少」。
   - 结构图按箭头方向讲，每讲一个节点前插 hl。
-  - TTS 层本来就丢弃 markdown 表格段【已核实：`core/speech.py` `keep_tagged_paragraphs_for_tts`、`voice/gemini_tts.py` `_clean_text_for_tts` 的 `_RE_TABLE_ROW`】，块内容不会被误念。
+  - TTS 层本来就丢弃 markdown 表格段【已核实：`core/speech.py` `keep_tagged_paragraphs_for_tts`、`speech/gemini_tts.py` `_clean_text_for_tts` 的 `_RE_TABLE_ROW`】，块内容不会被误念。
 
 ### 2.3 打断、重播、回看
 
@@ -261,7 +261,7 @@ flowchart LR
 卡片：`kind="card"`，每行 `键: 值`，第一行可以写 `# 标题`。
 
 **为什么这样选**
-- 块用 `<visual …>…</visual>`：跟现有的 `<ask-user>` / `<send-file>` / `<react/>` 名字不撞，现有三个正则都是按名字匹配的【已核实：`utils/ask_user.py:41-43`、`core/send_file.py:39-44`、`core/reactions.py:119-123`】。
+- 块用 `<visual …>…</visual>`：跟现有的 `<ask-user>` / `<send-file>` / `<react/>` 名字不撞，现有三个正则都是按名字匹配的【已核实：`core/ask_user.py:41-43`、`core/send_file.py:39-44`、`core/reactions.py:119-123`】。
 - cue 用 `⟦…⟧`（U+27E6 / U+27E7）：
   - 情感标签是 ASCII 方括号；TTS 层判断「能不能念」的正则只认 `\[[A-Za-z][A-Za-z _-]*\]`【已核实：`discord_voice_sidecar.py` `_NON_SPEAKABLE_RE`】，`livekit_out._reply_line` 也只剥 ASCII 方括号标签。
   - 正文里几乎不会自然出现 ⟦⟧，误伤概率最低。

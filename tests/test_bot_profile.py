@@ -270,7 +270,7 @@ def test_contract_registered():
 
 # ── 8. 声音（2026-12-31）──────────────────────────────────────────────────────
 
-from closecrab.voice import voices as V  # noqa: E402
+from closecrab.speech import voices as V  # noqa: E402
 from closecrab.voice import app_quote  # noqa: E402
 
 

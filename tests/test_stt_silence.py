@@ -35,7 +35,7 @@ import wave
 import pytest
 
 sys.path.insert(0, ".")
-from closecrab.utils import stt as S  # noqa: E402
+from closecrab.speech import stt as S  # noqa: E402
 
 RATE = 16000
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "stt_silence")
@@ -161,7 +161,7 @@ def test_silero_unavailable_still_transcribes(monkeypatch):
 
 @needs_silero
 def test_does_not_import_livekit_agents():
-    code = ("import sys; sys.path.insert(0, '.'); from closecrab.utils import stt as S; "
+    code = ("import sys; sys.path.insert(0, '.'); from closecrab.speech import stt as S; "
             "S.pcm_voice_verdict(b'\\0\\0' * 16000); "
             "print([m for m in sys.modules if m.startswith('livekit.agents') or m == 'livekit.plugins.silero'])")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
@@ -235,7 +235,7 @@ def test_normalize():
 # ── 5/6. 源码钉子 ─────────────────────────────────────────────────────
 
 def test_gemini_prompt_and_none_text():
-    src = source_of("closecrab.utils.stt")
+    src = source_of("closecrab.speech.stt")
     assert "如果音频里没有清晰的人声" in src and "只输出空字符串，不要编造任何内容" in src
     seg = src[src.index("def _transcribe_gemini"):src.index("def _transcribe_funasr")]
     assert "normalize_transcript(response.text)" in seg
@@ -319,7 +319,7 @@ def test_chirp3_long_audio_raises(tmp_path, monkeypatch):
 
 
 def test_chirp3_source_pins():
-    src = source_of("closecrab.utils.stt")
+    src = source_of("closecrab.speech.stt")
     seg = src[src.index("def _transcribe_chirp3"):src.index("def _transcribe_gemini")]
     assert 'model="chirp_3"' in seg and '"cmn-Hans-CN"' in seg
     assert 'os.environ.get("CHIRP3_LOCATION", "us")' in seg      # asia-southeast1 已 403
@@ -335,7 +335,7 @@ def test_chirp_adaptation_loads_builtin_phrases():
 
 def test_gemini_prompt_has_no_concrete_term_examples():
     """静音被编成的几段话全围着「Claude Code」转 —— 提示词里不许再举具体术语。"""
-    src = source_of("closecrab.utils.stt")
+    src = source_of("closecrab.speech.stt")
     seg = src[src.index("prompt = ("):src.index("audio_part = ")]
     prompt_lines = [ln for ln in seg.splitlines() if ln.strip().startswith('"')]
     joined = "".join(prompt_lines)
@@ -359,7 +359,7 @@ def test_every_clip_logged(caplog):
 
 def test_silero_rescue_loud_but_low_score_1221():
     """12-21 22:00：外接麦两段 Silero 最高概率 0.35 / 0.61、检出 0.00 / 0.10 s，响的帧 0.80 / 0.76 s —— 要送转写。"""
-    from closecrab.utils.stt import silero_rescue
+    from closecrab.speech.stt import silero_rescue
     assert silero_rescue({"speech": 0.0, "pmax": 0.35, "loud": 0.80})
     assert silero_rescue({"speech": 0.10, "pmax": 0.61, "loud": 0.76})
     # 敲击：响的帧只有 0.34 s → 不救
@@ -372,6 +372,6 @@ def test_silero_rescue_loud_but_low_score_1221():
 
 def test_second_pass_louder_gain_constants_1221():
     """12-21 22:37 轻声那段：第二遍增益目标比第一遍高、上限更大。"""
-    from closecrab.utils import stt
+    from closecrab.speech import stt
     assert stt.SILERO_LOUD_TARGET_DBFS > stt.SILERO_TARGET_DBFS
     assert stt.SILERO_LOUD_MAX_GAIN_DB >= stt.SILERO_MAX_GAIN_DB

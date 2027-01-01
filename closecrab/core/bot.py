@@ -1073,7 +1073,7 @@ class BotCore:
             log.info("S1 recall skipped: short message (%d chars < 30)", len(_pure_text))
         else:
             try:
-                from closecrab.utils.session_recall import recall_history
+                from closecrab.infra.session_recall import recall_history
                 loop = asyncio.get_event_loop()
                 seen_ids = self._recall_seen.setdefault(msg.user_id, set())
                 recall_block = await loop.run_in_executor(
@@ -1296,7 +1296,7 @@ class BotCore:
                                 and not _voice_open_state["tool_use_seen"]
                                 and not _voice_open_state["pending_opening"]):
                             # 举手标记一般在回复末尾，但开场白也剥一遍 —— 这段会直接进 TTS。
-                            from closecrab.utils.ask_user import strip_ask_user
+                            from closecrab.core.ask_user import strip_ask_user
                             from closecrab.core.send_file import strip as _strip_send_file
                             from closecrab.core.reactions import strip as _strip_react
                             from closecrab.ui.tags import strip_ui_tags
@@ -1306,7 +1306,7 @@ class BotCore:
                                 _voice_open_state["pending_opening"] = text
                     elif bt == "tool_use":
                         if _voice_open_state["pending_raw"] and not _voice_open_state["pending_opening"]:
-                            from closecrab.utils.ask_user import strip_ask_user
+                            from closecrab.core.ask_user import strip_ask_user
                             from closecrab.core.send_file import strip as _strip_send_file
                             from closecrab.core.reactions import strip as _strip_react
                             from closecrab.ui.tags import strip_ui_tags
@@ -1385,7 +1385,7 @@ class BotCore:
                     log.debug(f"Live step update failed: {e}")
 
         result = ""
-        #: bot 在回复里举手了（`<ask-user/>`）⇒ 摘要；没举手 ⇒ None。见 `utils/ask_user.py`。
+        #: bot 在回复里举手了（`<ask-user/>`）⇒ 摘要；没举手 ⇒ None。见 `core/ask_user.py`。
         _ask: str | None = None
         _ask_opts: list[str] = []
         _ask_labels: list[str] = []
@@ -1400,7 +1400,7 @@ class BotCore:
             # 同一 prompt，最多 3 次、等待递增；三次都失败才把错误原样交给用户。
             # Usage Policy 拒答不重试 —— 重发大概率还是拒，交给下面的 fallback。
             try:
-                from closecrab.utils.usage_policy_fallback import is_usage_policy_refusal as _is_upr
+                from closecrab.bot.usage_policy_fallback import is_usage_policy_refusal as _is_upr
             except Exception:
                 log.debug("导入 usage_policy_fallback 失败，不识别拒答", exc_info=True)
                 _is_upr = lambda _r: False  # noqa: E731
@@ -1429,9 +1429,7 @@ class BotCore:
             # reply, not the API Error. Failures leave ``result`` untouched
             # so the user sees the original error and can retry.
             try:
-                from closecrab.utils.usage_policy_fallback import (
-                    is_usage_policy_refusal, try_fallback,
-                )
+                from closecrab.bot.usage_policy_fallback import is_usage_policy_refusal, try_fallback
                 if is_usage_policy_refusal(result):
                     partial = getattr(worker, "_last_accumulated_reply", "") or ""
                     log.warning(
@@ -1459,7 +1457,7 @@ class BotCore:
             #    所以飞书 / Discord / 钉钉 / web / voice 都拿到干净的文本，
             #    Firestore 日志、session 索引、摘要也都是干净的。置位在下面 finally 里
             #    （要排在 end_turn 之后，end_turn 会清 waiting_for）。
-            from closecrab.utils.ask_user import parse_ask_user
+            from closecrab.core.ask_user import parse_ask_user
             _parsed = parse_ask_user(result or "")
             result, _ask, _ask_opts, _ask_labels = (
                 _parsed.text, _parsed.summary, _parsed.options, _parsed.labels)
@@ -1598,7 +1596,7 @@ class BotCore:
                 # never block firestore path). Lets `session-grep.py` answer
                 # "what did we discuss about X last month" without RPC.
                 try:
-                    from closecrab.utils.session_search import SessionIndex
+                    from closecrab.infra.session_search import SessionIndex
                     idx = SessionIndex(self.bot_name)
                     await loop.run_in_executor(
                         None,
@@ -1881,7 +1879,7 @@ class BotCore:
         ⚠️ 这时候如果这个用户正有一轮在跑（lock 被占着），**不发状态** ——
         那一轮自己的快照才是对的，这里新建的空状态会把「在跑」盖成「没在跑」。
         """
-        from closecrab.utils.ask_user import parse_ask_user
+        from closecrab.core.ask_user import parse_ask_user
         _parsed = parse_ask_user(text or "")
         text, ask = _parsed.text, _parsed.summary
         text, _ui_ask = self.dispatch_ui(text, user_key)
@@ -2805,8 +2803,8 @@ class BotCore:
 
         async def _score_and_update():
             try:
-                from closecrab.utils.info_scorer import score_turn
-                from closecrab.utils.session_search import SessionIndex
+                from closecrab.infra.info_scorer import score_turn
+                from closecrab.infra.session_search import SessionIndex
                 user_s, asst_s = await score_turn(user_text, assistant_text)
                 if user_s is None and asst_s is None:
                     return
@@ -2968,7 +2966,7 @@ class BotCore:
         except Exception as e:
             if not isinstance(worker, JetskiACPWorker):
                 raise
-            from ..utils.jetski_cert_watch import ensure_watch, is_enokey, refresh_hint
+            from ..workers.jetski_cert_watch import ensure_watch, is_enokey, refresh_hint
             jetski_bin = getattr(worker, "_jetski_bin", "")
             enokey = bool(jetski_bin) and ensure_watch(self.bot_name, jetski_bin)
             if enokey or is_enokey(e):

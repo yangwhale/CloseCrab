@@ -9,7 +9,7 @@ import types
 import pytest
 
 from closecrab import main as M
-from closecrab.utils import config_store as C
+from closecrab.infra import config_store as C
 
 
 class _Boom:

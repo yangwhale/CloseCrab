@@ -21,12 +21,8 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
-from closecrab.utils.session_recall import (  # noqa: E402
-    _extract_keywords,
-    _strip_channel_prefix,
-    recall_history,
-)
-from closecrab.utils.session_search import SessionIndex  # noqa: E402
+from closecrab.infra.session_recall import _extract_keywords, _strip_channel_prefix, recall_history  # noqa: E402
+from closecrab.infra.session_search import SessionIndex  # noqa: E402
 
 
 def main() -> int:

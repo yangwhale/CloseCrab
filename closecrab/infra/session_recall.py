@@ -23,7 +23,7 @@ import re
 import time
 from datetime import datetime
 
-from closecrab.utils.session_search import SessionIndex
+from closecrab.infra.session_search import SessionIndex
 
 log = logging.getLogger("closecrab.session_recall")
 

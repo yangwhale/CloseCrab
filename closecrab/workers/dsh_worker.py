@@ -460,7 +460,7 @@ class DSHWorker(Worker):
         env["DSH_HOME"] = self._dsh_home
         if not env.get("GOOGLE_CLOUD_PROJECT"):
             try:
-                from ..utils.gcp_env import vertex_project
+                from ..infra.gcp_env import vertex_project
                 env["GOOGLE_CLOUD_PROJECT"] = vertex_project()
             except RuntimeError as e:
                 log.warning("dsh: no GCP project for Vertex: %s", e)

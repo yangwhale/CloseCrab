@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from closecrab.utils.session_search import SessionIndex  # noqa: E402
+from closecrab.infra.session_search import SessionIndex  # noqa: E402
 
 RESET = "\033[0m"
 BOLD = "\033[1m"

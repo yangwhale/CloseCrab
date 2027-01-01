@@ -22,7 +22,7 @@ LiveKit token 最多还能用 15 分钟、已连上的会话不断，要立刻�
 ``token_server.py kick <id>``（见 infra/lk-hk/README.md「按设备签发」）。
 
 选项：
-  --project P   Secret Manager 所在项目（缺省 CLOSECRAB_SECRETS_PROJECT / FIRESTORE_PROJECT，同 utils/secrets.py）
+  --project P   Secret Manager 所在项目（缺省 CLOSECRAB_SECRETS_PROJECT / FIRESTORE_PROJECT，同 infra/secrets.py）
   --secret S    secret 名（缺省 CLOSECRAB_LIVEKIT_DEVICES_SECRET_NAME 或 livekit-native-devices）
   --file F      不碰 Secret Manager，直接读写本地 JSON 文件（本地一键版 / 测试用；文件 0600）
 

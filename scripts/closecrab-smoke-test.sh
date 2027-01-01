@@ -115,7 +115,7 @@ except Exception as e:
 bot, path = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.environ.get("CC_SMOKE_REPO", os.path.expanduser("~/CloseCrab")))
 try:
-    from closecrab.utils.gcp_env import firestore_database, firestore_project
+    from closecrab.infra.gcp_env import firestore_database, firestore_project
     project, database = firestore_project(), firestore_database()
 except Exception as e:
     print(f"ERROR:config:{e}"); sys.exit(0)

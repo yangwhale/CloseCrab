@@ -36,10 +36,10 @@ import discord
 from discord.ext import commands
 
 from .base import Channel
-from ..utils.model_display import shorten_model_name
+from ..core.model_display import shorten_model_name
 from ..core.types import UnifiedMessage
 from ..core.playback_commands import is_control_reply
-from ..utils.stt import STTEngine
+from ..speech.stt import STTEngine
 
 if TYPE_CHECKING:
     from ..core.bot import BotCore
@@ -245,7 +245,7 @@ class DiscordChannel(Channel):
         # Firestore Inbox (bot 间通信)
         self._inbox = None
         if inbox_config:
-            from closecrab.utils.firestore_inbox import FirestoreInbox
+            from closecrab.infra.firestore_inbox import FirestoreInbox
             self._inbox = FirestoreInbox(
                 bot_name=bot_name,
                 project=inbox_config.get("project"),
@@ -347,7 +347,7 @@ class DiscordChannel(Channel):
                 log.info("Firestore Inbox listener started")
 
             # 启动 Registry 心跳
-            from ..utils.registry import heartbeat_loop
+            from ..infra.registry import heartbeat_loop
             inbox_cfg = {"project": self._inbox._project, "database": self._inbox._database} if self._inbox else {}
             self._heartbeat_task = asyncio.ensure_future(heartbeat_loop(self._bot_name, inbox_cfg.get("project"), inbox_cfg.get("database")))
 
@@ -1358,7 +1358,7 @@ class DiscordChannel(Channel):
             # 音色走 Firestore，跟流式 TTS 同一个来源。以前这里写死 "orus"，
             # 结果 Chloe 那台机器只能手改代码才能让 athena 用女声，改动挂在
             # 本地未提交，git pull 必冲突。
-            from ..voice.tts_config import tts_voice
+            from ..speech.tts_config import tts_voice
             send_script = os.path.expanduser("~/.claude/scripts/send-to-discord.sh")
 
             # 生成 ogg 文件

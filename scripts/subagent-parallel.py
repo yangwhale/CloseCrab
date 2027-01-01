@@ -167,7 +167,7 @@ async def main_async(tasks: list[dict[str, str]]) -> dict:
         return {"error": f"too many tasks ({len(tasks)} > {MAX_TASKS})"}
 
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from closecrab.utils.gcp_env import vertex_project
+    from closecrab.infra.gcp_env import vertex_project
     client = AsyncAnthropicVertex(project_id=vertex_project(), region=REGION)
     t0 = time.time_ns()
     results = await asyncio.gather(

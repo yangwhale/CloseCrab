@@ -3,7 +3,7 @@
 回归：2026-06-10 改常驻连接时 `search()` 里两处 `with conn:` 缩进跑出了内部函数 /
 if 块，之后每次调用都 NameError（会话召回整条坏掉）。
 """
-from closecrab.utils.session_search import SessionIndex
+from closecrab.infra.session_search import SessionIndex
 
 
 def _idx(tmp_path):

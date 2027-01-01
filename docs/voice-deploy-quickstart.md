@@ -18,7 +18,7 @@
 > STT → CloseCrabLLM → GeminiTTS 三阶段）。文件名在误导，边界在这儿。
 >
 > 那现在的语音怎么跑的？飞书/Discord 的语音消息在 Channel 层做 STT
-> （`closecrab/utils/stt.py`），TTS 走 `closecrab/voice/tts_config.py`，
+> （`closecrab/speech/stt.py`），TTS 走 `closecrab/speech/tts_config.py`，
 > **都不经过 LiveKit 房间**。日常语音不需要本文任何一步。
 >
 > 保留本文是因为：LiveKit infra 那部分（DNS / Caddy / 证书 / systemd）

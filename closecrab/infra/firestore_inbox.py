@@ -32,7 +32,7 @@ from google.cloud import firestore
 from ..constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
 from .feishu_notify import NOTIFY_FLAG, NOTIFY_REGISTRY_KEY, cas_status
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("closecrab.utils.firestore_inbox")  # logger 名沿用搬家前的，见 docs/architecture.md 2.3
 
 RESUBSCRIBE_INTERVAL = 3600  # re-subscribe every 1 hour to prevent silent gRPC disconnect
 HEALTH_CHECK_INTERVAL = 60   # 看 listener.is_active 是否活, 死了主动 re-subscribe
@@ -99,7 +99,7 @@ class FirestoreInbox:
     def set_notify_handler(self, handler):
         """「只通知、不触发 turn」的消息（`notify_only`，`scripts/feishu-notify.py` 交过来的）由谁显示。
 
-        见 `closecrab/utils/feishu_notify.py`：设了才认领（pending → processing 的比较交换），
+        见 `closecrab/infra/feishu_notify.py`：设了才认领（pending → processing 的比较交换），
         认领成功就只调这个 handler，不调普通 inbox handler —— 零 turn、不占 per-user lock。
         """
         self._on_notify = handler

@@ -129,7 +129,7 @@ def test_voiced_but_empty_transcript_says_unclear(store, room, shadow):
 
 
 def test_real_stt_calls_back_only_when_sure(monkeypatch):
-    from closecrab.utils import stt as ST
+    from closecrab.speech import stt as ST
     e = ST.STTEngine.__new__(ST.STTEngine)
     order = []
     e._transcribe_with_fallback = lambda p: order.append("转写") or ("你好", False)

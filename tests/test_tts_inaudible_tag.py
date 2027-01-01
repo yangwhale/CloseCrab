@@ -54,7 +54,7 @@ def _done():
 
 
 # ── 把 normalize_tts_tags 抠出来（不 import 整个模块，它拖 google-genai）──
-SRC_GT = "closecrab.voice.gemini_tts"
+SRC_GT = "closecrab.speech.gemini_tts"
 SRC_DVS = "closecrab.voice.discord_voice_sidecar"
 
 

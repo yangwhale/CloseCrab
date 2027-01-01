@@ -27,8 +27,8 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from closecrab.utils.info_scorer import score_turn  # noqa: E402
-from closecrab.utils.session_search import SessionIndex  # noqa: E402
+from closecrab.infra.info_scorer import score_turn  # noqa: E402
+from closecrab.infra.session_search import SessionIndex  # noqa: E402
 
 _DEFAULT_DIR = Path.home() / ".closecrab" / "sessions"
 

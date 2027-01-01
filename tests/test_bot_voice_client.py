@@ -113,7 +113,7 @@ def client_with(pb, name="jarvis", channel_type="feishu"):
 
 def test_start_order_and_bot_name(mods, monkeypatch):
     applied = []
-    import closecrab.voice.tts_config as tc
+    import closecrab.speech.tts_config as tc
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: applied.append(b))
     client_with(FakePlayback()).start()
     assert applied == ["jarvis"]
@@ -125,7 +125,7 @@ def test_start_order_and_bot_name(mods, monkeypatch):
 
 
 def test_start_skips_discord_sidecar_when_main_channel_is_discord(mods, monkeypatch):
-    import closecrab.voice.tts_config as tc
+    import closecrab.speech.tts_config as tc
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: None)
     client_with(FakePlayback(), channel_type="discord").start()
     # 主 channel 是 discord 时不另起 Discord sidecar，但语音线程照起（LiveKit 也要用它）。
@@ -134,7 +134,7 @@ def test_start_skips_discord_sidecar_when_main_channel_is_discord(mods, monkeypa
 
 
 def test_start_one_outlet_failing_does_not_stop_others(mods, monkeypatch):
-    import closecrab.voice.tts_config as tc
+    import closecrab.speech.tts_config as tc
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: (_ for _ in ()).throw(RuntimeError("x")))
     mods.dvs._rets["maybe_start_discord_voice_sidecar"] = RuntimeError("boom")
     mods.zsv._rets["start"] = RuntimeError("boom")

@@ -95,7 +95,7 @@ def main():
     args = ap.parse_args()
     if not args.project:
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from closecrab.utils.gcp_env import firestore_project
+        from closecrab.infra.gcp_env import firestore_project
         args.project = firestore_project()
 
     dbs = args.db or ["closecrab", "closecrab-public"]

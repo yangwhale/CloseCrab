@@ -47,7 +47,7 @@ import time
 import unicodedata
 from typing import Any, Callable, Optional
 
-from . import voices
+from ..speech import voices
 
 log = logging.getLogger("closecrab.voice.bot_profile")
 

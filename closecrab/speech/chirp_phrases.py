@@ -32,7 +32,7 @@ Cloud Speech v2 adaptation caps (enforced in `merged_phrases()`):
   - 100,000 total characters per request
   - Boost in (0, 20]
 
-Boost policy (PhraseSet default is 10, set in `utils/stt.py`/`chirp_stt.py`):
+Boost policy (PhraseSet default is 10, set in `speech/stt.py`/`chirp_stt.py`):
   - 16–18: proper nouns that were actually misheard, or that have a common
     homophone (CloseCrab → "Cloudscribe", 视觉塔 → "世界塔", MaxText → "MaxTax").
   - unset (= 10): everything else, **including all common Chinese words**.
@@ -309,7 +309,7 @@ def load_private(path: str | None = None) -> list[tuple[str, float | None]]:
 # --- Learned phrases ---------------------------------------------------------
 
 def learned_path() -> str:
-    """Where `scripts/stt-learn.py` writes and `utils/stt.py` reads learned phrases."""
+    """Where `scripts/stt-learn.py` writes and `speech/stt.py` reads learned phrases."""
     return os.path.expanduser(
         os.environ.get("CLOSECRAB_STT_LEARNED", "~/.closecrab/stt_learned_phrases.json"))
 

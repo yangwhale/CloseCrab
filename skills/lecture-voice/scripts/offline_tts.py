@@ -4,7 +4,7 @@ import asyncio, sys, os, time
 sys.path.insert(0, os.path.expanduser('~/CloseCrab'))
 import logging; logging.basicConfig(level=logging.WARNING)
 from closecrab.voice import discord_voice_sidecar as S
-from closecrab.voice.tts_config import apply_tts_voice
+from closecrab.speech.tts_config import apply_tts_voice
 async def main(src, dst):
     print("voice:", apply_tts_voice(os.environ.get("BOT_NAME", "jarvis")))
     text = open(src, encoding='utf-8').read()

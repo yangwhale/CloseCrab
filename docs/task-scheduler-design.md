@@ -64,7 +64,7 @@ messages 集合（inbox）
 | 绝对时刻 | `--at <ISO>` | `cron-tool.py:129` |
 | 挂钟周期 | `--cron "0 9 * * MON-FRI"` | `cron-tool.py` `next_cron_fire` |
 | 周期自动续排 | 触发后重算 `fire_at` | `cmd_tick` 里 `kind == "recurring"` 分支 |
-| **执行为 agent 推理** | 经 inbox 触发完整 turn | `closecrab/utils/firestore_inbox.py` |
+| **执行为 agent 推理** | 经 inbox 触发完整 turn | `closecrab/infra/firestore_inbox.py` |
 | 结果回流聊天 | turn 的 reply 走 channel | 现成 |
 | 过期清理 | done/cancelled/error 存 7 天 | `cmd_tick` sweep 段 |
 | 排期原则文档 | STAGGER / QUIET HOURS / THIN PROMPTS | `cron-tool.py` docstring |
@@ -725,7 +725,7 @@ watch 的身份信息放在 instruction 正文里已经够了。
 | `scripts/cron-daemon.py` | **就是 §6.0 说的那个 daemon**。30s tick 保留，驱动 cron-tool 与 watch-task 两个调度器。不要再起第三个 |
 | `scripts/watch-task.py` | `create --model` 存档位；`run_probe` 按任务的档位选模型（§6.5），保留 `ANTHROPIC_BETAS` 剥离 |
 | `closecrab/core/bot.py` | inbox 消息按 `sched:` 前缀走 isolated session，绕开 `_user_task_locks`（修 G3） |
-| `closecrab/utils/firestore_inbox.py` | 透传新的 task 字段 |
+| `closecrab/infra/firestore_inbox.py` | 透传新的 task 字段 |
 | 新增 `scripts/task-tool.py` | Task 的 CRUD，给 agent 在 bash 里调 |
 | `closecrab/main.py` | system prompt 里加 task 工具的用法说明 |
 

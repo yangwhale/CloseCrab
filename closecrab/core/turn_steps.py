@@ -351,7 +351,7 @@ class TurnStepStore:
         wk = str(doc.get("worker") or "")
         if not wk and doc.get("worker_type"):
             try:
-                from ..utils.model_display import shorten_worker_name
+                from .model_display import shorten_worker_name
                 wk = shorten_worker_name(_worker_alias(str(doc.get("worker_type"))))
             except Exception:   # noqa: BLE001
                 log.debug("换算 worker 显示名失败，留空", exc_info=True)

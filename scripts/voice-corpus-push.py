@@ -144,7 +144,7 @@ def asr_gemini(wav: str, model: str, api_key: str) -> str:
     _repo_on_path()
     # 用生产 STT 那份 prompt 本体，不手抄 —— 抄一份就等于又开了一路配置，
     # 那边改了这边不知道，量出来的「效果」就不是生产的效果了。
-    from closecrab.voice.gemini_stt import _DEFAULT_PROMPT
+    from closecrab.speech.gemini_stt import _DEFAULT_PROMPT
 
     with open(wav, "rb") as f:
         data = f.read()
@@ -180,7 +180,7 @@ def asr_chirp(wav: str, language: str = "cmn-Hans-CN") -> str:
     from google.cloud.speech_v2.types import cloud_speech
 
     _repo_on_path()
-    from closecrab.voice.chirp_phrases import default_phrases
+    from closecrab.speech.chirp_phrases import default_phrases
 
     project = os.environ.get("GOOGLE_CLOUD_PROJECT")
     if not project:
@@ -240,7 +240,7 @@ def asr_funasr(wav: str) -> str:
 
     _repo_on_path()
     # 热词跟生产同源：livekit_io 也是把 chirp 那份词表空格拼起来喂给 FunASR 的。
-    from closecrab.voice.chirp_phrases import default_phrases
+    from closecrab.speech.chirp_phrases import default_phrases
     hot = " ".join(p for p, _ in default_phrases())
 
     with wave.open(wav) as wf:
@@ -298,12 +298,12 @@ def transcribe(wav: str, engines: list, model: str, api_key: str) -> list:
 class Sender:
     def __init__(self, bot: str, to: str | None):
         _repo_on_path()
-        from closecrab.utils.gcp_env import firestore_client
+        from closecrab.infra.gcp_env import firestore_client
         db = firestore_client()
         doc = db.collection("bots").document(bot).get()
         if not doc.exists:
             sys.exit(f"bot {bot} not found")
-        from closecrab.utils.host_config import host_channel_config
+        from closecrab.infra.host_config import host_channel_config
         # 主通道配置：channels.host 优先、没有再读旧的 channels.feishu
         cfg = host_channel_config(doc.to_dict())[1]
         self.target = to or (cfg.get("voice_mode_users") or [None])[0]

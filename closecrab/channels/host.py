@@ -15,7 +15,7 @@
 """Host channel（主通道）—— 所有 bot 共用的主处理流程。
 
 原名 feishu（`channels/feishu.py` / `FeishuChannel`），2027-01-01 改名；
-`closecrab.channels.feishu` 留了兼容壳，`active_channel: feishu` 仍兼容（见 utils/config_store.py）。
+`closecrab.channels.feishu` 留了兼容壳，`active_channel: feishu` 仍兼容（见 infra/config_store.py）。
 收消息、防抖、语音模式名单、主人会话 user_chats、收件箱、斜杠命令、看门狗、
 接 App 消息的 host_turn 都在这里。真正连飞书（lark WebSocket ＋ 飞书出站）那部分
 由 `feishu_link=off` 关掉（channels/feishu_link.py）；把飞书拆成插件是下一步的事，
@@ -81,10 +81,10 @@ from ..core.types import UnifiedMessage
 from ..core.playback_commands import is_control_reply
 from ..core.step_format import split_channel_header
 from ..core.speech import SPEECH_SUMMARY, SPEECH_VOICE, extract_voice_file, extract_voice_summary
-from ..utils.stt import STTEngine, archive_voice_corpus
+from ..speech.stt import STTEngine, archive_voice_corpus
 from ..utils.text_chunking import chunk_text_for_outbound
-from ..utils.model_display import shorten_model_name as _shorten_model_name
-from ..utils.model_display import shorten_worker_name as _shorten_worker_name
+from ..core.model_display import shorten_model_name as _shorten_model_name
+from ..core.model_display import shorten_worker_name as _shorten_worker_name
 
 # 飞书纯文本消息长度上限（飞书 API 实际允许 ~30k，但 4000 与 OpenClaw 对齐，保留缓冲）
 FEISHU_TEXT_CHUNK_LIMIT = 4000
@@ -740,7 +740,7 @@ class HostChannel(Channel):
         # Bot 间通信 Inbox (Firestore)
         self._inbox = None
         if inbox_config:
-            from closecrab.utils.firestore_inbox import FirestoreInbox
+            from closecrab.infra.firestore_inbox import FirestoreInbox
             self._inbox = FirestoreInbox(
                 bot_name=bot_name,
                 project=inbox_config.get("project"),
@@ -2612,7 +2612,7 @@ class HostChannel(Channel):
         再以 notice 扇给会话挂着的其他通道（App 里 `ccn-` 左侧收件箱气泡）。
         **不跑 LLM、不进 `_on_inbox_message`、不占 per-user lock、不进防抖。**
         """
-        from ..utils import feishu_notify
+        from ..infra import feishu_notify
         loop = asyncio.get_running_loop()
         text = (text or "").strip()
         result = "notified"
@@ -5041,7 +5041,7 @@ class HostChannel(Channel):
             # 音色走 Firestore，跟流式 TTS 同一个来源。以前这里写死 "orus"，
             # 结果 Chloe 那台机器只能手改代码才能让 athena 用女声，改动挂在
             # 本地未提交，git pull 必冲突。
-            from ..voice.tts_config import tts_voice
+            from ..speech.tts_config import tts_voice
 
             # 生成 ogg opus 文件
             proc = await asyncio.create_subprocess_exec(
@@ -6339,7 +6339,7 @@ class HostChannel(Channel):
         )
 
         # 启动 Registry 心跳
-        from ..utils.registry import heartbeat_loop
+        from ..infra.registry import heartbeat_loop
         inbox_cfg = {"project": self._inbox._project, "database": self._inbox._database} if self._inbox else {}
         self._heartbeat_task = asyncio.ensure_future(heartbeat_loop(self._bot_name, inbox_cfg.get("project"), inbox_cfg.get("database")), loop=loop)
 
@@ -6348,7 +6348,7 @@ class HostChannel(Channel):
             try:
                 from ..voice.livekit_io import LiveKitVoiceIO
                 # api_secret 只在 Secret Manager；读不到抛 SecretUnavailable，落到下面的 except。
-                from ..utils.secrets import livekit_api_secret
+                from ..infra.secrets import livekit_api_secret
                 self._voice_io = LiveKitVoiceIO(
                     feishu_channel=self,
                     bot_name=self._bot_name,

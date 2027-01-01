@@ -21,7 +21,7 @@ from pathlib import Path
 
 # Import the shared quality filter
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from closecrab.utils.session_search import _is_substantive  # noqa: E402
+from closecrab.infra.session_search import _is_substantive  # noqa: E402
 
 _DEFAULT_DIR = Path.home() / ".closecrab" / "sessions"
 
@@ -125,7 +125,7 @@ def main():
         return 1
 
     print(f"Mode: {'APPLY (real delete)' if args.apply else 'DRY-RUN'}")
-    print(f"Filter: closecrab.utils.session_search._is_substantive()")
+    print(f"Filter: closecrab.infra.session_search._is_substantive()")
     print(f"Scanning {len(db_paths)} db(s)...")
     print()
 

@@ -658,7 +658,7 @@ def cmd_tick(args):
     # 而每个 bot 各扫一遍同一张表纯属浪费。函数内部自带 1 小时节流。
     if not dry:
         try:
-            from closecrab.utils.firestore_inbox import sweep_messages
+            from closecrab.infra.firestore_inbox import sweep_messages
 
             ms = sweep_messages(d)
             if ms and not ms.get("skipped") and any(

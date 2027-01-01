@@ -142,7 +142,7 @@ async def _default_client():
     """复用 info_scorer 的 Vertex 客户端（同一个 ADC，连接复用）。"""
     global _client
     if _client is None:
-        from closecrab.utils.info_scorer import _get_client
+        from closecrab.infra.info_scorer import _get_client
         _client = await _get_client()
     return _client
 

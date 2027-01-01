@@ -15,7 +15,7 @@ If none of them has it, a ``RuntimeError`` says which variable to set.
 Importing this module has no side effects (no Firestore client, no prompt),
 so scripts and skills can use it freely. Shell scripts can call it as
 
-    python3 -m closecrab.utils.gcp_env firestore_project
+    python3 -m closecrab.infra.gcp_env firestore_project
 """
 
 from __future__ import annotations
@@ -180,7 +180,7 @@ _CLI = {
 
 def main(argv: list[str]) -> int:
     if len(argv) != 1 or argv[0] not in _CLI:
-        print(f"usage: python3 -m closecrab.utils.gcp_env {{{'|'.join(_CLI)}}}",
+        print(f"usage: python3 -m closecrab.infra.gcp_env {{{'|'.join(_CLI)}}}",
               file=sys.stderr)
         return 2
     try:

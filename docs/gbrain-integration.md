@@ -6,7 +6,7 @@
 > 以前缺省开，没写字段的对外网页 bot 会把私人记忆副本注入 system prompt。GBrain 相关 MCP 配置已从
 > `~/.claude.json` / `~/.mcp.json` / OpenClaw 配置里摘掉；配套的用量监控脚本
 > `gbrain-usage-monitor.py` 与 deploy.sh 里装它的 cron 已于 2027-01-01 删除）。
-> 代码里的集成（`closecrab/utils/gbrain_index.py`，**缺省关**，要用得显式开）仍保留，
+> 代码里的集成（`closecrab/infra/gbrain_index.py`，**缺省关**，要用得显式开）仍保留，
 > 本文当作「要接 GBrain 时怎么接」的参考，不代表当前在用。
 
 > GBrain 是 CloseCrab 的**可选**持久化记忆库，提供跨 session、跨 bot、可搜索的知识图谱。CloseCrab 自身不强制 GBrain — 不装也能正常跑，只是失去 "salience-aware recall" 这一能力层。
@@ -217,6 +217,6 @@ gbrain stats                    # 查 page/chunk 计数
 - **GBrain 源码**: <https://github.com/garrytan/gbrain>
 - **GBrain INSTALL.md**: <https://github.com/garrytan/gbrain/blob/main/docs/INSTALL.md>
 - **GBrain Topologies**: <https://github.com/garrytan/gbrain/blob/main/docs/architecture/topologies.md>
-- **CloseCrab GBrain client 实现**: `closecrab/utils/gbrain_index.py`
+- **CloseCrab GBrain client 实现**: `closecrab/infra/gbrain_index.py`
 - **CloseCrab GBrain monitor**: 原 `scripts/gbrain-usage-monitor.py`（统计 `mcp__gbrain__*` 调用率，GBrain MCP 摘掉后恒为 0；2027-01-01 连同 deploy.sh 里装它的 cron 一并删除）
 - **MCP launcher**: `~/.gbrain/mcp-proxy-launcher.py`（**不在本仓库**，由 GBrain 侧维护）

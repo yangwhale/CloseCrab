@@ -11,7 +11,7 @@
 # ---- Core ----
 google-cloud-firestore
 google-cloud-speech
-google-cloud-secret-manager  # LiveKit 两把密钥（closecrab/utils/secrets.py），读不到 LiveKit 输出不起
+google-cloud-secret-manager  # LiveKit 两把密钥（closecrab/infra/secrets.py），读不到 LiveKit 输出不起
 google-genai       # **必须 >= 2.x**：语音桥用 AudioTranscriptionConfig 的
                    # custom_vocabulary（1.x 没这个字段）和 language_codes
                    # （1.x 有字段，但 SDK 自己 raise 掉了）。降到 1.x 会在

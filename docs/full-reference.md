@@ -880,7 +880,7 @@ python3 scripts/watch-task.py list|stop <name>
 | LiveKit 房间输出 | `/lkon` | 常驻连进同名房间，把 TTS **额外**推一路进去。`can_subscribe=False` + `kind=agent` 两道锁保证只发不收。断线自动退避重连（最长 30s）—— **房里只剩 bot 一个人时 SFU 会把房间当空房关掉**（实测 120s），没有重连就会悄无声息地哑掉：日志一切正常，分流打着 `livekit=False`，人在房间里怎么等都没声 |
 
 **音色是 bot 级配置**，存 `bots/{name}.channels.discord.tts_voice`（Gemini TTS 15 个 voice）。
-流式与 ogg 两条路**共用同一个来源** `closecrab/voice/tts_config.py`，没配就直接抛错 ——
+流式与 ogg 两条路**共用同一个来源** `closecrab/speech/tts_config.py`，没配就直接抛错 ——
 不做静默兜底，否则「改了配置不生效」这类问题查起来极其费劲。
 
 **开关落盘**：`/discordon` `/discordoff` `/zelloon` `/zellooff` `/lkon` `/lkoff` 都写回 Firestore，跨重启保持。
@@ -895,7 +895,7 @@ Zello 的开发者 token 由本地私钥**每次登录现签**，不写死（写
 
 | 通道 | 音频从哪来 | 断句 | STT |
 |---|---|---|---|
-| 语音消息 | 平台给一个完整音频文件 | 不需要 | `utils/stt.py` |
+| 语音消息 | 平台给一个完整音频文件 | 不需要 | `speech/stt.py` |
 | Discord 语音频道 | `vc.start_recording` 连续 PCM，DAVE/MLS 逐人解密 | **silero VAD** | Gemini STT |
 | Zello | Channel API 推 Opus 帧，PTT 天然分段 | 按 PTT 起止 | 同上 |
 

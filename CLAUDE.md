@@ -180,7 +180,7 @@ python3 scripts/arch-deps.py [packages|cycles|layers|check-imports]   # 包依�
 ## Firestore 数据结构
 | Collection | 用途 |
 |-----------|------|
-| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link、tts）。`tts: {model?, voice?}` 按 bot 覆盖 TTS 模型 / 音色，on_snapshot 实时生效不用重启（`voice/tts_config.py`）；音色兼容读旧字段 `channels.discord.tts_voice`（保留不删）。主通道配置在 `channels.host`（原名 feishu，2027-01-01 改名；没有 `channels.host` 时读旧段 `channels.feishu`，`active_channel: feishu` 仍兼容，见 `utils/host_config.py`，迁移 `scripts/migrate-feishu-to-host.py`）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
+| `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link、tts）。`tts: {model?, voice?}` 按 bot 覆盖 TTS 模型 / 音色，on_snapshot 实时生效不用重启（`speech/tts_config.py`）；音色兼容读旧字段 `channels.discord.tts_voice`（保留不删）。主通道配置在 `channels.host`（原名 feishu，2027-01-01 改名；没有 `channels.host` 时读旧段 `channels.feishu`，`active_channel: feishu` 仍兼容，见 `infra/host_config.py`，迁移 `scripts/migrate-feishu-to-host.py`）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
 | `bots/{name}/logs/{id}` | 对话日志（timestamp、status、duration_seconds、usage、worker_type、user、source、session_id、title ＝ Haiku 生成的短标题，可能没有）。**完整回复在 `assistant`（截 10K），没有 `reply` 字段**；`steps` 是过程轨迹，**工具行每条截 500 字符、💬 说的话截 2000（流式 worker 的碎片先合并成一段，2026-12-14 起）、头 50 ＋ 尾 150 条**，所以结论要从 `assistant` 读不是从 `steps` 读 |
 | `bots/{name}/app_chat/{room}/lines/{id}` | App 聊天影子（服务端发往 App 的每一行 + App 发来的文字/转写；id/ts/side/source/text/voice_ref/seq），供 `cc.history` 补拉；保留 30 天且最多 2000 条，见 `docs/livekit-cross-end-contract.md` |
 | `messages` | Bot 间收件箱（from、to、instruction、status、result） |
@@ -189,7 +189,7 @@ python3 scripts/arch-deps.py [packages|cycles|layers|check-imports]   # 包依�
 | `config/secrets` | deploy.sh 拉取的部署期 secrets |
 | `config/zello` | Zello 账号与频道配置（`zello_voice_sidecar.py`） |
 | **库 `livekit`** → `rooms/{room}` | **独立 database**，不在主库里。LiveKit 房间名单（bot、room、enabled、connected、host、last_seen），各 bot 的 `livekit_out` 启动时登记、每分钟心跳（`voice/livekit_registry.py`）；签发服务只读这个库。LiveKit 专机 lk-hk 的服务账号 `sa-livekit` 被 IAM 条件锁死只能读它，**主库对它 403** —— 别把主库的东西挪进来，也别给那台机器加回主库权限。lk-hk **自给自足**（2026-12-30 起）：SFU 和签票服务启动时用 `sa-livekit` 从 Secret Manager 现拉两把密钥到 `/run`（tmpfs），`/etc` 下无明文密钥，不依赖 cc-tw；**新机器复用只需：给服务账号开那两个 secret 的读权限 + 在本机跑 `infra/lk-hk/install.sh`**（见 `infra/lk-hk/README.md`）。**TURN/TLS 443**（2026-12-31 起，只放 TCP 443 的网络兜底）：`turn.higcp.com` → 全局外部代理型 NLB（Certificate Manager 托管证书，Cloud DNS 授权自动续期，TLS 在 LB 终结）→ lk-hk:5349 明文 TURN（`external_tls`）；跟 UDP 媒体的直通 NLB 是两个 IP；客户端不用配，进房时自动下发 |
-| `config/livekit` | LiveKit 不敏感配置（url / api_key / allowed_rooms），全 bot 共享；`livekit_out.py` 读。**两把密钥不在这里**：`api_secret` / `native_secret` 在 Secret Manager（`livekit-api-secret` / `livekit-native-secret`，2026-12-30 起），统一经 `closecrab/utils/secrets.py` 读，读不到不回退 Firestore |
+| `config/livekit` | LiveKit 不敏感配置（url / api_key / allowed_rooms），全 bot 共享；`livekit_out.py` 读。**两把密钥不在这里**：`api_secret` / `native_secret` 在 Secret Manager（`livekit-api-secret` / `livekit-native-secret`，2026-12-30 起），统一经 `closecrab/infra/secrets.py` 读，读不到不回退 Firestore |
 | `config/watch_sweep` / `config/inbox_sweep` | 两个清扫器的游标 |
 | `scheduled_jobs` | cron-tool 任务（job_id、target、fire_at、cron、message、status） |
 | `watch_tasks` | watch-task.py 长跑盯梢任务（name、interval、prompt、model、host） |

@@ -29,7 +29,7 @@ Chris 派活给小爱同学跑 5 阶段测试，小爱同学每完成一阶段�
 
 ### 1.2 根因
 
-`closecrab/utils/firestore_inbox.py` 的 doc schema 里**已经有 `task_id` 字段**（line 135、156），但 `scripts/inbox-send.py` line 40 **hardcode 成空字符串**。换句话说：协议字段在，但发送端从未填，接收端也从未利用。
+`closecrab/infra/firestore_inbox.py` 的 doc schema 里**已经有 `task_id` 字段**（line 135、156），但 `scripts/inbox-send.py` line 40 **hardcode 成空字符串**。换句话说：协议字段在，但发送端从未填，接收端也从未利用。
 
 ## 2. 设计目标
 
@@ -121,7 +121,7 @@ TASK_ID=$(python3 ~/CloseCrab/scripts/inbox-send.py jarvis "开始" --task-name 
 python3 ~/CloseCrab/scripts/inbox-send.py jarvis "进度 1" --task-id $TASK_ID --phase progress --phase-seq 1
 ```
 
-### 3.3 `closecrab/utils/firestore_inbox.py` 改造
+### 3.3 `closecrab/infra/firestore_inbox.py` 改造
 
 扩展 `_on_snapshot` 读取新字段，callback 签名加新参数：
 
@@ -411,7 +411,7 @@ python3 ~/CloseCrab/scripts/inbox-send.py <主bot> "<最终结论 + 完整结果
 ## 6. 实施顺序
 
 1. **Stage A** — `scripts/inbox-send.py` 加 CLI flag + 自动 task_id 生成 (~30min)
-2. **Stage B** — `closecrab/utils/firestore_inbox.py` 扩展 schema 读取 + callback 签名 (~20min)
+2. **Stage B** — `closecrab/infra/firestore_inbox.py` 扩展 schema 读取 + callback 签名 (~20min)
 3. **Stage C** — `closecrab/channels/feishu.py` 加 `_task_registry` + 3 个 handler (~90min)
 4. **Stage D** — `closecrab/core/bot.py` 加 `prompt_override` 参数 (~15min)
 5. **Stage E** — `closecrab/main.py:build_system_prompt()` 加协议教育段 (~15min)
@@ -497,7 +497,7 @@ self._snapshot_callback(keys, appliedChanges, read_time)
 # 没有 lock, 没有 local snapshot, 没有 atomic check-and-call
 ```
 
-### 修复 (closecrab/utils/firestore_inbox.py)
+### 修复 (closecrab/infra/firestore_inbox.py)
 
 ```python
 HEALTH_CHECK_INTERVAL = 60   # 1h 兜底太慢，缩到 60s

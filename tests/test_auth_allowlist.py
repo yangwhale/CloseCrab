@@ -53,7 +53,7 @@ class _Doc:
 
 
 def _load(monkeypatch, data):
-    from closecrab.utils import config_store as C
+    from closecrab.infra import config_store as C
 
     class _Client:
         def __init__(self, **kw):

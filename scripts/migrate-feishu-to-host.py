@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把 bot 配置从旧名 feishu 迁到主通道新名 host（2027-01-01）。默认 dry-run。
 
-主通道（`closecrab/channels/host.py`）原名 feishu。新代码两种写法都认（`utils/host_config.py`），
+主通道（`closecrab/channels/host.py`）原名 feishu。新代码两种写法都认（`infra/host_config.py`），
 所以迁不迁都能跑；迁完之后配置里的名字跟代码对得上。对每个 `bots/{name}`：
 
   1. `active_channel: "feishu"` → `"host"`（其他值不动）；

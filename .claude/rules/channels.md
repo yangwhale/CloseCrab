@@ -18,7 +18,7 @@ globs: closecrab/channels/*.py
   新代码一律 import `closecrab.channels.host`；**monkeypatch 要打在 host 模块上**，打在壳上 host 看不到。
 - **配置**：`active_channel: host` 和 `active_channel: feishu` 走同一条路；配置段 `channels.host` 优先，
   没有（或是空的）再读 `channels.feishu`，**整段选一处**，运行中回写（`voice_mode_users`）写回同一段
-  （`utils/host_config.py`）。老 bot 迁移：`scripts/migrate-feishu-to-host.py`（默认 dry-run）。
+  （`infra/host_config.py`）。老 bot 迁移：`scripts/migrate-feishu-to-host.py`（默认 dry-run）。
 - **这次只改了名**：进程内的 channel 标记仍是 `"feishu"`（`cfg["channel"]`、`UnifiedMessage.channel_type`、
   日志 / 影子的 `source`），`feishu_link`、飞书卡片 / lark 调用 / `_create_feishu_card_envelope` 这类
   飞书平台本身的名字都没动 —— 把飞书拆成插件是下一步。判断标准：讲「共用主流程」的叫 host，讲「飞书这个平台」的叫 feishu。
@@ -72,7 +72,7 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
   （`tests/test_app_typed_control.py`）。
 
 ## 语音消息
-语音在 Channel 层完成 STT 转换（调用 `closecrab/utils/stt.py` 的 `STTEngine`），转成文字后再构造 `UnifiedMessage`。BotCore 不处理音频。
+语音在 Channel 层完成 STT 转换（调用 `closecrab/speech/stt.py` 的 `STTEngine`），转成文字后再构造 `UnifiedMessage`。BotCore 不处理音频。
 
 ## Discord 特有
 - `_LogBuffer` 类：5 秒批量合并日志输出，避免 rate limit

@@ -19,7 +19,7 @@
 `tts_model()` / `tts_voice()` 是同步、零 IO 的读取。改了 Firestore 不用重启，
 下一句话就生效（LiveKit GeminiTTS 按会话定型，对新会话生效）。
 
-on_snapshot 的坑（见 closecrab/utils/firestore_inbox.py）：回调在 SDK 后台线程跑，
+on_snapshot 的坑（见 closecrab/infra/firestore_inbox.py）：回调在 SDK 后台线程跑，
 异常不吞的话线程静默死掉；监听本身也可能静默断开。所以这里：回调整个包 try；
 一条守护线程每 HEALTH_CHECK_INTERVAL 秒看一次 `watch.is_active`（本地属性，不走网络），
 死了就重挂（失败指数退避）并重读一次；另外每 RESUBSCRIBE_INTERVAL 强制重挂一次，

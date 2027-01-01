@@ -82,7 +82,7 @@ def build_message(text: str, *, card: bool = False, plain: bool = False) -> tupl
 def default_target(cfg: dict) -> str:
     """没给 --to 时发给谁：主通道配置段的 `voice_mode_users[0]`（跟脚本原来一样）。没有返回空串。
 
-    `cfg` 是主通道那一段（`channels.host`，没有就是旧的 `channels.feishu`，见 utils/host_config.py）。
+    `cfg` 是主通道那一段（`channels.host`，没有就是旧的 `channels.feishu`，见 infra/host_config.py）。
     """
     users = (cfg or {}).get("voice_mode_users") or []
     return users[0] if users else ""

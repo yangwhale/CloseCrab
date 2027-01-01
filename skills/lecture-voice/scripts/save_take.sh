@@ -11,7 +11,7 @@ ffmpeg -y -loglevel error -i "$OUT" -t 6 -ac 1 -ar 16000 /tmp/lv-head.wav
 ffmpeg -y -loglevel error -sseof -8 -i "$OUT" -ac 1 -ar 16000 /tmp/lv-tail.wav
 cd ~/CloseCrab && python3 - <<'PY' 2>/dev/null | tail -2
 import sys; sys.path.insert(0, '.')
-from closecrab.utils.stt import STTEngine
+from closecrab.speech.stt import STTEngine
 e = STTEngine()
 print("开头：", e.transcribe('/tmp/lv-head.wav'))
 print("结尾：", e.transcribe('/tmp/lv-tail.wav'))

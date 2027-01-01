@@ -45,7 +45,7 @@ def get_maps_key():
         return key
     try:
         sys.path.insert(0, os.environ.get("CLOSECRAB_HOME", os.path.expanduser("~/CloseCrab")))
-        from closecrab.utils.gcp_env import firestore_client
+        from closecrab.infra.gcp_env import firestore_client
         doc = firestore_client().document("config/global").get()
         return (doc.to_dict() or {}).get("google_maps_api_key", "")
     except Exception as e:

@@ -1,4 +1,4 @@
-"""closecrab/utils/secrets.py 和 livekit_out._load_config 的 Secret Manager 读取。
+"""closecrab/infra/secrets.py 和 livekit_out._load_config 的 Secret Manager 读取。
 
 全部 mock，不碰真 Secret Manager / Firestore。
 """
@@ -8,7 +8,7 @@ import types
 
 import pytest
 
-from closecrab.utils import secrets as S
+from closecrab.infra import secrets as S
 
 
 class _Resp:

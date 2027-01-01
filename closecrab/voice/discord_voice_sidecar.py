@@ -118,7 +118,7 @@ def _cache_key_for_batch(text: str, voice: str) -> str:
     几小时内命中旧缓存上百次。换模型 / 换 TTS_STYLE 都必须让旧缓存自然失效。
     """
     import hashlib
-    from .gemini_tts import tts_model, tts_style
+    from ..speech.gemini_tts import tts_model, tts_style
     model = tts_model()
     return hashlib.sha256(
         f"48s2|{model}|{tts_style()}|{voice.lower()}|{text}".encode()).hexdigest()
@@ -126,7 +126,7 @@ def _cache_key_for_batch(text: str, voice: str) -> str:
 
 def config_for_text(config, text: str, model: str):
     """转发到 gemini_tts.config_for_text（懒导入，跟本模块其它 gemini_tts 用法一致）。"""
-    from .gemini_tts import config_for_text as _cft
+    from ..speech.gemini_tts import config_for_text as _cft
     return _cft(config, text, model)
 
 
@@ -1663,7 +1663,7 @@ async def _gemini_tts_stream(text: str):
     """
     import time as _t_mod
     from google.genai import types as gt
-    from .gemini_tts import _build_genai_client, _clean_text_for_tts, tts_model
+    from ..speech.gemini_tts import _build_genai_client, _clean_text_for_tts, tts_model
 
     cleaned = _clean_text_for_tts(text)
     if not cleaned.strip():
@@ -1958,7 +1958,7 @@ async def _fallback_tts_pcm(text: str, tag: str = "") -> bytes:
 async def _cloud_tts_stream(text: str):
     """gRPC 双向流调 Cloud TTS (Chirp3-HD-Orus), 逐 chunk yield 48kHz stereo s16 PCM."""
     global _cloud_tts_client
-    from .gemini_tts import _clean_text_for_tts
+    from ..speech.gemini_tts import _clean_text_for_tts
 
     cleaned = _clean_text_for_tts(text)
     cleaned = _EMOTION_TAG_RE.sub('', cleaned).strip()
@@ -2242,7 +2242,7 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     import time as _time
     global _tts_interrupted
     from . import playback
-    from .gemini_tts import normalize_tts_tags
+    from ..speech.gemini_tts import normalize_tts_tags
 
     # 正式回复入队时已经交给合成流水线了（`_submit_reply_job`）：轮到它就按合成进度播（见 `_play_job`）。
     job = _pipeline.get(fid) if (fid and _pipeline is not None) else None
@@ -2388,7 +2388,7 @@ async def _tts_pcm_stream(text: str, backend: str = ""):
 
 
 def _synth_job_stream(job):  # noqa: ANN001
-    from .gemini_tts import normalize_tts_tags
+    from ..speech.gemini_tts import normalize_tts_tags
     return _tts_pcm_stream(normalize_tts_tags(job.text), job.backend)
 
 
@@ -4186,7 +4186,7 @@ def _funasr_init():
         import websockets.sync.client as ws_sync
         _funasr_ws = ws_sync.connect("ws://localhost:10095", open_timeout=3)
         import json
-        from .chirp_phrases import default_phrases
+        from ..speech.chirp_phrases import default_phrases
         hotwords_lines = []
         for phrase, boost in default_phrases():
             w = int(boost) if boost else 10
@@ -4347,7 +4347,7 @@ async def _start_agent_session(channel_id: int):
     if full_duplex:
         try:
             from .livekit_io import CloseCrabLLM
-            from .gemini_tts import GeminiTTS, tts_model
+            from ..speech.gemini_tts import GeminiTTS, tts_model
             voice = tts_voice()
             model = tts_model()
             llm = CloseCrabLLM(_feishu_ref, _feishu_loop, _feishu_open_id)
@@ -5754,7 +5754,7 @@ def is_voice_loop_running() -> bool:
                 and th is not None and th.is_alive())
 
 
-from .tts_config import apply_tts_voice, tts_voice  # noqa: F401  (对外保持原有导入路径)
+from ..speech.tts_config import apply_tts_voice, tts_voice  # noqa: F401  (对外保持原有导入路径)
 
 
 _voice_loop_lock = threading.Lock()

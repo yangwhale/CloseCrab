@@ -13,9 +13,7 @@ sys.path.insert(0, ".")
 
 import pytest  # noqa: E402
 
-from closecrab.utils.host_config import (  # noqa: E402
-    HOST_CHANNEL_TYPE, host_channel_config, host_config_section, is_host_channel,
-)
+from closecrab.infra.host_config import HOST_CHANNEL_TYPE, host_channel_config, host_config_section, is_host_channel
 
 
 # ── 兼容壳 closecrab.channels.feishu ───────────────────────────────────────
@@ -87,7 +85,7 @@ class _Doc:
 
 
 def _load(monkeypatch, data):
-    from closecrab.utils import config_store as C
+    from closecrab.infra import config_store as C
 
     class _Client:
         def __init__(self, **kw):

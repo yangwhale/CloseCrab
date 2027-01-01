@@ -24,7 +24,7 @@
      或者模型判为专有名词且置信度 ≥ 0.8。
    - **进候选区（不生效）**：其余的。候选区跨天累计次数，够数了下次自动转正。
    - 原词已经在内置词表里的不重复加，记进 `builtin_misses` 给人看（多半是 boost 不够）。
-4. 写文件用临时文件 + rename，`utils/stt.py` 按 mtime 热加载时不会读到半截。
+4. 写文件用临时文件 + rename，`speech/stt.py` 按 mtime 热加载时不会读到半截。
    每次改动都在 changelog 目录留一份（含改之前的完整内容），`--rollback` 一键还原。
 
 只动热词表，不做任何转写后的文字替换（Chris 12-16：纠错只靠 Chirp 3 热词）。
@@ -65,7 +65,7 @@ _CHIRP_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ .*Chirp 3 trans
 
 
 def _phrases_mod():
-    path = ROOT / "closecrab" / "voice" / "chirp_phrases.py"
+    path = ROOT / "closecrab" / "speech" / "chirp_phrases.py"
     spec = importlib.util.spec_from_file_location("_cc_chirp_phrases", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -154,7 +154,7 @@ def find_errors(items: list[dict], vocab: list[str], model: str) -> list[dict]:
     from google import genai
     from google.genai import types
 
-    from closecrab.utils.genai_gateway import gateway_client, gateway_enabled
+    from closecrab.infra.genai_gateway import gateway_client, gateway_enabled
     if gateway_enabled():
         client = gateway_client()
     else:

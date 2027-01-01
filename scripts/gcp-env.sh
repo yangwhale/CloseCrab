@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Source me. Resolves GCP identifiers the same way as closecrab/utils/gcp_env.py:
+# Source me. Resolves GCP identifiers the same way as closecrab/infra/gcp_env.py:
 # environment variable → CloseCrab .env → (bucket only) Firestore config/global.
 # No real project / bucket name lives in this public repo.
 #
@@ -13,5 +13,5 @@ _CLOSECRAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 gcp_env() {
     PYTHONPATH="$_CLOSECRAB_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-        python3 -W ignore -m closecrab.utils.gcp_env "$1"
+        python3 -W ignore -m closecrab.infra.gcp_env "$1"
 }

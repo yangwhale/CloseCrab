@@ -35,7 +35,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 from google.cloud import firestore  # noqa: E402
 
-from closecrab.utils.session_search import SessionIndex, _connect  # noqa: E402
+from closecrab.infra.session_search import SessionIndex, _connect  # noqa: E402
 
 # ANSI colors (only when stdout is tty)
 _TTY = sys.stdout.isatty()

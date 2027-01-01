@@ -88,7 +88,7 @@ App → bot：文字走文本流 `lk.chat`（`closecrab/channels/livekit.py` 收
 1. **提示词**：`closecrab/main.py` `build_system_prompt()` 里那段「`<ask-user/>` 举手标记」：
    回复最末尾写 `<ask-user>摘要|按钮字::完整答案|…</ask-user>`，2–4 个，第一个必须是推荐的
    （因为用户可能用摆头直接选第一个）。
-2. **解析**：`closecrab/utils/ask_user.py` `parse_ask_user()` —— 全仓库只有这一份正则。
+2. **解析**：`closecrab/core/ask_user.py` `parse_ask_user()` —— 全仓库只有这一份正则。
    上限：摘要 40 字、最多 4 个、完整答案 80 字、按钮字 10 字。
 3. **统一出口剥离**：`closecrab/core/bot.py` 主路径在 `_handle_message_locked` 收尾处调 `parse_ask_user`，
    `finally` 里置 `agent_state.waiting_for / wait_options / wait_labels`；后台回复走 `_send_bg_result`。

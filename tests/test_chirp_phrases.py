@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from closecrab.utils import stt as S  # noqa: E402
+from closecrab.speech import stt as S  # noqa: E402
 
 
 def _load(path, name):
@@ -20,7 +20,7 @@ def _load(path, name):
     return mod
 
 
-P = _load(ROOT / "closecrab" / "voice" / "chirp_phrases.py", "_t_chirp_phrases")
+P = _load(ROOT / "closecrab" / "speech" / "chirp_phrases.py", "_t_chirp_phrases")
 L = _load(ROOT / "scripts" / "stt-learn.py", "_t_stt_learn")
 
 

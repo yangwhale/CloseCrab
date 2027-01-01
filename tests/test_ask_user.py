@@ -15,9 +15,7 @@ import sys
 import types
 
 sys.path.insert(0, ".")
-from closecrab.utils.ask_user import (  # noqa: E402
-    ASK_USER_DEFAULT, ASK_USER_SUMMARY_MAX, extract_ask_user, strip_ask_user,
-)
+from closecrab.core.ask_user import ASK_USER_DEFAULT, ASK_USER_SUMMARY_MAX, extract_ask_user, strip_ask_user
 
 
 # ── 剥离 ──────────────────────────────────────────────────────────────
@@ -250,9 +248,7 @@ def test_prompt_has_rule():
 
 # ── 推荐答案（Chris 2026-10-06：「带两个最推荐的选项，推到屏幕上去选」）──────────
 
-from closecrab.utils.ask_user import (  # noqa: E402
-    ASK_USER_OPTION_MAX, ASK_USER_OPTIONS_MAX, parse_ask_user,
-)
+from closecrab.core.ask_user import ASK_USER_OPTION_MAX, ASK_USER_OPTIONS_MAX, parse_ask_user
 
 
 def test_options_parsed():
@@ -307,7 +303,7 @@ def test_snapshot_carries_options_only_while_waiting():
 
 # ── 按钮短标签（Chris 2026-10-06：「每个答案再给一个简短的 summary，显示在按钮上」）──
 
-from closecrab.utils.ask_user import ASK_USER_LABEL_MAX  # noqa: E402
+from closecrab.core.ask_user import ASK_USER_LABEL_MAX  # noqa: E402
 
 
 def test_labels_parsed():

@@ -253,7 +253,7 @@ unit_state() { systemctl is-active "$1" 2>/dev/null || echo "absent"; }
 # 主库的读者远比需要密钥的人多, Secret Manager 可以按 secret 单独授权.
 # closecrab/voice/livekit_out.py 读的是同一份, 部署侧跟它同源.
 # 项目 / secret 名可用 CLOSECRAB_SECRETS_PROJECT / CLOSECRAB_LIVEKIT_API_SECRET_NAME /
-# CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME 覆盖 (跟 closecrab/utils/secrets.py 同一套).
+# CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME 覆盖 (跟 closecrab/infra/secrets.py 同一套).
 
 LK_API_KEY=""; LK_API_SECRET=""; LK_URL=""; LK_NATIVE_SECRET=""; FS_ALLOWED_ROOMS=""
 

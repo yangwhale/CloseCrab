@@ -53,7 +53,7 @@ from pathlib import Path
 from aiohttp import web as aioweb
 
 from .base import Channel
-from ..utils.model_display import shorten_model_name
+from ..core.model_display import shorten_model_name
 from ..core.types import UnifiedMessage
 
 log = logging.getLogger("closecrab.channels.web")
