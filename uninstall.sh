@@ -27,15 +27,24 @@ echo "=== CloseCrab Uninstall ==="
 
 # ── 1. 停止运行中的 Bot 进程 ─────────────────────────────────────────
 
-echo "[1/9] 停止 Bot 进程..."
-pids=$(pgrep -f 'python3 -m closecrab\.main' 2>/dev/null || true)
+echo "[1/8] 停止 Bot 进程..."
+# 跟 run.sh 的启动命令对齐：run.sh 起的是 `python3 -m closecrab --bot <name>`（经 __main__.py）。
+# 以前写的是 `python3 -m closecrab\.main`，跟真实命令行对不上，一个都找不到。
+# 锚在行首：只认 run.sh 起的那个 python（argv[0] 就是 python3），不误伤命令行里恰好带这串字的 shell。
+# 只停 python：SIGTERM → main.py 优雅关闭、exit 143，外面的 run.sh 见 143 不重启、自己退出。
+BOT_PROC_PATTERN='^python3 -m closecrab --bot '
+pids=$(pgrep -f "$BOT_PROC_PATTERN" 2>/dev/null || true)
 if [[ -z "$pids" ]]; then
     echo "  无运行中的 Bot 进程"
 else
     echo "  发现进程: $pids"
     kill $pids 2>/dev/null || true
-    sleep 2
-    remaining=$(pgrep -f 'python3 -m closecrab\.main' 2>/dev/null || true)
+    # 等优雅关闭（worker.stop() 最长 5+3 秒），超时再 kill -9
+    for _ in $(seq 1 15); do
+        pgrep -f "$BOT_PROC_PATTERN" >/dev/null 2>&1 || break
+        sleep 1
+    done
+    remaining=$(pgrep -f "$BOT_PROC_PATTERN" 2>/dev/null || true)
     if [[ -n "$remaining" ]]; then
         echo "  进程未响应, kill -9..."
         kill -9 $remaining 2>/dev/null || true
@@ -46,7 +55,7 @@ fi
 
 # ── 2. Cleanup legacy Mem0 ────────────────────────────────────────────
 
-echo "[2/7] 清理 Mem0 残留..."
+echo "[2/8] 清理 Mem0 残留..."
 rm -rf ~/mcp-memory-server ~/.mem0 2>/dev/null
 if [[ -f ~/.claude.json ]]; then
     python3 -c "
@@ -66,7 +75,7 @@ fi
 
 # ── 3. Auto Memory ──────────────────────────────────────────────────
 
-echo "[3/7] 移除 Auto Memory..."
+echo "[3/8] 移除 Auto Memory..."
 PROJECT_NAME=$(echo "$HOME" | tr '/' '-')
 MEMORY_DIR="$HOME/.claude/projects/${PROJECT_NAME}/memory"
 if [[ -d "$MEMORY_DIR" ]]; then
@@ -76,9 +85,9 @@ else
     echo "  不存在, 跳过"
 fi
 
-# ── 5. Private repo ─────────────────────────────────────────────────
+# ── 4. Private repo ─────────────────────────────────────────────────
 
-echo "[5/9] 移除 Private repo..."
+echo "[4/8] 移除 Private repo..."
 if [[ -d ~/my-private ]]; then
     rm -rf ~/my-private
     echo "  ~/my-private 已删除"
@@ -86,9 +95,9 @@ else
     echo "  不存在, 跳过"
 fi
 
-# ── 6. Helper Scripts + Skills ───────────────────────────────────────
+# ── 5. Helper Scripts + Skills ───────────────────────────────────────
 
-echo "[6/9] 移除 Scripts & Skills..."
+echo "[5/8] 移除 Scripts & Skills..."
 if [[ -d ~/.claude/scripts ]]; then
     rm -rf ~/.claude/scripts
     echo "  ~/.claude/scripts 已删除"
@@ -101,9 +110,9 @@ elif [[ -d ~/.claude/skills ]]; then
     echo "  skills 目录已删除"
 fi
 
-# ── 7. CC 配置 ──────────────────────────────────────────────────────
+# ── 6. CC 配置 ──────────────────────────────────────────────────────
 
-echo "[7/9] 移除 CC 配置..."
+echo "[6/8] 移除 CC 配置..."
 for f in ~/.claude/settings.json ~/.claude/CLAUDE.md; do
     if [[ -f "$f" ]]; then
         rm "$f"
@@ -111,9 +120,9 @@ for f in ~/.claude/settings.json ~/.claude/CLAUDE.md; do
     fi
 done
 
-# ── 8. Claude CLI ───────────────────────────────────────────────────
+# ── 7. Claude CLI ───────────────────────────────────────────────────
 
-echo "[8/9] 卸载 Claude CLI..."
+echo "[7/8] 卸载 Claude CLI..."
 export PATH="$HOME/.local/bin:$PATH"
 if command -v claude &>/dev/null; then
     CLAUDE_BIN=$(command -v claude)
@@ -131,9 +140,9 @@ fi
 rm -f ~/.claude.json ~/.claude.json.backup.* 2>/dev/null
 echo "  ~/.claude.json 及备份已删除"
 
-# ── 9. Bot Python 依赖 ──────────────────────────────────────────────
+# ── 8. Bot Python 依赖 ──────────────────────────────────────────────
 
-echo "[9/9] 卸载 Bot Python 依赖..."
+echo "[8/8] 卸载 Bot Python 依赖..."
 pip3 uninstall -y py-cord google-cloud-speech google-genai 2>/dev/null || true
 echo "  Python 依赖已卸载"
 

@@ -453,7 +453,7 @@ LiveKit 和 App 全靠它；后半才是 Discord 语音专用。符号级分配�
   - `build_system_prompt(livekit_enabled=)` 这个参数文档里早写着作废了，但**这次不删**（删参数算改接口），记入第八节。
 - 启动入口是 `run.sh` 里的 `python3 -m closecrab`（经 `__main__.py`），`deploy.sh` 的提示写的也是这个。所以 `main.py` 不挪。
   顺带发现：`uninstall.sh` 用 `pgrep -f 'python3 -m closecrab\.main'` 找进程，跟 run.sh 的启动命令对不上，实际上找不到在跑的 bot。
-  这是个现存的 bug，跟搬家无关，记入第八节。
+  这是个现存的 bug，跟搬家无关，记入第八节（2027-01-02 已修）。
 
 #### 3.3.7 小拆分（断环用，第 2 批）
 
@@ -704,8 +704,8 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
    - 这两种都是行为改动，这份设计没有动。
 2. **搬家顺序**：推荐今晚第 0～6 批，白天四个归档，然后第 7、8 批。如果今晚一定要把 `voice/` 目录全部清空，
    第 7、8 批也可以今晚照原样拆（Discord 部分整体进 `channels/discord_voice/`），但那两批改的是共享全局，风险高一档。
-3. **`uninstall.sh` 找不到在跑的 bot**：它用 `pgrep -f 'python3 -m closecrab\.main'`，而 `run.sh` 启动的是 `python3 -m closecrab`。
-   现存的 bug，跟搬家无关。要修的话是单独一个小 commit。
+3. ~~**`uninstall.sh` 找不到在跑的 bot**~~ **已修（2027-01-02）**：模式改成跟 run.sh 一致的 `^python3 -m closecrab --bot `，
+   写在 `BOT_PROC_PATTERN` 一处，测试 `tests/test_uninstall_bot_pattern.py`（不执行卸载，只对 run.sh 命令行和一个假进程做只读匹配）。
 4. **`build_system_prompt(livekit_enabled=)` 作废参数**删不删：删就是改接口，调用方只有 main 和测试。
 5. **第 9 批（依赖倒置）要不要做、什么时候做**：不做的话，分层基线会长期留着约 20 对已知违规。
 6. **`voice/web/live2d-*`**：搬到 `assets/live2d/web/`，还是一起归档（Live2D 线上 Demo 在 CC Pages，不靠这两个文件）。
