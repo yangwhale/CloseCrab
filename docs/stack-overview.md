@@ -88,7 +88,7 @@
 | 语音输入（STT） | CloseCrab | Gemini / Chirp / FunASR 三条可选 |
 | 实时语音对话 | livekit-gemini-agent | Gemini 3.8 Live，5 个人格；开口灵敏度 LOW |
 | iOS / macOS 客户端 | agent-starter-swift | 多房间、按住说话、说话波形、Liquid Glass |
-| Zello 对讲 | CloseCrab | `zello_voice_sidecar.py` |
+| Zello 对讲 | CloseCrab | `zello_voice_sidecar.py`（所有 bot 都关着，待归档，见 [`ARCHIVED.md`](ARCHIVED.md)） |
 | Wiki 问答 | CloseCrab | 180+ 页，MCP 工具 |
 
 ### 部分可用
