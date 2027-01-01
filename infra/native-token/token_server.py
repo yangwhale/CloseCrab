@@ -103,7 +103,8 @@ _ROOM_CONFIG_ALIASES = {
 # 读 Firestore 走 REST + 元数据服务器的令牌（本机服务账号，cloud-platform scope），
 # 只用标准库。读失败就**沿用上一次成功的名单**；一次都没成功过就用 env 里的 ALLOWED_ROOMS 兜底
 # —— 名单还管着「票只能进这几个房间」，宁可旧、不可空。
-FIRESTORE_PROJECT = os.environ.get("FIRESTORE_PROJECT", "[REDACTED]")
+# 项目 ID 不写默认值（公开仓库）：由 infra/lk-hk/install.sh 写进 token.env。
+FIRESTORE_PROJECT = os.environ.get("FIRESTORE_PROJECT", "").strip()
 LIVEKIT_ROOMS_DATABASE = os.environ.get("LIVEKIT_ROOMS_DATABASE", "livekit")
 ROOMS_REFRESH_SECONDS = 60
 _META = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
@@ -156,6 +157,8 @@ def parse_rooms_page(d: dict) -> tuple[list, dict]:
 
 
 def _fetch_livekit_bots() -> tuple[list, dict]:
+    if not FIRESTORE_PROJECT:
+        raise RuntimeError("FIRESTORE_PROJECT 没设（token.env 里缺这一行），只能用 ALLOWED_ROOMS 兜底")
     req = urllib.request.Request(_META, headers={"Metadata-Flavor": "Google"})
     with urllib.request.urlopen(req, timeout=5) as r:
         token = json.load(r)["access_token"]

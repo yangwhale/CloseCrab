@@ -13,20 +13,20 @@
 | 项 | 值 |
 |---|---|
 | VM | `cc-hub-test`，e2-standard-4，Ubuntu 24.04 LTS，30 GB pd-balanced |
-| 项目 / 区域 | `[REDACTED]` / `asia-east2-c`（跟 hk-jmp 同区） |
-| 网络 | `vpc-for-peer` / `default-subnet`（和 cc-tw 所在的 `[REDACTED]-0` 有 peering） |
-| 内网 IP | `10.240.32.9`（cc-tw 直接能连） |
-| 外网 IP | `[REDACTED]`，静态地址 `cc-hub-test-ip`（域名靠它，别释放） |
+| 项目 / 区域 | `<your-project>` / `asia-east2-c`（跟 hk-jmp 同区） |
+| 网络 | `vpc-for-peer` / `default-subnet`（和 cc-tw 所在的 VPC 有 peering） |
+| 内网 IP | `10.0.0.9`（示例；cc-tw 直接能连） |
+| 外网 IP | `<static-ip>`，静态地址 `cc-hub-test-ip`（域名靠它，别释放） |
 | 网络标签 | `cc-hub-test` |
-| SSH | 在 cc-tw 上：`gcloud compute ssh [REDACTED]cc-hub-test --project [REDACTED] --zone asia-east2-c --internal-ip` |
+| SSH | 在 cc-tw 上：`gcloud compute ssh cc-hub-test --project <your-project> --zone asia-east2-c --internal-ip` |
 
-**为什么不在 cc-tw 自己的项目里**：`[REDACTED]` 有 [REDACTED]，对公网开放的防火墙规则会被它
-几分钟内删掉（审计日志里天天有删除记录），WebRTC 从公网进来的 UDP 根本到不了。主线的媒体入口也因此放在
-`[REDACTED]` 的 hk-jmp 上（规则 `allow-livekit-media`）。测试环境沿用同一个做法，内网仍然通过 peering 和 cc-tw 互通。
+**为什么不在 cc-tw 自己的项目里**：那个项目有策略会在几分钟内自动删掉对公网开放的防火墙规则，
+WebRTC 从公网进来的 UDP 根本到不了。主线的媒体入口也因此放在
+另一个项目的 hk-jmp 上（规则 `allow-livekit-media`）。测试环境沿用同一个做法，内网仍然通过 peering 和 cc-tw 互通。
 
 ## 域名、端口
 
-- 域名：`cc-hub-test.[REDACTED]`（sslip.io 按名字里的 IP 解析，不用改 DNS）
+- 域名：`cc-hub-test.<static-ip-dashed>.sslip.io`（sslip.io 按名字里的 IP 解析，不用改 DNS）
 - 证书：Caddy 通过 ACME HTTP-01 自动申请和续期 Let's Encrypt
 - 防火墙（只作用于 `cc-hub-test` 标签）：
   - `cc-hub-test-allow-web`：tcp 80（ACME）、443
@@ -37,14 +37,14 @@
 |---|---|
 | `https://<域名>/api/*`、`/native/api/*`、`/healthz` | token 服务 `127.0.0.1:8090` |
 | 其他（`wss://<域名>/rtc` 等） | LiveKit 信令 `127.0.0.1:7880` |
-| `ws://10.240.32.9:7880` | 内网 agent / bot 直连 SFU |
+| `ws://10.0.0.9:7880` | 内网 agent / bot 直连 SFU |
 
 ## Mac / iOS App 怎么连（App 代码不改）
 
 设置页里：
 
-- **取 token 的地址**：`https://cc-hub-test.[REDACTED]`
-- **信令地址覆盖**：留空（服务端返回的 `serverUrl` 就是 `wss://cc-hub-test.[REDACTED]`）
+- **取 token 的地址**：`https://cc-hub-test.<static-ip-dashed>.sslip.io`
+- **信令地址覆盖**：留空（服务端返回的 `serverUrl` 就是 `wss://cc-hub-test.<static-ip-dashed>.sslip.io`）
 - **共享密钥**：Firestore `config/hub_test.native_secret`
 
 房间名单：`config/hub_test.allowed_rooms`（目前是 `hub-test`、`tiemu`），App 会从 `/api/rooms` 拉。
@@ -79,7 +79,7 @@ sudo journalctl -u livekit-server -o cat -f
 
 ## 凭据
 
-全部在 Firestore **`[REDACTED]` / database `closecrab` / `config/hub_test`**：
+全部在 Firestore **主库（`FIRESTORE_PROJECT` / `FIRESTORE_DATABASE`）的 `config/hub_test`**：
 `livekit_api_key`、`livekit_api_secret`、`native_secret`（App 的登录密码），以及域名、IP、房间名单。
 不进 git，也不写进任何文件；VM 上的落盘副本只有上面那两个 0640 文件。
 
@@ -112,7 +112,7 @@ e2-standard-4 在 asia-east2 按需约 $0.19/小时（约 $137/月，按 gcloud-
 ## 删掉整套
 
 ```bash
-P=[REDACTED]
+P=<your-project>
 gcloud compute instances delete cc-hub-test --project $P --zone asia-east2-c
 gcloud compute firewall-rules delete cc-hub-test-allow-web cc-hub-test-allow-rtc --project $P
 gcloud compute addresses delete cc-hub-test-ip --project $P --region asia-east2
@@ -121,4 +121,4 @@ gcloud compute addresses delete cc-hub-test-ip --project $P --region asia-east2
 
 ## Hub 语音调用走哪个项目（Chris 12-09 11:3x 定）
 
-Hub 的语音合成（Gemini TTS）和语音识别（Chirp / Gemini）沿用主线口径：**`[REDACTED]` 的 Vertex AI**（`GOOGLE_CLOUD_PROJECT=[REDACTED]`）。VM 本身建在 `[REDACTED]`，那边只记机器、IP、磁盘的费用；API 额度和账单记在 `[REDACTED]`。Hub 上线前要给 VM 的服务账号在 `[REDACTED]` 授 Vertex AI User（或用现有 SA key），这一步写 Hub 时做。
+Hub 的语音合成（Gemini TTS）和语音识别（Chirp / Gemini）沿用主线口径：**bot 用的那个 Vertex AI 项目**（`GOOGLE_CLOUD_PROJECT=<vertex-project>`）。VM 本身建在 `<your-project>`，那边只记机器、IP、磁盘的费用；API 额度和账单记在 `<vertex-project>`。Hub 上线前要给 VM 的服务账号在 `<vertex-project>` 授 Vertex AI User（或用现有 SA key），这一步写 Hub 时做。

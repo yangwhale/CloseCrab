@@ -1,6 +1,6 @@
 # 本地一键版 CloseCrab（MacBook）· 使用文档
 
-> **状态：设计稿，脚本还没写。** 先把用法和效果定下来。Firestore 本地模拟器在公司 Mac 上的可行性
+> **状态：设计稿，脚本还没写。** 先把用法和效果定下来。Firestore 本地模拟器在受管控 Mac 上的可行性
 >（两个库并存、实时监听、事务、存档恢复）正在验证，结论出来后回填到「已知限制」。
 
 ## 一句话
@@ -50,7 +50,7 @@ CloseCrab App（Mac 版）启动时探测本机签票端口 → 通了就在聊�
 | 5 | 两个 API 开了 | 项目里 `aiplatform.googleapis.com`、`speech.googleapis.com` 都是 enabled | `gcloud services enable …`（要有项目权限） |
 | 6 | 朗读能用 | **真调一次** `gemini-3.8-flash-tts` 念一个词，拿到音频 | 看报错：权限、区域、模型名 |
 | 7 | 听写能用 | **真调一次** Chirp 3，识别脚本自带的一秒录音；再真调一次 Gemini 听写兜底 | 同上；Chirp 3 部分语言只在指定区域有 |
-| 8 | Java 能跑 | `java -version` 正常返回（公司 Mac 上 [REDACTED] 可能直接杀掉） | 走公司正规渠道放行或安装，**不绕过 [REDACTED]** |
+| 8 | Java 能跑 | `java -version` 正常返回（受管控 Mac 上 [REDACTED] 可能直接杀掉） | 走正规渠道放行或安装，**不绕过 [REDACTED]** |
 | 9 | 模拟器工具在 | `firebase --version` 能跑，模拟器 jar 已下载 | `npm i -g firebase-tools` |
 | 10 | LiveKit 在 | `livekit-server --version` 能跑 | `brew install livekit` |
 | 11 | Python 依赖齐 | 能 import `google.cloud.firestore`、`livekit` 等 CloseCrab 依赖 | `pip install -r requirements…` |

@@ -1,6 +1,6 @@
 #!/bin/bash
 # publish-cc-page.sh — Verify URLs in an HTML file, then upload to CC Pages
-# (gs://[REDACTED]-asia/cc-pages/) and confirm the publicly served version
+# (gs://$GCS_BUCKET/cc-pages/) and confirm the publicly served version
 # matches the local file. Replaces ad-hoc `gsutil cp` so URL verification
 # becomes part of the publish workflow, not an afterthought.
 #
@@ -43,7 +43,12 @@ case "$TO" in pages|assets|both) ;; *) echo "ERROR: --to must be pages|assets|bo
 BASENAME=$(basename "$HTML")
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 VERIFIER="$SCRIPT_DIR/verify-page-urls.sh"
-BUCKET="gs://[REDACTED]-asia/cc-pages"
+# 桶名不写死（公开仓库）：GCS_BUCKET → CloseCrab .env → Firestore config/global
+source "$SCRIPT_DIR/gcp-env.sh"
+_BUCKET_NAME="${GCS_BUCKET:-}"
+[ -n "$_BUCKET_NAME" ] || _BUCKET_NAME="$(gcp_env gcs_bucket)" || { echo "ERROR: GCS bucket unknown (set GCS_BUCKET)" >&2; exit 2; }
+_BUCKET_NAME="${_BUCKET_NAME#gs://}"; _BUCKET_NAME="${_BUCKET_NAME%/}"
+BUCKET="gs://$_BUCKET_NAME/cc-pages"
 # 用 gcloud storage，不用 gsutil：gsutil 走 `gcloud config get account` 的默认
 # 服务账号而不是 ADC，在只授权了 ADC 的桶上直接 access_denied: Account restricted。
 #

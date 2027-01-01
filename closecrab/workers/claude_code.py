@@ -781,7 +781,7 @@ class ClaudeCodeWorker(Worker):
     async def mcp_reconnect(self, name: str) -> dict:
         """重连指定 MCP server（不重启进程）。
 
-        走 mcp_reconnect control_request。主用途：[REDACTED] cert 过期后重连内部 MCP，
+        走 mcp_reconnect control_request。主用途：凭据过期后重连某个 MCP，
         免整 bot 冷重启。返回 binary 的 response 载荷。
         """
         # binary handler destructure `serverName`（非 `name`）— 实测 2.1.143

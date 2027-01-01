@@ -17,7 +17,7 @@
 #
 # 幂等：已经在跑的一律跳过，所以随时可以手动执行来验证，不必真重启。
 #
-#   crontab:  @reboot [REDACTED]/CloseCrab/scripts/boot-autostart.sh >> /tmp/boot-autostart.log 2>&1
+#   crontab:  @reboot $HOME/CloseCrab/scripts/boot-autostart.sh >> /tmp/boot-autostart.log 2>&1
 #   手动验证:  ./scripts/boot-autostart.sh          （全在跑时应该全是 skip）
 #             ./scripts/boot-autostart.sh --check   （只报状态，不启动任何东西）
 

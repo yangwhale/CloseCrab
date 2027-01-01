@@ -18,11 +18,10 @@ Google Maps 路线推荐 + KMB/Citybus 实时到站，两步串联。
 
 ```bash
 # 智能通勤（需要用户位置，自动融合 Google Maps + 实时 ETA）
-python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --origin "Cumberland Rd 3, Kowloon Tong"
-python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --origin "[REDACTED] 6, Kowloon City"
-python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --origin "22.3370,114.1750"
+python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --origin "Mong Kok MTR Station"
+python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --origin "22.3193,114.1694"
 
-# 指定目的地（默认 Times Square, Causeway Bay）
+# 指定目的地（默认取私有配置里的 default_dest，没配就是 Central）
 python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --origin "..." --dest "Central, Hong Kong"
 
 # 传统模式（查单条路线的实时 ETA，不需要位置）
@@ -30,6 +29,12 @@ python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py 113
 python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --all
 python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --list
 ```
+
+## 个人配置（不进仓库）
+
+常用站、默认目的地放在本机 `~/.closecrab/hk-bus.json`（`HK_BUS_CONFIG` 可改路径），
+格式照 `hk-bus.example.json`。没有这个文件时 `--list` / `--all` / 按线路号查都是空的，
+只能用 `--origin` 或 `--stop`。**不要把真实住址、常用站写回仓库。**
 
 ## 重要：调用前必须获取用户位置
 
@@ -46,4 +51,4 @@ python3 ~/CloseCrab/skills/hk-bus/scripts/bus-eta.py --list
 - KMB: `https://data.etabus.gov.hk/v1/transport/kmb/` (实时到站)
 - Citybus: `https://rt.data.gov.hk/v2/transport/citybus/` (实时到站)
 - 巴士数据免费、无需 API key、精确到秒
-- Google Maps API key 从 `/tmp/maps-api-key.txt` 或 Firestore 读取
+- Google Maps API key 依次从 `/tmp/maps-api-key.txt`、`GOOGLE_MAPS_API_KEY`、Firestore `config/global.google_maps_api_key` 读取

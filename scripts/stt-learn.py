@@ -221,7 +221,7 @@ def merge(state: dict, errors: list[dict], items: list[dict], builtin: set[str],
     for right, g in sorted(by_right.items()):
         if len(right) > 30 or re.search(r"[、，,；;/]", right):
             continue                     # 一条里塞了几个词，不收
-        # 「[REDACTED] 仓库」这种：内置词表里已有其中的词，算内置词漏识别，不另起一条
+        # 「MaxText 仓库」这种：内置词表里已有其中的词，算内置词漏识别，不另起一条
         inner = next((b for b in builtin if b != right and len(b) >= 2 and b in right
                       and right.replace(b, "").strip() and " " in right), None)
         if inner:

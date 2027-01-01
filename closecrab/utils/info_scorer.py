@@ -24,7 +24,6 @@ from typing import Optional
 
 log = logging.getLogger("closecrab.info_scorer")
 
-_PROJECT = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID", "[REDACTED]")
 _REGION = os.environ.get("CLOUD_ML_REGION", "global")
 _MODEL = os.environ.get("INFO_SCORER_MODEL", "claude-haiku-4-5@20251001")
 _TIMEOUT_S = float(os.environ.get("INFO_SCORER_TIMEOUT_S", "20"))
@@ -47,7 +46,8 @@ async def _get_client():
                 log.warning("anthropic SDK missing; info_scorer disabled")
                 return None
             try:
-                _client = AsyncAnthropicVertex(project_id=_PROJECT, region=_REGION)
+                from .gcp_env import vertex_project
+                _client = AsyncAnthropicVertex(project_id=vertex_project(), region=_REGION)
             except Exception as e:
                 log.warning("AsyncAnthropicVertex init failed: %s", e)
                 return None

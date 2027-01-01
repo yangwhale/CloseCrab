@@ -1,11 +1,12 @@
 """Jetski 打不开时的证书看门狗。
 
-[REDACTED] 每周维护重启后，`[REDACTED]releases/...` 要等用户本人跑过 [REDACTED] 才能读，
-在那之前 exec Jetski CLI 会报 ENOKEY（"Required key not available"）。2026-12-18
-那次 bot 七点五十四分就起来了，却因此哑了两个半小时：退到 dsh 也超时，没人知道。
+有的机器上 Jetski CLI 所在的目录要等用户本人刷新过本机凭据才能读，重启后、刷新前
+exec 它会报 ENOKEY（"Required key not available"）。2026-12-18 那次 bot 七点五十四分
+就起来了，却因此哑了两个半小时：退到 dsh 也超时，没人知道。
 
 这里做三件事：检测 ENOKEY、发一次飞书提醒、后台轮询到能读为止再发一条「已恢复」。
-[REDACTED] 要插安全密钥，只能提醒，不能替用户做。
+刷新凭据要用户本人操作（通常要插安全密钥），只能提醒，不能替用户做。
+提醒里写的刷新方法取自 JETSKI_CERT_REFRESH_HINT（没设就只说「刷新本机凭据」）。
 """
 
 import errno
@@ -20,6 +21,10 @@ from pathlib import Path
 log = logging.getLogger("closecrab.jetski_cert_watch")
 
 POLL_SECONDS = 60
+
+
+def refresh_hint() -> str:
+    return os.environ.get("JETSKI_CERT_REFRESH_HINT", "").strip() or "刷新本机凭据"
 _lock = threading.Lock()
 _watching = False
 
@@ -62,8 +67,8 @@ def _notify(bot_name: str, text: str) -> None:
 def _watch_loop(bot_name: str, path: str) -> None:
     global _watching
     host = os.uname().nodename
-    _notify(bot_name, f"⚠️ {bot_name} 在 {host} 上打不开 Jetski：证书没刷新（多半是 [REDACTED] 刚重启）。"
-                      f"请在这台机器上跑一下 [REDACTED]，刷完我会自动恢复，不用重启我。")
+    _notify(bot_name, f"⚠️ {bot_name} 在 {host} 上打不开 Jetski：本机凭据没刷新（多半是机器刚重启）。"
+                      f"请在这台机器上{refresh_hint()}，刷完我会自动恢复，不用重启我。")
     start = time.time()
     while True:
         time.sleep(POLL_SECONDS)
@@ -85,7 +90,7 @@ def ensure_watch(bot_name: str, path: str) -> bool:
         if _watching:
             return True
         _watching = True
-    log.error("Jetski CLI %s 读不了 (ENOKEY)，等用户 [REDACTED]；已发飞书提醒", path)
+    log.error("Jetski CLI %s 读不了 (ENOKEY)，等用户刷新凭据；已发飞书提醒", path)
     threading.Thread(target=_watch_loop, args=(bot_name, path),
                      name="jetski-cert-watch", daemon=True).start()
     return True

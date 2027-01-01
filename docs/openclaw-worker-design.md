@@ -41,12 +41,7 @@ CloseCrab Bot Process          OpenClaw CLI (acp)              OpenClaw Gateway 
     │                                │                              │   ├── github (代码/PR/Issue)
     │                                │                              │   └── playwright (浏览器)
     │                                │                              │
-    │                                │                              └── 5x SSE MCP (via mcp-proxy :18090)
-    │                                │                                  ├── coding (Code Search)
-    │                                │                                  ├── bugged ([REDACTED])
-    │                                │                                  ├── chrome-devtools-mcp
-    │                                │                                  ├── google-workspace (Docs/Sheets)
-    │                                │                                  └── [REDACTED] (XProf)
+    │                                │                              └── (可选) SSE MCP（经本机聚合代理端口）
     │                                │
     └── stderr file ◄────────  stderr
 ```
@@ -293,9 +288,9 @@ OpenClaw 的 MCP 配置在 `~/.openclaw/openclaw.json` 的 `mcp.servers` 字段�
 
 ```json
 {
-  "coding": {
+  "my-remote-mcp": {
     "transport": "sse",
-    "url": "http://127.0.0.1:18090/coding/sse",
+    "url": "http://127.0.0.1:<port>/<name>/sse",
     "timeout": 300
   }
 }
@@ -303,7 +298,7 @@ OpenClaw 的 MCP 配置在 `~/.openclaw/openclaw.json` 的 `mcp.servers` 字段�
 
 > **注意**：SSE 类型使用 `"transport": "sse"` 字段，**不是** `"type": "sse"`。这是与 Claude Code MCP 配置的关键差异。
 
-### 当前 MCP 清单（10 个）
+### 常用 MCP 示例
 
 | 名称 | 类型 | 来源 | 用途 |
 |------|------|------|------|
@@ -312,13 +307,8 @@ OpenClaw 的 MCP 配置在 `~/.openclaw/openclaw.json` 的 `mcp.servers` 字段�
 | context7 | stdio | NPM | 框架/库最新文档 |
 | github | stdio | NPM | 代码搜索 / PR / Issue |
 | playwright | stdio | NPM | 浏览器自动化 |
-| coding | SSE | mcp-proxy → gLinux | Google Code Search |
-| bugged | SSE | mcp-proxy → gLinux | [REDACTED] Bug 管理 |
-| chrome-devtools-mcp | SSE | mcp-proxy → gLinux | Chrome DevTools |
-| google-workspace | SSE | mcp-proxy → gLinux | Google Docs/Sheets/Calendar |
-| [REDACTED] | SSE | mcp-proxy → gLinux | XProf 性能分析 |
 
-5 个 SSE MCP 通过 [mcp-proxy](https://github.com/tbxark/mcp-proxy)（Go 聚合代理，端口 9091）+ SSH 反向隧道从 gLinux 转发到 cc-tw:18090。
+SSE MCP 可以用聚合代理（如 [mcp-proxy](https://github.com/tbxark/mcp-proxy)）收到单端口。机器私有的 MCP 不进模板，在那台机器上单独 `openclaw mcp set`。
 
 ### 新增 MCP
 
@@ -432,7 +422,7 @@ nohup openclaw gateway > /tmp/openclaw-gateway.log 2>&1 &
 
 ### SSE MCP 连接问题
 
-Gateway 与 mcp-proxy 的 SSE 长连接可能变 stale（broken pipe）。**症状**：SSE MCP 全部超时，但 stdio MCP 正常。**修复**：重启 Gateway。
+Gateway 与 SSE 代理的长连接可能变 stale（broken pipe）。**症状**：SSE MCP 全部超时，但 stdio MCP 正常。**修复**：重启 Gateway。
 
 ```bash
 pkill -f "openclaw gateway"
@@ -445,7 +435,7 @@ nohup openclaw gateway > /tmp/openclaw-gateway.log 2>&1 &
 
 ```bash
 ss -tlnp | grep 18789   # Gateway WebSocket 端口
-ss -tlnp | grep 18090   # mcp-proxy SSH 隧道端口（SSE MCP）
+ss -tlnp | grep <proxy-port>   # SSE MCP 代理端口（如果配了）
 ```
 
 ---

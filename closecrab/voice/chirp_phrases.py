@@ -8,14 +8,19 @@
 
 """Phrase boost vocabulary for Chirp 3 speech adaptation.
 
-Two layers, merged per request:
+Three layers, merged per request:
 
-1. **Built-in** (this file) — terms that actually come up in voice chats with
-   this user. Reviewed 2026-12-16 against 60 days of logs: anything not said
-   in that window and not a long-term core term of the user's work was dropped
-   (old model versions, consumer AI apps, founders, web/dev tooling, AWS/Azure,
-   places). Additions come from Chirp 3 mis-transcriptions found in the same
-   corpus.
+1. **Built-in** (this file) — public terms that actually come up in voice
+   chats with this user. Reviewed 2026-12-16 against 60 days of logs: anything
+   not said in that window and not a long-term core term of the user's work
+   was dropped (old model versions, consumer AI apps, founders, web/dev
+   tooling, AWS/Azure, places). Additions come from Chirp 3
+   mis-transcriptions found in the same corpus.
+1b. **Private** — `~/.closecrab/stt_private_phrases.json` (override with
+   `CLOSECRAB_STT_PRIVATE`). People's names, customer / project code names and
+   anything else that must not sit in this public repo. Same format as the
+   learned file, boost up to 20. `default_phrases()` appends it to the
+   built-in list, so every consumer sees it. Missing file → built-in only.
 2. **Learned** — `~/.closecrab/stt_learned_phrases.json` (override with
    `CLOSECRAB_STT_LEARNED`), written by `scripts/stt-learn.py`. Re-read when its
    mtime changes, so new phrases apply to the next voice message without a
@@ -29,7 +34,7 @@ Cloud Speech v2 adaptation caps (enforced in `merged_phrases()`):
 
 Boost policy (PhraseSet default is 10, set in `utils/stt.py`/`chirp_stt.py`):
   - 16–18: proper nouns that were actually misheard, or that have a common
-    homophone ([REDACTED] → "Tylox", 视觉塔 → "世界塔", [REDACTED] → "习老师").
+    homophone (CloseCrab → "Cloudscribe", 视觉塔 → "世界塔", MaxText → "MaxTax").
   - unset (= 10): everything else, **including all common Chinese words**.
     Going above ~16 on common words makes unrelated audio snap to them.
   - Learned phrases are capped at 16 (see `_LEARNED_MAX_BOOST`).
@@ -63,30 +68,23 @@ _AI_MODELS = [
     "OpenAI", "ChatGPT", "Llama", "Kimi", "Kimi K2", "MiniMax",
     "DeepSeek", "DeepSeek V3", "DeepSeek V3.2", "DeepSeek V4",
     "Qwen", "Qwen3", "Qwen3.5", "Qwen3.8", "千问", "千问3.8", "通义千问",
-    "Hunyuan", "[REDACTED]", "[REDACTED]4", "[REDACTED] 4 Flash", "[REDACTED]", "[REDACTED]", "[REDACTED] Flash",
-    "[REDACTED]", "[REDACTED]", "[REDACTED]",
-    "[REDACTED]", "[REDACTED]", "文心",
+    "文心",
 ]
 
 # --- Companies --------------------------------------------------------------
 _COMPANIES = [
     "Google", "Google Cloud", "GCP", "NVIDIA", "Nvidia", "AMD", "Intel",
     "Apple", "Meta", "Hugging Face",
-    "[REDACTED]", "Tencent", "阿里", "阿里巴巴", "字节", "百度", "Baidu", "美团",
-    "蚂蚁",
+    "阿里", "阿里巴巴", "字节", "百度", "Baidu", "美团",
 ]
 
-# --- People the user mentions by name ----------------------------------------
-_PEOPLE = [
-    "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]",
-    "[REDACTED]", "David", "[REDACTED]", "Shirley",
-]
+# People's names live in the private file (see module docstring), not here.
 
 # --- Projects / repos / clusters ---------------------------------------------
 _PROJECTS = [
-    "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "MaxText",
+    "MaxText",
     "Engram", "Splash Attention", "splash", "XProf", "xpk", "NAP", "DWS",
-    "exos", "Exos", "[REDACTED]", "libtpu", "AOT",
+    "libtpu", "AOT",
 ]
 
 # --- Dev tools / Apple platform ---------------------------------------------
@@ -94,7 +92,7 @@ _DEV_TOOLS = [
     "git", "GitHub", "PR", "commit", "rebase", "merge", "branch", "fork",
     "issue", "case", "仓库",
     "VS Code", "npm", "pnpm", "Kubernetes", "Ray",
-    "Linux", "gLinux", "macOS", "Mac", "MacBook", "Windows",
+    "Linux", "macOS", "Mac", "MacBook", "Windows",
     "iOS", "iPhone", "iPad", "Apple Watch", "Swift", "Xcode",
     "Python", "Go", "C++", "ssh",
 ]
@@ -195,32 +193,15 @@ _PER_PHRASE_BOOST: dict[str, float] = {
     "Higcp": 17.0,
     "cc.higcp.com": 17.0,
     "higcp.com": 17.0,
-    # Projects / repos — [REDACTED] was heard as "Tylox" / "泰勒斯" / "Taylor's"
-    "[REDACTED]": 18.0,
-    "[REDACTED]": 17.0,
-    "[REDACTED]": 18.0,          # "泡沫 top" / "Tomato"
+    # Projects / repos
     "MaxText": 18.0,           # "MaxTax"
-    "[REDACTED]": 16.0,
-    "[REDACTED]": 16.0,
     "Engram": 16.0,            # "Ngram"
-    "Exos": 17.0,              # "Exodus"
-    "exos": 17.0,
     "XProf": 16.0,
     "v7x": 16.0,
     "Pallas": 17.0,            # "帕拉斯" / "Palace"
     "TGMM": 16.0,              # "TGM" / "提继母"
     "GMM": 15.0,
-    # People — every one of these was misheard at least once
-    "[REDACTED]": 17.0,            # 习／希／西／席／齐老师
-    "[REDACTED]": 17.0,              # 郭然／郭染／果然
-    "[REDACTED]": 17.0,              # 魏波／卫波／卫霍
-    "[REDACTED]": 17.0,            # 崔盼／翠凡／崔范
-    "[REDACTED]": 16.0,              # 雷雷／累累／蕾蕾
-    "[REDACTED]": 16.0,             # 奶茶／奶酒
-    "[REDACTED]": 16.0,              # 诺蓝
     # Models
-    "[REDACTED]": 16.0,              # "会员"
-    "[REDACTED]4": 16.0,
     "千问": 16.0,              # 前文／钱文／千万
     "Qwen3.8": 16.0,
     "Opus": 17.0,
@@ -231,7 +212,6 @@ _PER_PHRASE_BOOST: dict[str, float] = {
     "Anthropic": 16.0,
     "DeepSeek": 17.0,          # was "第四个" in fast speech (pre-Chirp 3)
     "Kimi": 16.0,
-    "Hunyuan": 15.0,
     # Agents / bot infra
     "subagent": 16.0,          # 萨摩耶／资金场／字 agent
     "Jetski": 16.0,            # "Z ski"
@@ -259,18 +239,18 @@ _PER_PHRASE_BOOST: dict[str, float] = {
 }
 
 
-def default_phrases() -> list[tuple[str, float | None]]:
+def default_phrases(include_private: bool = True) -> list[tuple[str, float | None]]:
     """Return the built-in phrase list as (value, boost_override) tuples.
 
     boost_override is None for phrases that use the PhraseSet-level default.
     Duplicates across categories are deduped (first-occurrence wins).
+    The local private file (if any) is appended unless include_private=False.
     """
     seen: set[str] = set()
     out: list[tuple[str, float | None]] = []
     for group in (
         _AI_MODELS,
         _COMPANIES,
-        _PEOPLE,
         _PROJECTS,
         _DEV_TOOLS,
         _PROTOCOLS,
@@ -287,7 +267,43 @@ def default_phrases() -> list[tuple[str, float | None]]:
                 continue
             seen.add(p)
             out.append((p, _PER_PHRASE_BOOST.get(p)))
+    if include_private:
+        for value, boost in load_private():
+            if value in seen:
+                continue
+            seen.add(value)
+            out.append((value, boost))
     return out
+
+
+# --- Private phrases ---------------------------------------------------------
+
+_PRIVATE_MAX_BOOST = 20.0
+_private_cache: tuple[str, float, list] | None = None
+
+
+def private_path() -> str:
+    """Local-only phrase file (names, code names). Never committed."""
+    return os.path.expanduser(
+        os.environ.get("CLOSECRAB_STT_PRIVATE", "~/.closecrab/stt_private_phrases.json"))
+
+
+def load_private(path: str | None = None) -> list[tuple[str, float | None]]:
+    """Read the private phrase file (same format as the learned file).
+
+    Missing / broken file → [] (never raises). Cached by mtime.
+    """
+    global _private_cache
+    path = path or private_path()
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return []
+    if _private_cache and _private_cache[0] == path and _private_cache[1] == mtime:
+        return list(_private_cache[2])
+    got = _read_phrase_file(path, _PRIVATE_MAX_BOOST)
+    _private_cache = (path, mtime, got)
+    return list(got)
 
 
 # --- Learned phrases ---------------------------------------------------------
@@ -311,14 +327,18 @@ def load_learned(path: str | None = None) -> list[tuple[str, float | None]]:
     Entries with an empty / over-long value are skipped; boost is clamped to
     (0, _LEARNED_MAX_BOOST] — a learned word must not outrank hand-tuned ones.
     """
-    path = path or learned_path()
+    return _read_phrase_file(path or learned_path(), _LEARNED_MAX_BOOST)
+
+
+def _read_phrase_file(path: str, max_boost: float) -> list[tuple[str, float | None]]:
+    """Shared reader for the learned and private phrase files."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
         return []
     except Exception as e:
-        log.warning("learned phrase file %s unreadable, ignored: %s", path, e)
+        log.warning("phrase file %s unreadable, ignored: %s", path, e)
         return []
     out: list[tuple[str, float | None]] = []
     for item in (data.get("phrases") or []) if isinstance(data, dict) else []:
@@ -331,7 +351,7 @@ def load_learned(path: str | None = None) -> list[tuple[str, float | None]]:
             continue
         boost = item.get("boost")
         try:
-            boost = None if boost is None else min(max(float(boost), 1.0), _LEARNED_MAX_BOOST)
+            boost = None if boost is None else min(max(float(boost), 1.0), max_boost)
         except (TypeError, ValueError):
             boost = None
         out.append((value, boost))

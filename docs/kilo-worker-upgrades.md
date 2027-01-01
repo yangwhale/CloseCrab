@@ -22,7 +22,7 @@ worker 层和 prompt 层补救。
 
 同一回复内并发发出 3 个 `task` tool_use，服务端**强制排队启动**，
 start 时间戳跨 **6.96 秒**（每个 ~3.3s 间隔）。原因是每个 subagent 需要起独立
-LLM session + [REDACTED] 凭据，Kilo 服务端把它当重资源串行调度。
+LLM session + 凭据，Kilo 服务端把它当重资源串行调度。
 
 → 见 [**修法 1: subagent-parallel.py**](#修法-1-subagent-parallelpy) 和 [**规则 #11**](#prompt-12-条新规则)。
 

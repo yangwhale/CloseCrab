@@ -132,7 +132,7 @@ python3 ~/CloseCrab/scripts/config-manage.py create mybot \
 **示例：**
 ```bash
 python3 ~/CloseCrab/scripts/config-manage.py add-channel mybot feishu \
-  --app-id "[REDACTED]51785cb2" \
+  --app-id "cli_xxxxxxxxxxxxxxxx" \
   --app-secret "VEvf3daX..."
 ```
 
@@ -158,7 +158,7 @@ python3 ~/CloseCrab/scripts/config-manage.py add-channel mybot feishu \
 **示例：**
 ```bash
 python3 ~/CloseCrab/scripts/config-manage.py add-channel mybot lark \
-  --app-id "[REDACTED]eff89eef" \
+  --app-id "cli_yyyyyyyyyyyyyyyy" \
   --app-secret "L46GVtnm..."
 ```
 

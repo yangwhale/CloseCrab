@@ -22,7 +22,8 @@
 # 选项：
 #   --api-key KEY        LiveKit API key（不是密钥）。首次安装必填；已有 render.conf 或旧配置里
 #                        能找到就沿用
-#   --project P          Secret Manager 所在项目（默认 [REDACTED]）
+#   --project P          Secret Manager 与 livekit 库所在的 GCP 项目。首次安装必填；
+#                        已有 render.conf 就沿用里面的 SECRETS_PROJECT
 #   --node-ip IP         仅在本机还没有 /etc/livekit/config.yaml 时需要：NLB 的 IP
 #   --allowed-rooms CSV  签票服务的兜底房间名单（正常按 livekit 库自动推，这只是一次都没读到时的兜底）
 #   --native-url URL     回给 App 的信令地址（默认 wss://live.higcp.com/native/lk）
@@ -40,7 +41,7 @@ LIVEKIT_VERSION="1.13.6"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NATIVE_SRC="$(cd "$HERE/../native-token" && pwd)"
 
-API_KEY=""; PROJECT="[REDACTED]"; NODE_IP=""; ROOMS=""; RESTART_SFU=0; WITH_NATIVE=1; WITH_SFU=1
+API_KEY=""; PROJECT=""; NODE_IP=""; ROOMS=""; RESTART_SFU=0; WITH_NATIVE=1; WITH_SFU=1
 NATIVE_URL="wss://live.higcp.com/native/lk"
 TURN_DOMAIN="turn.higcp.com"; TURN_PORT=5349; WITH_TURN=1
 while [[ $# -gt 0 ]]; do
@@ -56,7 +57,7 @@ while [[ $# -gt 0 ]]; do
         --restart-sfu) RESTART_SFU=1; shift ;;
         --no-native) WITH_NATIVE=0; shift ;;
         --no-sfu) WITH_SFU=0; shift ;;
-        -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
         *) echo "未知参数 $1" >&2; exit 2 ;;
     esac
 done
@@ -91,6 +92,8 @@ fi
 CONF=/etc/livekit/render.conf
 install -d -m 755 /etc/livekit
 if [[ -z "$API_KEY" ]]; then API_KEY="$(getkv "$CONF" LIVEKIT_API_KEY)"; fi
+if [[ -z "$PROJECT" ]]; then PROJECT="$(getkv "$CONF" SECRETS_PROJECT)"; fi
+[[ -n "$PROJECT" ]] || { echo "不知道 GCP 项目，首次安装请给 --project" >&2; exit 1; }
 # 迁移：旧版签票服务 env 或 config.yaml 的 keys: 段里有 API key
 if [[ -z "$API_KEY" ]]; then API_KEY="$(getkv /etc/cc-native-token/token.env LIVEKIT_API_KEY)"; fi
 if [[ -z "$API_KEY" && -f /etc/livekit/config.yaml ]]; then
@@ -202,6 +205,7 @@ LIVEKIT_NATIVE_URL=$NATIVE_URL
 LIVEKIT_ADMIN_URL=http://127.0.0.1:7880
 ALLOWED_ROOMS=$ROOMS
 LISTEN=127.0.0.1:3001
+FIRESTORE_PROJECT=$PROJECT
 EOF
     put "$t" "$ENV" 644 && { native_changed=1; say "写了 $ENV（不含密钥）"; }; rm -f "$t"
     put "$NATIVE_SRC/token_server.py" /opt/cc-native-token/token_server.py 644 && native_changed=1

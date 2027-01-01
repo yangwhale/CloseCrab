@@ -1,0 +1,8 @@
+{
+  "_comment": "复制到 ~/.closecrab/hk-bus.json（或用 HK_BUS_CONFIG 指定路径）再按自己的通勤改。stop 是 KMB/Citybus 的站点 ID；bound=outbound 显示为「去公司」，inbound 显示为「回家」；route 可选，键名跟实际线路号不同时用（比如同一线路的回程）。",
+  "default_dest": "Central, Hong Kong",
+  "favorite_stops": {
+    "1A": {"stop": "<KMB_STOP_ID>", "name": "示例站（去程）", "seq": 5, "bound": "outbound", "company": "KMB"},
+    "1A回": {"stop": "<KMB_STOP_ID>", "name": "示例站（回程）", "seq": 9, "bound": "inbound", "company": "KMB", "route": "1A"}
+  }
+}

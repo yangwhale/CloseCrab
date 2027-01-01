@@ -655,8 +655,8 @@ def main():
 
     # 设置 BOT_NAME 环境变量，供 scripts/inbox-send.py 使用
     os.environ["BOT_NAME"] = bot_name
-    # 语音合成走 Vertex：GOOGLE_CLOUD_PROJECT 没设的机器（比如 [REDACTED] 上的 hulk），用全局配置
-    # config/global.gcp_project 兜底（[REDACTED]，Chris 12-09 定的口径）。
+    # 语音合成走 Vertex：GOOGLE_CLOUD_PROJECT 没设的机器，用全局配置
+    # config/global.gcp_project 兜底。
     # 不设的话 gemini_tts 会退回 GEMINI_API_KEY，而那把 key 已经调不了 Gemini（API_KEY_INVALID）。
     # 放在 Python 里而不是 run.sh：run.sh 的 wrapper 一跑好几天，自重启不会重读它。
     # 设了 GOOGLE_GEMINI_BASE_URL（Gemini 走兼容网关、api key 模式）就不兜底：

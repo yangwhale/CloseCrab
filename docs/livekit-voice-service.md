@@ -129,10 +129,10 @@ LIVEKIT_API_KEY=<同 livekit-server config.yaml>
 LIVEKIT_API_SECRET=<同 livekit-server config.yaml>
 
 # Vertex 模式（默认推荐，HK 可用）
-ANTHROPIC_VERTEX_PROJECT_ID=[REDACTED]
+ANTHROPIC_VERTEX_PROJECT_ID=<your-project>
 ANTHROPIC_VERTEX_REGION=global
 GOOGLE_GENAI_USE_VERTEXAI=true
-GOOGLE_CLOUD_PROJECT=[REDACTED]
+GOOGLE_CLOUD_PROJECT=<your-project>
 GOOGLE_CLOUD_LOCATION=global
 ```
 
@@ -183,7 +183,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now livekit-server livekit-agent livekit-frontend
 ```
 
-> ⚠️ **`User=chrisya`，不是 OS Login 动态用户** —— `ext_chrisya_google_com` 这种 OSLogin 用户只在 SSH 登录过的 VM 上才存在；从 image 起的新 VM 上没这个用户，systemd 会启动失败。永远写 `User=chrisya`（这台 VM 上是 UID 1001）。
+> ⚠️ **`User=chrisya`，不是 OS Login 动态用户** —— `ext_<user>_<domain>_com` 这种 OSLogin 用户只在 SSH 登录过的 VM 上才存在；从 image 起的新 VM 上没这个用户，systemd 会启动失败。永远写 `User=chrisya`（这台 VM 上是 UID 1001）。
 
 ### 3.7 DNS + Caddy
 
@@ -330,7 +330,7 @@ thinking 是给推理任务用的，转录任务开了会让单次响应慢"几�
 ### Other gotchas
 
 - **`google.STT` 走 Cloud Speech-to-Text v2，不走 Gemini** —— 想用 Gemini 系做 STT 必须自己写 adapter（见 `gemini_stt.py`）。
-- **OS Login VM 上的用户** —— `ext_chrisya_google_com` 只在 SSH 登录过的 VM 上才有；从 image 起的新 VM 默认只有 `chrisya` UID 1001，systemd unit 必须 `User=chrisya`。
+- **OS Login VM 上的用户** —— `ext_<user>_<domain>_com` 只在 SSH 登录过的 VM 上才有；从 image 起的新 VM 默认只有 `chrisya` UID 1001，systemd unit 必须 `User=chrisya`。
 - **GeminiSTT 是 buffered** —— 没有 streaming partial，所以 LiveKit 的 `MultilingualModel` turn detector 和 `adaptive` interruption mode 都用不了。本 fork 用 silero VAD-based endpointing + interruption mode `"vad"`。代价是字幕等说完一段才整段出，打断比 adaptive 粗糙一点；好处是中文识别准确率明显比流式 STT 高。
 
 ---

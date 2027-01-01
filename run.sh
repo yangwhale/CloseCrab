@@ -77,13 +77,13 @@ export BOT_NAME
 #     **已经不在 Vertex 的模型列表里了**（那边现在只有 2.5-flash-tts /
 #     2.5-pro-tts / live-2.5-flash-native-audio，3.x 一个 TTS 都没有）。
 #     preview 模型被撤掉是常事，而它**不报 404、只是挂着**，看起来像「慢」。
-#   ⭐ 自建千问同一句实测 **1.76s**（10.101.0.3:8091，九个嗓音齐）。
+#   ⭐ 自建千问同一句实测 **1.76s**（内网自建服务，九个嗓音齐）。
 #   ⚠️ 这是**临时**改动。回 gemini 之前先做两件事：
 #     ① 把模型名换成还在列表里的 `gemini-2.5-flash-tts`
 #     ② 给 Vertex 那一层加客户端超时 —— 现在它**没有死期**，
 #        所以后面 curl / Edge 两层降级永远轮不到（实测：不给超时 >120s 不返回，
 #        手动加 25s 超时反而 23.4s 就回来了）。
-# ✅ 2026-12-09：千问那台机器（[REDACTED]，10.101.0.3:8091）早已失效（驱动坏、服务没起），已整台删除。
+# ✅ 2026-12-09：千问那台机器早已失效（驱动坏、服务没起），已整台删除。
 #   默认改回 gemini（走 Vertex；GOOGLE_CLOUD_PROJECT 没设时 main.py 用 config/global.gcp_project 兜底）。
 #   运行时还能用 ~/.closecrab/tts-backend 覆盖。
 export DISCORD_TTS_BACKEND="gemini"

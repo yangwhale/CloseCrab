@@ -226,10 +226,13 @@ ENVEOF
     if [[ -f "$allowlist" ]]; then
         # 从 allowlist 抽出名字 (跳过空行和注释), 生成 rsync include 规则
         local include_args=()
+        # 私有 skill 名单在 $PRIVATE_SKILLS_DIR/allowlist.txt（不进公开仓库），一起读
+        local private_allowlist="${PRIVATE_SKILLS_DIR:-$HOME/private-skills}/allowlist.txt"
         while IFS= read -r name; do
-            [[ -z "$name" || "$name" =~ ^# ]] && continue
+            name="${name%%#*}"; name="${name//[[:space:]]/}"
+            [[ -z "$name" ]] && continue
             include_args+=("--include=${name}" "--include=${name}/**")
-        done < "$allowlist"
+        done < <(cat "$allowlist" "$private_allowlist" 2>/dev/null)
         rsync -az --delete --delete-excluded --exclude='learned' \
             "${include_args[@]}" --exclude='*' \
             "$HOME/.claude/skills/" "$ssh_host:~/.claude/skills/" 2>&1 | sed 's/^/    /'

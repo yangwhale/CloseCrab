@@ -49,7 +49,9 @@ def _rooms() -> list[str]:
 def _creds() -> tuple[str, str, str]:
     # project 和 database 都必须显式传：默认 project 会跟着 ADC 走，默认
     # database 是 "(default)" —— 那个库是空的，查什么都是「不存在」，不报错。
-    project = os.getenv("FIRESTORE_PROJECT", "[REDACTED]")
+    project = os.getenv("FIRESTORE_PROJECT", "").strip()
+    if not project:
+        raise SystemExit("FIRESTORE_PROJECT 没设：这里不写默认项目，请在环境里显式给")
     db = firestore.Client(
         project=project,
         database=os.getenv("FIRESTORE_DATABASE", "closecrab"),

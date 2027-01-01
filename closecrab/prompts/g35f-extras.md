@@ -41,9 +41,11 @@ PYEOF
 ## 2. Firestore 常用模式 (照抄不要查)
 
 ```python
-from google.cloud import firestore
+import os, sys
 from datetime import datetime, timezone, timedelta
-db = firestore.Client(project='[REDACTED]', database='closecrab')
+sys.path.insert(0, os.path.expanduser('~/CloseCrab'))
+from closecrab.utils.gcp_env import firestore_client
+db = firestore_client()   # project / database 来自 FIRESTORE_PROJECT / FIRESTORE_DATABASE
 t0 = datetime.now(timezone.utc) - timedelta(hours=24)
 # 单字段 query (不需 composite index), Python 内存过滤 status
 logs = db.collection('bots').document('<bot>').collection('logs') \

@@ -31,7 +31,7 @@ import re
 import sys
 from pathlib import Path
 
-REPO_PATH = Path("[REDACTED]/CloseCrab")
+REPO_PATH = Path(__file__).resolve().parent.parent
 WORKERS = ["claude_code.py", "kilo.py", "gemini_acp.py", "openclaw_acp.py"]
 WORKERS_DIR = REPO_PATH / "closecrab" / "workers"
 

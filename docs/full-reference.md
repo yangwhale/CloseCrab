@@ -62,7 +62,7 @@ User → Channel Adapter → BotCore → Worker → AI CLI
 
 **ClaudeCodeWorker** — Bot 端通过 socketpair `fd[0]` 发送 JSON 消息，接收 stream-json 事件流。CLI 端将 `fd[1]` 映射为 stdin/stdout，启动参数是 `--input-fd` / `--output-fd`。
 
-**GeminiACPWorker** — 通过 stdin/stdout 发送 JSON-RPC 请求，接收 NDJSON 流式事件。启动时读取 `~/.gemini/settings.json` 中的 MCP 配置，转换格式后注入 `session/new`（ACP 不自动加载 settings.json）。Gemini CLI 自带 Google Search grounding 和 gLinux Extensions（Workspace、Code Search 等），无需额外配置。
+**GeminiACPWorker** — 通过 stdin/stdout 发送 JSON-RPC 请求，接收 NDJSON 流式事件。启动时读取 `~/.gemini/settings.json` 中的 MCP 配置，转换格式后注入 `session/new`（ACP 不自动加载 settings.json）。Gemini CLI 自带 Google Search grounding，以及本机已装的 Extensions，无需额外配置。
 
 三种 Worker 均支持交互式流程：`ExitPlanMode`（Plan 审批）、`AskUserQuestion`（多选项回复）。
 
@@ -574,7 +574,7 @@ Gemini CLI 的 ACP 模式不会自动读取 `~/.gemini/settings.json` 中的 MCP
 - `google_web_search` — Google 搜索（Gemini API grounding，比第三方搜索 MCP 更快）
 - `web_fetch` — 网页抓取
 - 标准工具：`shell`、`read_file`、`write_file`、`edit_file`、`glob`、`grep`
-- gLinux Extensions（如已安装）：Workspace (Google Docs/Sheets/Calendar)、Code Search、Research 等
+- 本机已安装的 Gemini CLI Extensions
 
 **验证 Gemini Worker 正常工作**：
 

@@ -737,7 +737,7 @@ class STTEngine:
             "GCP GKE Discord VS Code Whisper Chirp FunASR "
             "MaxText Qwen MoE HBM MFU Firestore LiveKit "
             "Docker Kubernetes PyTorch JAX TensorFlow "
-            "Anthropic OpenAI DeepSeek 通义千问 飞书 蚂蚁"
+            "Anthropic OpenAI DeepSeek 通义千问 飞书"
         )
         result = _funasr_model.generate(input=file_path, hotword=_hotwords)
         if result and len(result) > 0 and "text" in result[0]:

@@ -5,8 +5,8 @@ How to deploy the multimodal HTML doc + voice files to CC Pages.
 ## IAP vs Public Decision Tree
 
 **Default to IAP-only** (`/pages/`) if ANY of these apply:
-- Mentions internal Google teammates by name (Alex, Andy, Hengtao, Junjie, Rich, etc.)
-- Mentions a customer company name (Tencent, Alibaba, ByteDance, ...)
+- Mentions colleagues by name
+- Mentions a customer company name
 - Mentions unreleased product features, internal roadmap items, ETAs
 - Mentions internal code names, internal project names
 - Cites internal documents (go/ links, g3doc URLs, internal Slack threads)
@@ -24,8 +24,8 @@ When unsure, default to IAP. Easier to publish later than to retract.
 
 ## GCS Buckets
 
-- **IAP-only**: `gs://[REDACTED]-asia/cc-pages/pages/...` → `https://cc.higcp.com/pages/...`
-- **Public**: `gs://[REDACTED]-asia/cc-pages/assets/...` → `https://cc.higcp.com/assets/...`
+- **IAP-only**: `gs://<your-bucket>/cc-pages/pages/...` → `https://cc.higcp.com/pages/...`
+- **Public**: `gs://<your-bucket>/cc-pages/assets/...` → `https://cc.higcp.com/assets/...`
 
 Voice files live in a `voice/` subdirectory under either:
 - IAP voice: `https://cc.higcp.com/pages/voice/{seg}.ogg`
@@ -41,8 +41,8 @@ Use `google-cloud-storage` Python SDK instead, which uses the Service Account cr
 
 ```python
 from google.cloud import storage
-client = storage.Client(project='[REDACTED]')
-bucket = client.bucket('[REDACTED]-asia')
+client = storage.Client(project='<your-project>')
+bucket = client.bucket('<your-bucket>')
 
 # Upload HTML
 html_blob = bucket.blob('cc-pages/pages/my-doc.html')

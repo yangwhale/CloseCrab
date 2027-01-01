@@ -39,7 +39,7 @@ HOME = Path(os.path.expanduser("~"))
 CLAUDE_JSON = HOME / ".claude.json"
 SETTINGS_JSON = HOME / ".claude" / "settings.json"
 SKILLS_DIR = HOME / ".claude" / "skills"
-MEMORY_DIR = HOME / ".claude" / "projects" / "-home-chrisya" / "memory"
+MEMORY_DIR = HOME / ".claude" / "projects" / str(HOME).replace("/", "-") / "memory"
 PLUGINS_DIR = HOME / ".claude" / "plugins" / "data"
 
 
@@ -153,8 +153,8 @@ def size_gbrain_index(bot_name: str = "default") -> dict:
     导致审计连续四天虚报 5K —— 报告里写着一段根本没注入的东西。
     """
     try:
-        from google.cloud import firestore
-        db = firestore.Client(project="[REDACTED]", database="closecrab")
+        from closecrab.utils.gcp_env import firestore_client
+        db = firestore_client()
         cfg = (db.collection("bots").document(bot_name).get().to_dict() or {})
         gi = cfg.get("gbrain_index") or {}
         if not gi.get("enabled"):

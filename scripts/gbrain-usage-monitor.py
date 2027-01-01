@@ -43,8 +43,11 @@ os.environ.setdefault(
     str(Path.home() / ".config" / "gcloud" / "application_default_credentials.json"),
 )
 
-FIRESTORE_PROJECT = os.environ.get("FIRESTORE_PROJECT", "[REDACTED]")
-FIRESTORE_DATABASE = os.environ.get("FIRESTORE_DATABASE", "closecrab")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from closecrab.utils.gcp_env import firestore_database, firestore_project  # noqa: E402
+
+FIRESTORE_PROJECT = firestore_project()
+FIRESTORE_DATABASE = firestore_database()
 GBRAIN_BASE_URL = os.environ.get("GBRAIN_BASE_URL", "http://localhost:3131")
 GBRAIN_CREDS = Path(os.environ.get(
     "GBRAIN_CREDS", str(Path.home() / ".gbrain" / "cc-tw-claude-creds.json"),

@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
-# ab — 驱动 [REDACTED] 上那个已登录公司账号的 Chrome (CDP 127.0.0.1:9222)
+# ab — 用 agent-browser 驱动一个挂了 CDP（127.0.0.1:9222）的 Chrome
 #
-# 为什么这样接：agent-browser 是 CLI，但必须够得着浏览器。浏览器跑在 [REDACTED] 上，
-# 所以 agent-browser 也装在 [REDACTED]（node 24 via nvm），同机直连，不需要 SSH 隧道。
+# Chrome 可以在本机，也可以在另一台能 ssh 过去的机器上（那台要装好 agent-browser，
+# node 24 via nvm）。远端模式下 agent-browser 跟 Chrome 同机直连，不需要 SSH 隧道。
 #
-# 目标机切换（Chris 人在哪就用哪台）：
+# 目标机切换：
 #   ab --where            查看当前目标机
-#   ab --use local        本机 cc-tw 的 Chrome（不走 ssh，亚秒级）
-#   ab --use bj           切到北京 [REDACTED]
-#   ab --use hk           切到香港 glinux
-#   AB_HOST=glinux ab ... 单次覆盖，不改默认
+#   ab --use local        本机 Chrome（不走 ssh，亚秒级）。默认
+#   ab --use <ssh-alias>  切到 ~/.ssh/config 里的某台机器
+#   AB_HOST=<alias> ab …  单次覆盖，不改默认
 #
-# local 和远端两台的分工：**看这个页面需不需要 SSO 登录**。
-#   需要 → bj / hk，那两台的 Chrome 是登录态的
-#   不需要（自己写的 HTML、GitHub Pages、公开网站）→ local
-# local 快一个数量级（省掉 ssh 往返），而且窗口就开在 Chrome Remote Desktop
-# 那块桌面上，Chris 和我看的是同一个东西。
+# 怎么选：页面要不要那台机器上浏览器的登录态。不需要（自己写的 HTML、GitHub Pages、
+# 公开网站）就用 local —— 快一个数量级，省掉 ssh 往返。
 # 本机 Chrome 起不来时跑 scripts/local-chrome.sh 拉起来。
 #
 # 常用：
@@ -37,7 +33,7 @@
 set -euo pipefail
 
 CONF="$HOME/.config/ab-host"
-[ -f "$CONF" ] || { mkdir -p "$(dirname "$CONF")"; echo "[REDACTED]" > "$CONF"; }
+[ -f "$CONF" ] || { mkdir -p "$(dirname "$CONF")"; echo "local" > "$CONF"; }
 
 case "${1:-}" in
   --where)
@@ -45,10 +41,7 @@ case "${1:-}" in
     exit 0 ;;
   --use)
     case "${2:-}" in
-      local) echo local     > "$CONF" ;;
-      bj)    echo [REDACTED] > "$CONF" ;;
-      hk)    echo glinux    > "$CONF" ;;
-      "") echo "用法: ab --use local|bj|hk" >&2; exit 2 ;;
+      "") echo "用法: ab --use local|<ssh-alias>" >&2; exit 2 ;;
       *)  echo "${2}" > "$CONF" ;;
     esac
     echo "已切到: $(cat "$CONF")"

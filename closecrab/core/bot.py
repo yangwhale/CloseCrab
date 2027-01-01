@@ -2964,7 +2964,7 @@ class BotCore:
         except Exception as e:
             if not isinstance(worker, JetskiACPWorker):
                 raise
-            from ..utils.jetski_cert_watch import ensure_watch, is_enokey
+            from ..utils.jetski_cert_watch import ensure_watch, is_enokey, refresh_hint
             jetski_bin = getattr(worker, "_jetski_bin", "")
             enokey = bool(jetski_bin) and ensure_watch(self.bot_name, jetski_bin)
             if enokey or is_enokey(e):
@@ -2973,8 +2973,8 @@ class BotCore:
                 except Exception as stop_err:
                     log.warning(f"Stopping failed Jetski worker: {stop_err}")
                 raise RuntimeError(
-                    "Jetski 暂时打不开：这台 [REDACTED] 的证书没刷新（多半刚重启过）。"
-                    "请在机器上跑 [REDACTED]，刷完自动恢复，会再发飞书通知。") from e
+                    "Jetski 暂时打不开：这台机器的本机凭据没刷新（多半刚重启过）。"
+                    f"请在机器上{refresh_hint()}，刷完自动恢复，会再发飞书通知。") from e
             log.error(f"Jetski/agy worker failed to start: {e}", exc_info=True)
             try:
                 await worker.stop()

@@ -458,7 +458,12 @@ class DSHWorker(Worker):
 
         env = os.environ.copy()
         env["DSH_HOME"] = self._dsh_home
-        env.setdefault("GOOGLE_CLOUD_PROJECT", env.get("GCLOUD_PROJECT", "[REDACTED]"))
+        if not env.get("GOOGLE_CLOUD_PROJECT"):
+            try:
+                from ..utils.gcp_env import vertex_project
+                env["GOOGLE_CLOUD_PROJECT"] = vertex_project()
+            except RuntimeError as e:
+                log.warning("dsh: no GCP project for Vertex: %s", e)
         env.setdefault("GOOGLE_CLOUD_LOCATION", "global")
         # dsh reads the model credential from this variable name because the
         # profile's provider entry declares apiKeyEnv: LITELLM_KEY.

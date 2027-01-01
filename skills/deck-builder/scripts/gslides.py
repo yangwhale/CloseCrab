@@ -29,7 +29,8 @@ stable, so collaborators always see the latest version.
 import json, os, sys, urllib.request, urllib.parse
 
 ADC = os.path.expanduser("~/.config/gcloud/application_default_credentials.json")
-X_GOOG_USER_PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "[REDACTED]")
+# Quota project for Drive/Slides calls. No default: this repo is public.
+X_GOOG_USER_PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
 DOC  = "application/vnd.google-apps.document"
 DECK = "application/vnd.google-apps.presentation"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -44,6 +45,8 @@ def token():
     return r["access_token"]
 
 def _H():
+    if not X_GOOG_USER_PROJECT:
+        sys.exit("GOOGLE_CLOUD_PROJECT is not set (quota project for Drive/Slides calls)")
     return {"Authorization": f"Bearer {token()}",
             "X-Goog-User-Project": X_GOOG_USER_PROJECT}
 

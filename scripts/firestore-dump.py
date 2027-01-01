@@ -87,12 +87,16 @@ def dump_collection(coll, with_subs=True, log_limit=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--project", default=os.environ.get("FIRESTORE_PROJECT", "[REDACTED]"))
+    ap.add_argument("--project", default=None, help="默认读 FIRESTORE_PROJECT（环境变量或 .env）")
     ap.add_argument("--db", action="append", default=None, help="可重复；默认 closecrab + closecrab-public")
     ap.add_argument("--out", required=True, help="输出目录")
     ap.add_argument("--log-limit", type=int, default=200, help="每个 bot 保留最近 N 条 log（默认 200，0=全部）")
     ap.add_argument("--no-logs", action="store_true", help="完全不导子集合")
     args = ap.parse_args()
+    if not args.project:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from closecrab.utils.gcp_env import firestore_project
+        args.project = firestore_project()
 
     dbs = args.db or ["closecrab", "closecrab-public"]
     limit = None if args.log_limit == 0 else args.log_limit

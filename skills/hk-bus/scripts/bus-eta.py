@@ -9,16 +9,26 @@ HKT = timezone(timedelta(hours=8))
 KMB_BASE = "https://data.etabus.gov.hk/v1/transport/kmb"
 CTB_BASE = "https://rt.data.gov.hk/v2/transport/citybus"
 MAPS_URL = "https://maps.googleapis.com/maps/api/directions/json"
-DEFAULT_DEST = "Times Square, Causeway Bay, Hong Kong"
+# 个人常用站、默认目的地不进仓库：从本机私有配置读。
+# 路径：$HK_BUS_CONFIG，默认 ~/.closecrab/hk-bus.json；格式见 skills/hk-bus/hk-bus.example.json。
+# 没有这个文件时只有「--origin 智能通勤」和「--stop 指定站」能用。
+CONFIG_PATH = os.path.expanduser(os.environ.get("HK_BUS_CONFIG", "~/.closecrab/hk-bus.json"))
 
-FAVORITE_STOPS = {
-    "113": {"stop": "9DBBC71CB1578A87", "name": "[REDACTED]", "seq": 12, "bound": "outbound", "company": "KMB"},
-    "182": {"stop": "3821D64D2BF1BB66", "name": "九龍醫院", "seq": 17, "bound": "outbound", "company": "KMB"},
-    "170": {"stop": "3821D64D2BF1BB66", "name": "九龍醫院", "seq": 13, "bound": "outbound", "company": "KMB"},
-    "103": {"stop": "3821D64D2BF1BB66", "name": "九龍醫院", "seq": 10, "bound": "outbound", "company": "KMB"},
-    "113回": {"stop": "5E580B75E8AF99F3", "name": "堅拿道西(銅鑼灣)", "seq": 17, "bound": "inbound", "company": "KMB", "route": "113"},
-    "182回": {"stop": "4A626ACDA2618AC3", "name": "堅拿道西(灣仔)", "seq": 10, "bound": "inbound", "company": "KMB", "route": "182"},
-}
+
+def _load_config():
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        print(f"⚠️ 读不了 {CONFIG_PATH}：{e}", file=sys.stderr)
+        return {}
+
+
+_CFG = _load_config()
+DEFAULT_DEST = _CFG.get("default_dest") or "Central, Hong Kong"
+FAVORITE_STOPS = _CFG.get("favorite_stops") or {}
 
 
 # ── Google Maps ──────────────────────────
@@ -30,12 +40,16 @@ def get_maps_key():
             key = f.read().strip()
             if key:
                 return key
+    key = os.environ.get("GOOGLE_MAPS_API_KEY", "").strip()
+    if key:
+        return key
     try:
-        from google.cloud import firestore
-        db = firestore.Client(project="[REDACTED]", database="closecrab")
-        doc = db.document("config/global").get()
-        return doc.to_dict().get("google_maps_api_key", "")
-    except Exception:
+        sys.path.insert(0, os.environ.get("CLOSECRAB_HOME", os.path.expanduser("~/CloseCrab")))
+        from closecrab.utils.gcp_env import firestore_client
+        doc = firestore_client().document("config/global").get()
+        return (doc.to_dict() or {}).get("google_maps_api_key", "")
+    except Exception as e:
+        print(f"⚠️ 取不到 Google Maps key：{e}", file=sys.stderr)
         return ""
 
 
@@ -279,7 +293,8 @@ def query_route(route, stop_override=None):
         stop_id, stop_name = fav["stop"], fav["name"]
         actual_route = fav.get("route", route_key)
     else:
-        print(f"路线 {route} 不在常用列表中，请指定 --stop 或使用 --origin")
+        hint = "" if FAVORITE_STOPS else f"（没有常用站配置：{CONFIG_PATH}）"
+        print(f"路线 {route} 不在常用列表中{hint}，请指定 --stop 或使用 --origin")
         sys.exit(1)
 
     if actual_route != route_key:

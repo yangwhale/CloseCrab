@@ -39,15 +39,18 @@ source "$SCRIPT_DIR/config/env.sh"
 # --- Skill allowlist helper ---
 # 不在 allowlist 的 skill 在 deploy 时全部跳过 (Claude Code / Gemini / OpenClaw 一致)
 SKILL_ALLOWLIST_FILE="${SKILL_ALLOWLIST_FILE:-$SCRIPT_DIR/config/skill-allowlist.txt}"
+# 私有 skill 的名字不进公开仓库：它们列在 $PRIVATE_SKILLS_DIR/allowlist.txt，两份合并读
+PRIVATE_SKILL_ALLOWLIST_FILE="${PRIVATE_SKILL_ALLOWLIST_FILE:-$PRIVATE_SKILLS_DIR/allowlist.txt}"
 SKILL_ALLOWLIST=()
-if [[ -f "$SKILL_ALLOWLIST_FILE" ]]; then
+for _alf in "$SKILL_ALLOWLIST_FILE" "$PRIVATE_SKILL_ALLOWLIST_FILE"; do
+    [[ -f "$_alf" ]] || continue
     while IFS= read -r _line; do
         _line="${_line%%#*}"   # 去行内注释
         _line="${_line//[[:space:]]/}"
         [[ -z "$_line" ]] && continue
         SKILL_ALLOWLIST+=("$_line")
-    done < "$SKILL_ALLOWLIST_FILE"
-fi
+    done < "$_alf"
+done
 skill_allowed() {
     # allowlist 缺失 → 不过滤 (兼容旧行为)
     [[ ${#SKILL_ALLOWLIST[@]} -eq 0 ]] && return 0
@@ -850,13 +853,12 @@ install_cc() {
     # 对没配 PRIVATE_SKILLS_DIR 的人「看起来装上了、实际没有」，
     # 而这正是我们到处在修的那个模式：静默失效。
     local _missing=()
-    while read -r _sk; do
-        [[ -z "$_sk" || "$_sk" == \#* ]] && continue
+    for _sk in "${SKILL_ALLOWLIST[@]}"; do
         [[ -d "$SCRIPT_DIR/skills/$_sk" ]] && continue
         [[ -d "$PRIVATE_SKILLS_DIR/$_sk" ]] && continue
         [[ -d "$SCRIPT_DIR/skills-nvidia/$_sk" ]] && continue
         _missing+=("$_sk")
-    done < "$SCRIPT_DIR/config/skill-allowlist.txt"
+    done
     if (( ${#_missing[@]} )); then
         echo "  ⚠️  allowlist 有 ${#_missing[@]} 条在本机找不到源，未安装："
         printf '        %s\n' "${_missing[@]}"
@@ -1037,13 +1039,6 @@ with open(path) as f:
     cfg = json.load(f)
 cfg.setdefault('mcpServers', {})
 changed = False
-# Remove deprecated NotebookLM-API (gLinux-only)
-if 'NotebookLM-API' in cfg['mcpServers']:
-    cmd = cfg['mcpServers']['NotebookLM-API'].get('command', '')
-    if '[REDACTED]' in cmd:
-        del cfg['mcpServers']['NotebookLM-API']
-        print('  [gemini] Removed gLinux-only NotebookLM-API MCP')
-        changed = True
 # jina-ai MCP (Gemini CLI still uses stdio; remote MCP not supported in Gemini CLI ACP)
 jina_key = os.environ.get('JINA_API_KEY', '')
 if 'jina-ai' not in cfg['mcpServers'] and jina_key:
@@ -1337,8 +1332,11 @@ with open(path, 'w') as f:
                 # envsubst SHELL-FORMAT: 只替换指定 3 个 vars, 否则 envsubst 会把
                 # JSON 的 "$schema" 字段当 shell var 替换成空 string -> Kilo 报
                 # "Configuration is invalid: Unrecognized key:" (因为 $schema 变成 "")
+                # 项目不写死（公开仓库）：环境变量 → .env → Firestore config/global.gcp_project
+                _kilo_proj="${ANTHROPIC_VERTEX_PROJECT_ID:-$(PYTHONPATH="$SCRIPT_DIR" python3 -W ignore -m closecrab.utils.gcp_env vertex_project 2>/dev/null)}"
+                [[ -n "$_kilo_proj" ]] || echo "  ⚠️ 不知道 Vertex 项目（设 ANTHROPIC_VERTEX_PROJECT_ID），kilo.json 里的 project 会是空的"
                 HOME="$HOME" \
-                ANTHROPIC_VERTEX_PROJECT_ID="${ANTHROPIC_VERTEX_PROJECT_ID:-[REDACTED]}" \
+                ANTHROPIC_VERTEX_PROJECT_ID="$_kilo_proj" \
                 JINA_API_KEY="${JINA_API_KEY:-}" \
                 envsubst '${HOME} ${ANTHROPIC_VERTEX_PROJECT_ID} ${JINA_API_KEY}' < "$SCRIPT_DIR/config/kilo.json" > "$HOME/.config/kilo/kilo.json"
                 echo "  已生成 ~/.config/kilo/kilo.json (provider=google-vertex-anthropic + jina/wiki MCP)"

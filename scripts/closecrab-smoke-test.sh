@@ -105,6 +105,7 @@ firestore_get() {
     # $1=bot $2=dotted.path
     # Output line 1: status   (EXISTS | NOTFOUND | ERROR:<msg>)
     # Output line 2: value at path, or empty if missing
+    CC_SMOKE_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" \
     timeout 8 python3 - "$1" "$2" <<'PY' 2>/dev/null
 import json, os, sys
 try:
@@ -112,8 +113,12 @@ try:
 except Exception as e:
     print(f"ERROR:import:{e}"); sys.exit(0)
 bot, path = sys.argv[1], sys.argv[2]
-project = os.environ.get("FIRESTORE_PROJECT", "[REDACTED]")
-database = os.environ.get("FIRESTORE_DATABASE", "closecrab")
+sys.path.insert(0, os.environ.get("CC_SMOKE_REPO", os.path.expanduser("~/CloseCrab")))
+try:
+    from closecrab.utils.gcp_env import firestore_database, firestore_project
+    project, database = firestore_project(), firestore_database()
+except Exception as e:
+    print(f"ERROR:config:{e}"); sys.exit(0)
 try:
     db = firestore.Client(project=project, database=database)
     doc = db.collection("bots").document(bot).get()
@@ -167,7 +172,7 @@ check_run_sh() {
 check_firestore_sa() {
     local key="${GOOGLE_APPLICATION_CREDENTIALS:-}"
     if [ -z "$key" ]; then
-        # fall through — Vertex bots may use ADC, gLinux uses [REDACTED]
+        # fall through — Vertex bots may use ADC or another local credential
         skip firestore_sa_key "GOOGLE_APPLICATION_CREDENTIALS unset (ADC?)"
         return
     fi
@@ -194,7 +199,7 @@ check_firestore_reachable() {
                       "No bot config in Firestore -- needs initial registration." ;;
         ERROR:*)  fail firestore_reachable "${st#ERROR:}"
                   _suggest firestore_reachable \
-                      "gcloud auth application-default login --project=[REDACTED]" \
+                      "gcloud auth application-default login --project=<your-project>" \
                       "Firestore client failed -- credentials or network." ;;
         *)        fail firestore_reachable "empty response (timeout?)" ;;
     esac

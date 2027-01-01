@@ -262,13 +262,13 @@ OpenClaw 的 MCP 由 Gateway 统一管理（Worker 侧传空数组 `mcpServers: 
 }
 ```
 
-**SSE 类型**（远程代理，通过 mcp-proxy）：
+**SSE 类型**（远程 MCP，例如经一个 SSE 聚合代理暴露出来的）：
 
 ```json
 {
-  "coding": {
+  "my-remote-mcp": {
     "transport": "sse",
-    "url": "http://127.0.0.1:18090/coding/sse",
+    "url": "http://127.0.0.1:<port>/<name>/sse",
     "timeout": 300
   }
 }
@@ -276,7 +276,7 @@ OpenClaw 的 MCP 由 Gateway 统一管理（Worker 侧传空数组 `mcpServers: 
 
 > **关键差异**：SSE 类型使用 `"transport": "sse"` 字段，**不是** `"type": "sse"`。这与 Claude Code MCP 配置不同。
 
-### 当前 MCP 清单（10 个）
+### 常用 MCP 示例
 
 | 名称 | 类型 | 来源 | 用途 |
 |------|------|------|------|
@@ -285,13 +285,8 @@ OpenClaw 的 MCP 由 Gateway 统一管理（Worker 侧传空数组 `mcpServers: 
 | context7 | stdio | NPM | 框架/库最新文档 |
 | github | stdio | NPM | 代码搜索 / PR / Issue |
 | playwright | stdio | NPM | 浏览器自动化 |
-| coding | SSE | mcp-proxy → gLinux | Google Code Search |
-| bugged | SSE | mcp-proxy → gLinux | [REDACTED] Bug 管理 |
-| chrome-devtools-mcp | SSE | mcp-proxy → gLinux | Chrome DevTools |
-| google-workspace | SSE | mcp-proxy → gLinux | Google Docs/Sheets/Calendar |
-| [REDACTED] | SSE | mcp-proxy → gLinux | XProf 性能分析 |
 
-5 个 SSE MCP 通过 [mcp-proxy](https://github.com/tbxark/mcp-proxy)（Go 聚合代理）+ SSH 反向隧道从 gLinux 转发到部署机器的 `:18090` 端口。
+机器私有的 MCP（例如只在某个内网可用的）不要写进 `config/openclaw.json` 模板，用下面方式二在那台机器上单独加。
 
 ### 新增 MCP
 
@@ -308,7 +303,7 @@ OpenClaw 的 MCP 由 Gateway 统一管理（Worker 侧传空数组 `mcpServers: 
 openclaw mcp set jina-ai '{"command":"npx","args":["-y","jina-ai-mcp-server"]}'
 
 # 添加 SSE MCP
-openclaw mcp set coding '{"transport":"sse","url":"http://127.0.0.1:18090/coding/sse","timeout":300}'
+openclaw mcp set my-remote-mcp '{"transport":"sse","url":"http://127.0.0.1:<port>/<name>/sse","timeout":300}'
 
 # 查看已配置的 MCP
 openclaw mcp list
@@ -322,20 +317,10 @@ openclaw mcp unset jina-ai
 
 > 修改 MCP 后需要重启 Gateway 才能生效。
 
-### SSE MCP 代理（mcp-proxy）
+### SSE MCP 代理
 
-5 个 Google 内部 MCP（coding、bugged、chrome-devtools-mcp、google-workspace、[REDACTED]）运行在 gLinux 机器上，通过以下链路到达部署机器：
-
-```
-部署机器 (:18090)  ←──SSH 反向隧道──  gLinux (:9091 mcp-proxy)
-                                         ├── coding MCP ([REDACTED])
-                                         ├── bugged MCP ([REDACTED])
-                                         ├── chrome-devtools-mcp
-                                         ├── google-workspace MCP
-                                         └── [REDACTED] MCP
-```
-
-mcp-proxy 聚合多个 MCP 到单端口，配置见 [mcp-proxy 文档](https://github.com/tbxark/mcp-proxy)。
+多个 SSE MCP 可以用一个聚合代理（如 [mcp-proxy](https://github.com/tbxark/mcp-proxy)）收到单端口，
+Gateway 只连这一个端口。代理怎么部署、连到哪里属于各机器自己的配置，不在本仓库记录。
 
 ---
 
@@ -453,7 +438,7 @@ ss -tlnp | grep 18789
 ps aux | grep "openclaw acp"
 
 # 3. SSE MCP 代理端口（如果配了 SSE MCP）
-ss -tlnp | grep 18090
+ss -tlnp | grep <proxy-port>
 
 # 4. Skills 数量
 ls ~/.openclaw/workspace/skills/ | wc -l
@@ -475,7 +460,7 @@ openclaw mcp list
 | "ACP session/new failed" | Gateway 内部错误 | 查看 Gateway 日志: `cat /tmp/openclaw-gateway.log` |
 | bot 启动后无响应 | `openclaw` 不在 PATH | `which openclaw`，确认 npm bin 在 PATH 中 |
 | `worker_type` 切换无效 | 拼写错误或未重启 | 确认 Firestore 中值为 `openclaw`（小写），重启 bot |
-| SSE MCP 全部超时 | mcp-proxy SSH 隧道断了 / Gateway SSE 连接 stale | 重启 Gateway: `pkill -f "openclaw gateway" && openclaw gateway` |
+| SSE MCP 全部超时 | SSE 代理不可达 / Gateway SSE 连接 stale | 重启 Gateway: `pkill -f "openclaw gateway" && openclaw gateway` |
 | stdio MCP 正常但 SSE MCP 不工作 | Gateway 长连接 broken pipe | 重启 Gateway（不需要重启 Bot） |
 | 回复中出现 `<thinking>` 标签 | 模型将思考标签混入回复 | Worker 有两层自动清理，如仍泄漏请报 issue |
 | 空回复 | Gateway/Model 一次性异常 | Worker 自动重试一次（创建新 session），通常下次正常 |

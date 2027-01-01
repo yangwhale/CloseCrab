@@ -55,10 +55,10 @@ class SessionManager:
 
     @staticmethod
     def _detect_project_dir() -> str:
-        """自动检测 CC project 目录（gLinux vs GCE VM home 路径不同）。"""
+        """自动检测 CC project 目录（不同机器的 home 路径不同）。"""
         home = Path.home()
         # home 路径转 CC 项目目录名: /home/user -> -home-user
-        # [REDACTED]user -> -usr-local-google-home-user
+        # /some/other/home/user -> -some-other-home-user
         project_name = str(home).replace("/", "-")
         candidate = home / ".claude" / "projects" / project_name
         if candidate.exists():

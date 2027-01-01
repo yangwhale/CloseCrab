@@ -62,9 +62,9 @@ sudo mkdir -p /mnt/lustre
 sudo mount -t lustre <IP>@tcp:/<FILESYSTEM> /mnt/lustre
 ```
 
-**示例（已知实例 [REDACTED]）:**
+**示例:**
 ```bash
-sudo mount -t lustre 172.25.0.3@tcp:/lfs /mnt/lustre
+sudo mount -t lustre <MGS_IP>@tcp:/lfs /mnt/lustre
 ```
 
 验证挂载:
@@ -117,7 +117,9 @@ timeout 3 bash -c 'echo > /dev/tcp/<LUSTRE_IP>/988'
 
 | 实例名 | Zone | Project | Mount Point | 容量 | VPC |
 |--------|------|---------|-------------|------|-----|
-| `[REDACTED]` | us-central1-c | [REDACTED] | `172.25.0.3@tcp:/lfs` | 36 TiB | default |
+| `<instance>` | `<zone>` | `<your-project>` | `<MGS_IP>@tcp:/lfs` | `<capacity>` | `<vpc>` |
+
+> 实际在用的实例清单放在本机私有笔记里，不写进这个公开仓库。
 
 ## Important Notes
 

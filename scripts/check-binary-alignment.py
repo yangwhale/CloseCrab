@@ -26,7 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_PATH = Path("[REDACTED]/CloseCrab")
+REPO_PATH = Path(__file__).resolve().parent.parent
 
 
 def get_bot_process(bot: str) -> dict | None:

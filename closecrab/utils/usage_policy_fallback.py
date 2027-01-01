@@ -47,7 +47,6 @@ log = logging.getLogger("closecrab.usage_policy_fallback")
 
 # ── Configuration ────────────────────────────────────────────────────
 
-_PROJECT = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID", "[REDACTED]")
 _REGION = os.environ.get("CLOUD_ML_REGION", "global")
 _FALLBACK_MODEL = os.environ.get(
     "USAGE_POLICY_FALLBACK_MODEL", "claude-opus-4-6@default"
@@ -94,8 +93,9 @@ async def _get_client():
                 )
                 return None
             try:
+                from .gcp_env import vertex_project
                 _client = AsyncAnthropicVertex(
-                    project_id=_PROJECT, region=_REGION
+                    project_id=vertex_project(), region=_REGION
                 )
             except Exception as e:
                 log.warning("AsyncAnthropicVertex init failed: %s", e)

@@ -15,8 +15,15 @@
 
 set -uo pipefail
 
-PROJECT="${FIRESTORE_PROJECT:-[REDACTED]}"
-BUCKET="${FIRESTORE_BACKUP_BUCKET:-gs://[REDACTED]-asia/firestore-backups}"
+# 项目和桶不写死（公开仓库）：环境变量 → CloseCrab .env → Firestore config/global。
+# cron 环境里没有 .zshenv，所以要靠 gcp-env.sh 去读 .env。
+source "$(dirname "$0")/gcp-env.sh"
+PROJECT="${FIRESTORE_PROJECT:-$(gcp_env firestore_project)}" || { echo "[FATAL] 不知道 Firestore 项目"; exit 3; }
+if [ -z "${FIRESTORE_BACKUP_BUCKET:-}" ]; then
+    _bkt="$(gcp_env gcs_bucket)" || { echo "[FATAL] 不知道备份桶：设 FIRESTORE_BACKUP_BUCKET 或 GCS_BUCKET"; exit 3; }
+    FIRESTORE_BACKUP_BUCKET="gs://$_bkt/firestore-backups"
+fi
+BUCKET="$FIRESTORE_BACKUP_BUCKET"
 PRIVATE_REPO="${PRIVATE_REPO:-$HOME/my-private}"
 DBS=(closecrab closecrab-public)
 KEEP_WEEKS=8
