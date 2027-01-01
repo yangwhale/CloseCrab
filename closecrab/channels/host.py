@@ -78,7 +78,8 @@ from lark_oapi.event.callback.model.p2_card_action_trigger import (
 from .base import Channel
 from ..constants import G
 from ..core.types import UnifiedMessage
-from ..core.playback_commands import is_control_reply
+from ..core.playback_intent import is_control_reply
+from ..infra.feishu_reply_card import _CARD_REQUIRED_PATTERN, _MD_PATTERN, build_reply_card
 from ..core.step_format import split_channel_header
 from ..core.speech import SPEECH_SUMMARY, SPEECH_VOICE, extract_voice_file, extract_voice_summary
 from ..speech.stt import STTEngine, archive_voice_corpus
@@ -102,8 +103,8 @@ FEISHU_STYLE_SKILL = Path.home() / ".claude/skills/feishu-style/SKILL.md"
 # 急刹车关键词 (复用 Discord 的)
 _STOP_KEYWORDS = {"停", "停停", "停停停", "停止", "停止执行", "停止任务", "stop", "取消", "算了", "打住", "急刹车", "停下", "别做了", "不要了"}
 
-# 文本指令
-_TEXT_COMMANDS = {"/status", "/end", "/restart", "/stop", "/docs", "/context", "/sessions", "/voice", "/cmp", "/low", "/medium", "/high", "/xhigh", "/model", "/think", "/mode", "/mcp", "/discordon", "/discordoff", "/zelloon", "/zellooff", "/hlson", "/hlsoff", "/lkon", "/lkoff"}
+# 文本指令（表在 core/text_commands.py，App 的引用判定也要查）
+from ..core.text_commands import _TEXT_COMMANDS  # noqa: E402
 
 # 发件人以 `-voice` 结尾的 inbox 消息**不再特殊对待**（2027-01-01 起）：以前当「语音助手替真人转交」，
 # 照常念、能急停。但 inbox 的 from 是写入方自填的，谁都能冒充；发送方（Gemini Live 语音助手）12-09 已归档，
@@ -1407,16 +1408,10 @@ class HostChannel(Channel):
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._reply_text, message_id, text)
 
-    _MD_PATTERN = re.compile(r'\*\*|`[^`]|~~|\[.+?\]\(.+?\)')
-    # 与 OpenClaw shouldUseCard 完全对齐：fenced 代码块 OR markdown 表格（含分隔行）
-    _CARD_REQUIRED_PATTERN = re.compile(
-        r'```[\s\S]*?```|\|.+\|[\r\n]+\|[-:| ]+\|'
-    )
-
     @staticmethod
     def _has_markdown(text: str) -> bool:
         """检测文本是否包含 markdown 格式（粗体/inline code/删除线/链接）。"""
-        return bool(HostChannel._MD_PATTERN.search(text))
+        return bool(_MD_PATTERN.search(text))
 
     @staticmethod
     def _should_use_card(text: str) -> bool:
@@ -1425,185 +1420,10 @@ class HostChannel(Channel):
 
         镜像 OpenClaw extensions/feishu/src/outbound.ts:shouldUseCard。
         """
-        return bool(HostChannel._CARD_REQUIRED_PATTERN.search(text))
+        return bool(_CARD_REQUIRED_PATTERN.search(text))
 
-    @staticmethod
-    def _md_table_to_column_sets(table_lines: list[str]) -> list[dict]:
-        """将 markdown 表格转换为 column_set 元素列表（真正的表格效果）。"""
-        # 解析表头
-        headers = [h.strip() for h in table_lines[0].strip('|').split('|')]
-        headers = [h for h in headers if h]  # 去掉空字符串
-        # 跳过分隔行（|---|---|）
-        data_start = 1
-        if len(table_lines) > 1 and re.match(r'^[\s|:\-]+$', table_lines[1]):
-            data_start = 2
-        rows = []
-        for line in table_lines[data_start:]:
-            cells = [c.strip() for c in line.strip('|').split('|')]
-            cells = [c for c in cells if c or cells.index(c) > 0]  # 保留非空
-            # 去掉首尾空字符串（split('|') 产生的）
-            if cells and cells[0] == '':
-                cells = cells[1:]
-            if cells and cells[-1] == '':
-                cells = cells[:-1]
-            rows.append(cells)
-
-        num_cols = len(headers)
-        elements = []
-
-        def _make_row(cells: list[str], bold: bool = False, bg: str = 'default') -> dict:
-            columns = []
-            for ci in range(num_cols):
-                cell_text = cells[ci] if ci < len(cells) else ''
-                # column_set 内的 lark_md 不支持行内代码，去掉反引号
-                cell_text = cell_text.replace('`', '')
-                if bold:
-                    cell_text = f'**{cell_text}**'
-                columns.append({
-                    'tag': 'column',
-                    'width': 'weighted',
-                    'weight': 1,
-                    'vertical_align': 'center',
-                    'elements': [{
-                        'tag': 'div',
-                        'text': {'tag': 'lark_md', 'content': cell_text}
-                    }]
-                })
-            return {
-                'tag': 'column_set',
-                'flex_mode': 'none',
-                'background_style': bg,
-                'columns': columns,
-            }
-
-        # 表头行
-        elements.append(_make_row(headers, bold=True, bg='grey'))
-        # 数据行（灰白交替）
-        for ri, row in enumerate(rows):
-            bg = 'default' if ri % 2 == 0 else 'grey'
-            elements.append(_make_row(row, bold=False, bg=bg))
-
-        return elements
-
-    @staticmethod
-    def _flush_text_buffer(buf: list[str], elements: list[dict]):
-        """将累积的文本行 flush 为 div + lark_md 元素。"""
-        text = '\n'.join(buf).strip()
-        if not text:
-            return
-        while text:
-            if len(text) <= 4500:
-                elements.append({
-                    'tag': 'div',
-                    'text': {'tag': 'lark_md', 'content': text}
-                })
-                break
-            split_at = text.rfind('\n', 0, 4500)
-            if split_at == -1:
-                split_at = 4500
-            elements.append({
-                'tag': 'div',
-                'text': {'tag': 'lark_md', 'content': text[:split_at]}
-            })
-            text = text[split_at:].lstrip('\n')
-
-    @staticmethod
-    def _build_reply_card(text: str) -> dict:
-        """构建富文本回复卡片。表格→column_set，分隔线→hr，标题→header。"""
-        lines = text.split('\n')
-
-        # 提取第一个 # 标题作为卡片 header
-        header_title = None
-        content_lines = []
-        for line in lines:
-            if header_title is None:
-                m = re.match(r'^#{1,2}\s+(.+)$', line)
-                if m:
-                    header_title = m.group(1).strip()
-                    continue
-            content_lines.append(line)
-
-        # 逐行解析，直接生成元素列表
-        elements = []
-        text_buf = []  # 累积普通文本行
-        i = 0
-        while i < len(content_lines):
-            line = content_lines[i]
-
-            # 分隔线 --- 或 ────── → flush + hr
-            if re.match(r'^[─━\-]{3,}$', line.strip()):
-                HostChannel._flush_text_buffer(text_buf, elements)
-                text_buf = []
-                elements.append({'tag': 'hr'})
-                i += 1
-                continue
-
-            # ## Header → **Header**
-            m = re.match(r'^#{1,6}\s+(.+)$', line)
-            if m:
-                text_buf.append(f'**{m.group(1)}**')
-                i += 1
-                continue
-
-            # markdown 表格 → flush text，然后生成 column_set
-            if re.match(r'^\s*\|.+\|', line):
-                HostChannel._flush_text_buffer(text_buf, elements)
-                text_buf = []
-                table_lines = []
-                while i < len(content_lines) and re.match(r'^\s*\|.+\|', content_lines[i]):
-                    table_lines.append(content_lines[i])
-                    i += 1
-                elements.extend(HostChannel._md_table_to_column_sets(table_lines))
-                continue
-
-            # 代码块 ```...``` → 单独用 markdown 组件渲染
-            # 飞书 lark_md(div.text)不支持 fenced code block, 会把 ``` 围栏和内容
-            # 原样当普通文字吐出来; 而 markdown 组件(tag: markdown)支持代码块(7.6+)。
-            # 所以这里先 flush 前面的普通文本(继续走 lark_md), 代码块自己走 markdown。
-            # 官方语法对照见 docs: lark_md ⊂ markdown 组件。
-            if line.strip().startswith('```'):
-                HostChannel._flush_text_buffer(text_buf, elements)
-                text_buf = []
-                code_lines = [line]
-                i += 1
-                while i < len(content_lines):
-                    code_lines.append(content_lines[i])
-                    if content_lines[i].strip().startswith('```'):
-                        i += 1
-                        break
-                    i += 1
-                else:
-                    # 未闭合围栏: 补一个, 避免 markdown 组件解析异常
-                    code_lines.append('```')
-                elements.append({
-                    'tag': 'markdown',
-                    'content': '\n'.join(code_lines),
-                })
-                continue
-
-            # > 引用 → 💬 粗体
-            m2 = re.match(r'^>\s*(.+)$', line)
-            if m2:
-                text_buf.append(f'**💬 {m2.group(1)}**')
-                i += 1
-                continue
-
-            text_buf.append(line)
-            i += 1
-
-        # flush 剩余文本
-        HostChannel._flush_text_buffer(text_buf, elements)
-
-        card = {
-            'config': {'wide_screen_mode': True},
-            'elements': elements,
-        }
-        if header_title:
-            card['header'] = {
-                'title': {'tag': 'plain_text', 'content': header_title},
-                'template': 'indigo',
-            }
-        return card
+    #: 别名：测试和脚本按类属性调用（`HostChannel._build_reply_card` / `self._build_reply_card`）
+    _build_reply_card = staticmethod(build_reply_card)
 
     async def _send_long(self, chat_id: str, content: str):
         """发送长消息。含 markdown 时自动用富文本卡片，否则纯文本。"""
@@ -1843,7 +1663,7 @@ class HostChannel(Channel):
         """
         import time as _t
         _t0 = _t.monotonic()
-        from ..voice.app_chat_shadow import new_line_body
+        from ..core.line_ids import new_line_body
         synthetic_id = f"{source}-{new_line_body()}"   # 同一毫秒两条不串（S1）
         if voice:
             self._voice_injected_ids.add(synthetic_id)

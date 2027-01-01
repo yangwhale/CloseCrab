@@ -239,7 +239,6 @@ def echo_line(q: Optional[dict]) -> str:
 # ── R11：急停词 / 命令只看用户自己的正文 ────────────────────────────────────
 
 _EXIT_WORDS = {"exit", "quit", "bye", "退出", "结束"}
-_BOTCORE_COMMANDS = {"/cardsync", "/lecture", "/lstatus", "/lon", "/loff"}
 
 
 def is_control_body(text: str) -> bool:
@@ -254,19 +253,13 @@ def is_control_body(text: str) -> bool:
     if t.lower() in _EXIT_WORDS:
         return True
     try:
-        from ..core import playback_commands, stop_commands
-        if stop_commands.match(t) or playback_commands.match(t):
+        from ..core import playback_intent, stop_commands
+        if stop_commands.match(t) or playback_intent.match(t):
             return True
     except Exception:  # noqa: BLE001
         log.warning("急停 / 播放口令判定失败，当普通正文", exc_info=True)
     first = t.split()[0].lower()
     if first.startswith("/"):
-        if first in _BOTCORE_COMMANDS:
-            return True
-        try:
-            from ..channels.host import _TEXT_COMMANDS
-            return first in _TEXT_COMMANDS
-        except Exception:  # noqa: BLE001
-            log.debug("读不到主通道文本命令表，按 / 开头判", exc_info=True)
-            return len(first) > 1 and "/" not in first[1:]
+        from ..core.text_commands import _BOTCORE_COMMANDS, _TEXT_COMMANDS
+        return first in _BOTCORE_COMMANDS or first in _TEXT_COMMANDS
     return False

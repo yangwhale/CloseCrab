@@ -717,7 +717,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 |---|---|---|---|
 | 0 | 完成 | 见 git log（night/e2-move） | `tests/_src.py::source_of`，约 30 个读源码的测试改用它；CI 加 `arch` job（只报告） |
 | 1 | 完成 | 见 git log（night/e2-move） | 按表搬 25 个文件 ＋ 3 个壳。**`inbound_debouncer`、`text_chunking` 留在 `utils/`**：`channels/host/` 要到第 5 批 host 变成包以后才存在（`host.py` 和 `host/` 目录不能并存）。`gbrain_index` 按 tsv 进了 `infra/`（归不归档仍待第八节定）。`speech/stt` 按文件加载同目录的 `chirp_phrases.py`，路径一起改了 |
-| 2 | 未开始 | | |
+| 2 | 完成 | 见 git log（night/e2-move） | 按 3.3.7 做完：`core/playback_intent`（执行那一半先留在 `core/playback_commands`，第 3 批搬）、`core/text_commands`、`core/line_ids`、表情表下沉 `core/reactions`、`infra/feishu_reply_card`（`HostChannel._build_reply_card` 留别名）、`info_scorer.get_client`。R8 的做法：`turn_title.generate` 加 `get_client=`（真要调模型时才取客户端，快速标题命中不建客户端，跟原来一样），BotCore 传 `info_scorer.get_client`；`conftest` 改成桩掉 `info_scorer.get_client`。含 lazy 的大环从 18 个模块降到 9 个，`reactions ⇄ app_react` 小环消失 |
 | 3 | 未开始 | | |
 | 4 | 未开始 | | |
 | 5 | 未开始 | | |

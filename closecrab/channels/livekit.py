@@ -93,7 +93,7 @@ from ..core.speech import SPEECH_VOICE
 from ..core.types import UnifiedMessage
 from ..speech.stt import archive_voice_corpus
 from ..voice import app_attention, app_audio, app_chat_shadow, app_files, app_quote, app_react, app_ui, livekit_out
-from ..core import app_queue
+from ..core import app_queue, line_ids
 from ..voice.livekit_out import _app_sender_ok, _app_identities
 
 if TYPE_CHECKING:
@@ -552,7 +552,7 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
         # 走 LiveKit 的 lk.transcription 文本流 —— 老版 App 的聊天框（session.messages）本来就收它。
         line = _echo_line(status, text)
         try:
-            seg = f"ccv-{clip_id or app_chat_shadow.new_line_body()}"
+            seg = f"ccv-{clip_id or line_ids.new_line_body()}"
             await room.local_participant.send_text(
                 line, topic="lk.transcription", destination_identities=[sender],
                 attributes={"lk.transcription_final": "true", "lk.segment_id": seg,
@@ -574,9 +574,9 @@ _INBOX_LINE_MAX_CHARS = 500
 
 
 def _seg_id(prefix: str) -> str:
-    """段 id：前缀 ＋ `app_chat_shadow.new_line_body()`（毫秒 hex ＋ 8 位随机 hex，S1）。
+    """段 id：前缀 ＋ `line_ids.new_line_body()`（毫秒 hex ＋ 8 位随机 hex，S1）。
     原来是毫秒 ＋ 进程内计数，计数器重启归零，跨重启可能撞。"""
-    return f"{prefix}-{app_chat_shadow.new_line_body()}"
+    return f"{prefix}-{line_ids.new_line_body()}"
 
 
 def _clip(text: str, n: int) -> str:
@@ -1372,7 +1372,7 @@ class LiveKitChannel(Channel):
     async def _reply(self, text: str, log: Optional[str] = None) -> None:
         """BotCore 自己跑这一轮时（没有通道接），回复回到 App 聊天框（bot 一侧）。
         `log`：这一轮的日志 id（`_make_msg` 那个闭包给）。"""
-        livekit_out.publish_reply_text(text, app_chat_shadow.new_line_body(), source="app", log=log)
+        livekit_out.publish_reply_text(text, line_ids.new_line_body(), source="app", log=log)
 
     # ── 文字 ──────────────────────────────────────────────────────────────
 

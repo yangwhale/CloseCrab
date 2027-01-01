@@ -74,8 +74,8 @@ def has_table(text: str) -> bool:
 def build_message(text: str, *, card: bool = False, plain: bool = False) -> tuple[str, str]:
     """→ `(msg_type, content)`。纯文本消息里飞书不渲染 markdown，含表格就走 bot 回复同款卡片。"""
     if (card or has_table(text)) and not plain:
-        from ..channels.host import HostChannel
-        return "interactive", json.dumps(HostChannel._build_reply_card(text), ensure_ascii=False)
+        from .feishu_reply_card import build_reply_card
+        return "interactive", json.dumps(build_reply_card(text), ensure_ascii=False)
     return "text", json.dumps({"text": text}, ensure_ascii=False)
 
 

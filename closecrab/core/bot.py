@@ -449,7 +449,7 @@ class BotCore:
         整句急停词 → 中断，没在忙就照常交给模型（飞书打字「停」也是这样）；`/stop` → 中断，
         没在忙回「当前没有正在执行的操作」。别的 `/命令` 是各通道自己的，这里不管。
         """
-        from .playback_commands import ControlReply
+        from .playback_intent import ControlReply
         from .step_format import split_channel_header
         from . import stop_commands
         _, body = split_channel_header(msg.content)
@@ -476,7 +476,7 @@ class BotCore:
             result = await self.handle_message(msg)
         if not result:
             return
-        from .playback_commands import is_control_reply
+        from .playback_intent import is_control_reply
         route = ""
         if not is_control_reply(result):
             # 语音模式（App 按住说话）先念：统一播放器收下的话，回复文字在它收下那一刻就推进
@@ -668,7 +668,7 @@ class BotCore:
         返回 ``"player"``；播放器没收下第一段（没有语音出口）返回 None —— 调用方退回整段念、卡片走老路。"""
         from .speech import keep_tagged_paragraphs_for_tts, pick_reply_display, pick_reply_speech
         from .display_tags import DisplayFilter
-        from ..voice.app_chat_shadow import new_line_body
+        from .line_ids import new_line_body
         from closecrab.ui import card_timing
         # 1) 段 → (念的, 显示的)；没字可念的段（例如整段是代码块）文字并进前一段（没有前一段就并进后一段）
         #    段是 `dispatch_ui` 按卡切的原文，`<display>` 标签还在，而且开闭可能落在两段里 —— 用流式过滤器按顺序过。
@@ -801,7 +801,7 @@ class BotCore:
         text = keep_tagged_paragraphs_for_tts(drop_blocks(text or ""))
         if not text or not text.strip():
             return ""
-        from ..voice.app_chat_shadow import new_line_body
+        from .line_ids import new_line_body
         fid = new_line_body()  # 这次播报的 buffer 标识 (落盘 + 重播)；毫秒 ＋ 随机，同一毫秒两段不撞（S1）
         # 这段回复属于哪一轮（`_handle_message_locked` 记在消息上）。不是某一轮的回复
         # （后台子 agent 跑完的回报、提示）就是空串 —— App 认作「不属于任何一轮」，不拿它去猜。
@@ -987,7 +987,7 @@ class BotCore:
                 _cs = None
             if _cs is not None:
                 _finish_fast_app_line()
-                from closecrab.core.playback_commands import ControlReply
+                from closecrab.core.playback_intent import ControlReply
                 return ControlReply(_cs, action="cardsync", ok=True)
             try:
                 _lm = await self._try_lecture_command(msg.content)
@@ -996,7 +996,7 @@ class BotCore:
                 _lm = None
             if _lm is not None:
                 _finish_fast_app_line()
-                from closecrab.core.playback_commands import ControlReply
+                from closecrab.core.playback_intent import ControlReply
                 return ControlReply(_lm, action="lecture", ok=True)
         try:
             await self.refresh_card_sync()
@@ -2752,7 +2752,8 @@ class BotCore:
 
         async def _run() -> None:
             from closecrab.core import turn_title
-            title = await turn_title.generate(user_text)
+            from closecrab.infra import info_scorer
+            title = await turn_title.generate(user_text, get_client=info_scorer.get_client)
             if not title:
                 return
             log.info("这一轮的标题: %s → %s", log_id, title)

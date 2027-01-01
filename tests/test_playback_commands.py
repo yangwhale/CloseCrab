@@ -14,8 +14,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from closecrab.core import playback_commands as pc  # noqa: E402
-from closecrab.core.playback_commands import (  # noqa: E402
-    ControlReply, is_control_reply, match, normalize, try_handle,
+from closecrab.core.playback_commands import try_handle  # noqa: E402
+from closecrab.core.playback_intent import (  # noqa: E402
+    ControlReply, is_control_reply, match, normalize,
 )
 
 

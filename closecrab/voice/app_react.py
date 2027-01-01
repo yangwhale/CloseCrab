@@ -32,31 +32,15 @@ import logging
 import re
 from typing import Optional
 
+from ..core.reactions import ALLOWED, COMMON, MORE, canonical  # noqa: F401  (表和 canonical 下沉到 core/reactions，这里照旧导出)
+
 log = logging.getLogger("closecrab.voice.app_react")
 
 RPC = "cc.react"
 LINE_TOPIC = "cc.line.react"
 CAP = "react"
 
-#: 常用 7 个（浮条那一排 / 卡片那一排）＋ 更多 12 个。两端同一张表（App `CCReactionRules`）。
-#: 第二期（12-16 16:02）把 ✅ 从网格提到常用排、排在 👍 后面：常用排正好 ＝ 会让 bot 开一轮的 7 个
-#: （`core/reactions.APP_TRIGGER`），网格里的只记录。没替换掉谁 —— Chris 点名的语义表里这 7 个都要。
-#: 网格空出的那格补 💪（飞书官方表情 MUSCLE），保持 6 × 2 两整行。
-COMMON = ("👍", "✅", "❤️", "😂", "🎉", "❓", "❌")
-MORE = ("🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "😅", "😮", "😢", "👎", "💪")
-ALLOWED = COMMON + MORE
-
-_VS16 = "\ufe0f"   # 变体选择符 16（❤️ ＝ U+2764 U+FE0F）
-#: 去掉变体符后的写法 → 表里的写法（App 那边 `❤` / `❤️` 都认）。
-_CANON = {e.replace(_VS16, ""): e for e in ALLOWED}
 _ID_RE = re.compile(r"^[0-9A-Za-z_.:-]{1,128}$")   # 同 app_quote._ID_RE
-
-
-def canonical(emoji) -> Optional[str]:  # noqa: ANN001
-    """白名单里的写法；不认识返回 None。"""
-    if not isinstance(emoji, str):
-        return None
-    return _CANON.get(emoji.strip().replace(_VS16, ""))
 
 
 def parse_request(payload) -> tuple[Optional[dict], str]:  # noqa: ANN001

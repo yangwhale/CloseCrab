@@ -73,8 +73,8 @@ def _gemini_client():
 
 
 async def _call_claude(model: str, text: str) -> str:
-    from closecrab.infra.info_scorer import _get_client
-    client = await _get_client()
+    from closecrab.infra.info_scorer import get_client
+    client = await get_client()
     if client is None:
         raise RuntimeError("AsyncAnthropicVertex 不可用")
     resp = await client.messages.create(

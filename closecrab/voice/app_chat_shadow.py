@@ -70,10 +70,11 @@ from __future__ import annotations
 
 import json as _json
 import logging
-import secrets
 import threading
 import time
 from typing import Callable, Optional
+
+from ..core.line_ids import UI_PREFIX
 
 log = logging.getLogger("closecrab.voice.app_chat_shadow")
 _log = log   # `record(..., log=)` 的参数（日志 id）遮住了模块名 `log`
@@ -99,15 +100,6 @@ HISTORY_DEFAULT_LIMIT = 200
 HISTORY_MAX_LIMIT = 500
 #: LiveKit RPC 回包上限 15 KiB（15360 字节）。留 1.3 KB 余量给 JSON 外壳。
 HISTORY_BYTES_BUDGET = 14_000
-
-
-def new_line_body() -> str:
-    """一行的 id 主体（设计稿 app-chat-pipeline §0.1 / S1）：`<毫秒 hex>-<8 位随机 hex>`。
-
-    服务端起 id 的地方（`ccr-` / `ccm-` / `ccn-` / `ccu-` / `ccf-` 的主体、回复的 fid、飞书接手那一轮的合成消息 id）
-    一律用它：只有毫秒的写法同一毫秒两行会撞，撞了影子按同 id 覆盖、两条消息并成一条。
-    字符集 `[0-9a-f-]`、长 20 左右，满足 `app_files.valid_id`。"""
-    return f"{int(time.time() * 1000):x}-{secrets.token_hex(4)}"
 
 
 #: 用户行的状态（S8，设计稿 §4.7）。这一版只写 received（影子记下）和 submitted（交给 bot）。
@@ -692,8 +684,6 @@ def _clean_quote(q) -> Optional[dict]:  # noqa: ANN001
     return preview(q)
 
 
-#: A2UI 卡片行的段 id 前缀（`cck-<id 主体>`）
-UI_PREFIX = "cck"
 UI_KEYS = ("v", "sid", "kind", "state", "place", "msgs", "template", "stage")
 #: 一张卡的 `ui` 序列化后上限（字节）。选项卡 / 确认卡 1–3 KB；场景卡 `bg_board` 满额（12 个助手、各 8 条未决）约 36 KB。
 #: 超了说明哪里不对，不记（App 只看到文字版）。Firestore 单文档上限 1 MiB，离得远。

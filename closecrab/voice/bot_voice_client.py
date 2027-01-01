@@ -107,8 +107,8 @@ def counts_as_user_return(text: str) -> bool:
     if not text or not str(text).strip():
         return False
     try:
-        from closecrab.core import playback_commands, stop_commands
-        if playback_commands.match(text) is not None:
+        from closecrab.core import playback_intent, stop_commands
+        if playback_intent.match(text) is not None:
             return False
         if stop_commands.match(text) is not None:
             return False

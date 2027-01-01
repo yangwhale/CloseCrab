@@ -31,7 +31,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 仓库根
 
 
 def test_new_line_body_format_and_unique():
-    ids = {S.new_line_body() for _ in range(5000)}
+    from closecrab.core.line_ids import new_line_body
+    ids = {new_line_body() for _ in range(5000)}
     assert len(ids) == 5000
     for i in list(ids)[:50]:
         assert re.fullmatch(r"[0-9a-f]{10,12}-[0-9a-f]{8}", i)
@@ -232,7 +233,7 @@ def test_handle_message_skips_cancelled_line():
     import types
     from closecrab.core import app_queue as Q
     from closecrab.core.bot import BotCore
-    from closecrab.core.playback_commands import is_control_reply
+    from closecrab.core.playback_intent import is_control_reply
     Q.reset()
     Q.enqueue("cca-k")
     Q.cancel("cca-k")

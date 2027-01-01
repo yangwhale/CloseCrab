@@ -14,7 +14,7 @@ Chris 2026-11-30 定的划分：
   不看播放器状态。「停」已从播放口令表里删掉。
 - 「停一下」「先停一下」「别播了」「暂停」这类**一律是暂停播放**（playback_commands
   管），不在这里。两张表不许有交集（模块加载时 assert）。
-- 只认整句，归一化跟播放口令同一套（`playback_commands.normalize`：去前缀、
+- 只认整句，归一化跟播放口令同一套（`playback_intent.normalize`：去前缀、
   标点、空白、大小写、句末语气词「呀啊吧嘛哈啦」）。
 
 ## inbox 不能急停（2027-01-01 起）
@@ -31,8 +31,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from closecrab.core import playback_commands as _pc
-from closecrab.core.playback_commands import normalize
+from closecrab.core import playback_intent as _pc
+from closecrab.core.playback_intent import normalize
 
 log = logging.getLogger("closecrab.core.stop_commands")
 

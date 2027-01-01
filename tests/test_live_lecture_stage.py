@@ -32,7 +32,7 @@ sys.path.insert(0, ".")
 os.environ.pop("STT_AB_DEBUG", None)
 pytest.importorskip("a2ui.builder")
 
-from closecrab.core.playback_commands import ControlReply  # noqa: E402
+from closecrab.core.playback_intent import ControlReply  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
 from closecrab.ui import a2ui, card_timing, cards, confirm  # noqa: E402
 from closecrab.ui.store import SurfaceStore, reset_store_for_tests  # noqa: E402

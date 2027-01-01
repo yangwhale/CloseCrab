@@ -135,21 +135,13 @@ def clean_title(raw: str) -> Optional[str]:
     return line
 
 
-_client = None
-
-
-async def _default_client():
-    """复用 info_scorer 的 Vertex 客户端（同一个 ADC，连接复用）。"""
-    global _client
-    if _client is None:
-        from closecrab.infra.info_scorer import _get_client
-        _client = await _get_client()
-    return _client
-
-
-async def generate(raw_user_text: str, *, client=None, timeout: float = TIMEOUT_S,
+async def generate(raw_user_text: str, *, client=None, get_client=None, timeout: float = TIMEOUT_S,
                    model: str = MODEL) -> Optional[str]:
-    """一轮的短标题。**永远不抛**：后台汇报轮直接给；调模型失败 / 超时 / 输出不像标题都返回 None。"""
+    """一轮的短标题。**永远不抛**：后台汇报轮直接给；调模型失败 / 超时 / 输出不像标题都返回 None。
+
+    模型客户端由调用方给：`client`，或者 `get_client`（async，真要调模型时才调，快速标题命中就不建客户端）。
+    两个都没给 ⇒ 只有快速标题。BotCore 传的是 `info_scorer.get_client`（docs/architecture.md R8）。
+    """
     try:
         q = quick_title(raw_user_text)
         if q:
@@ -157,8 +149,8 @@ async def generate(raw_user_text: str, *, client=None, timeout: float = TIMEOUT_
         text = build_input(raw_user_text)
         if not text:
             return None
-        if client is None:
-            client = await _default_client()
+        if client is None and get_client is not None:
+            client = await get_client()
         if client is None:
             return None
         resp = await asyncio.wait_for(

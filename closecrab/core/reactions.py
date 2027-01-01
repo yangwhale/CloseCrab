@@ -35,6 +35,27 @@ from typing import Optional
 
 # ── 用户 → bot：语义 ────────────────────────────────────────────────────────
 
+# ── App 表情白名单（从 voice/app_react.py 下沉：parse() 要用 canonical，放上层会成环，docs/architecture.md R4）──
+#: 常用 7 个（浮条那一排 / 卡片那一排）＋ 更多 12 个。两端同一张表（App `CCReactionRules`）。
+#: 第二期（12-16 16:02）把 ✅ 从网格提到常用排、排在 👍 后面：常用排正好 ＝ 会让 bot 开一轮的 7 个
+#: （`core/reactions.APP_TRIGGER`），网格里的只记录。没替换掉谁 —— Chris 点名的语义表里这 7 个都要。
+#: 网格空出的那格补 💪（飞书官方表情 MUSCLE），保持 6 × 2 两整行。
+COMMON = ("👍", "✅", "❤️", "😂", "🎉", "❓", "❌")
+MORE = ("🤔", "👌", "👏", "🙏", "🔥", "💯", "👀", "😅", "😮", "😢", "👎", "💪")
+ALLOWED = COMMON + MORE
+
+_VS16 = "\ufe0f"   # 变体选择符 16（❤️ ＝ U+2764 U+FE0F）
+#: 去掉变体符后的写法 → 表里的写法（App 那边 `❤` / `❤️` 都认）。
+_CANON = {e.replace(_VS16, ""): e for e in ALLOWED}
+
+
+def canonical(emoji) -> Optional[str]:  # noqa: ANN001
+    """白名单里的写法；不认识返回 None。"""
+    if not isinstance(emoji, str):
+        return None
+    return _CANON.get(emoji.strip().replace(_VS16, ""))
+
+
 _NOT_A_QUESTION = "这是用户的表态信号，不是新问题，也不是 yes/no 问题，不要回单字答案。"
 
 #: 语义键 → (一句话语义, 怎么做)。飞书和 App 共用。
@@ -133,7 +154,7 @@ FEISHU_TYPE: dict[str, str] = {
 @dataclass
 class ReactTag:
     text: str              # 剥干净的回复
-    emoji: Optional[str]   # 第一个合法的（已过 `app_react.canonical`）；没有 / 都不合法 ⇒ None
+    emoji: Optional[str]   # 第一个合法的（已过 `canonical`）；没有 / 都不合法 ⇒ None
     raw: list[str]         # 所有写了的 emoji 属性值（日志用）
 
 
@@ -146,7 +167,6 @@ def _tidy(text: str) -> str:
 
 def parse(text: str) -> ReactTag:
     """剥 `<react …/>`，取第一个白名单里的表情。没有标签时原样返回（不动空白）。"""
-    from ..voice.app_react import canonical
     if not text or "react" not in text.lower():
         return ReactTag(text or "", None, [])
     raw: list[str] = []

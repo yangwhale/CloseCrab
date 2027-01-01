@@ -34,7 +34,7 @@ _client = None
 _client_lock = asyncio.Lock()
 
 
-async def _get_client():
+async def get_client():
     global _client
     if _client is not None:
         return _client
@@ -118,7 +118,7 @@ async def score_turn(
     """
     if not (user_text or "").strip() and not (assistant_text or "").strip():
         return None, None
-    client = await _get_client()
+    client = await get_client()
     if client is None:
         return None, None
 

@@ -38,7 +38,7 @@ from discord.ext import commands
 from .base import Channel
 from ..core.model_display import shorten_model_name
 from ..core.types import UnifiedMessage
-from ..core.playback_commands import is_control_reply
+from ..core.playback_intent import is_control_reply
 from ..speech.stt import STTEngine
 
 if TYPE_CHECKING:

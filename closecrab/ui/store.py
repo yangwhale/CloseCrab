@@ -100,7 +100,7 @@ class Entry:
 
 
 def _new_line_id() -> str:
-    from ..voice.app_chat_shadow import UI_PREFIX, new_line_body
+    from ..core.line_ids import UI_PREFIX, new_line_body
     return f"{UI_PREFIX}-{new_line_body()}"
 
 

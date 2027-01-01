@@ -19,14 +19,15 @@ os.chdir(REPO_ROOT)
 @pytest.fixture(autouse=True)
 def _no_real_title_model(monkeypatch):
     try:
-        from closecrab.core import turn_title
+        from closecrab.infra import info_scorer
     except Exception:  # noqa: BLE001
         yield
         return
 
     async def _none():
         return None
-    monkeypatch.setattr(turn_title, "_default_client", _none)
+    # BotCore 把 info_scorer.get_client 交给 turn_title.generate（调用时才取属性），换掉它就不会去连 Vertex
+    monkeypatch.setattr(info_scorer, "get_client", _none)
     yield
 
 
