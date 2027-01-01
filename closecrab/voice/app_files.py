@@ -113,6 +113,7 @@ try:  # pragma: no cover —— 取决于机器上装没装
     import pillow_heif as _heif
     _heif.register_heif_opener()
 except Exception:  # noqa: BLE001
+    log.debug("pillow_heif 不可用，HEIC 图片不能解码", exc_info=True)
     _heif = None
 
 
@@ -150,7 +151,7 @@ def room_name() -> Optional[str]:
         if s is not None and ROOM_RE.match(s.room or ""):
             return s.room
     except Exception:  # noqa: BLE001
-        pass
+        log.debug("从聊天影子取房间名失败，退回默认规则", exc_info=True)
     return None
 
 
@@ -214,6 +215,7 @@ def _probe_image(path: str):
             w, h = im2.size
         return fmt, int(w), int(h)
     except Exception:  # noqa: BLE001
+        log.debug("读图片尺寸 / 格式失败，按非图片处理", exc_info=True)
         return None
 
 
@@ -749,6 +751,7 @@ def parse_get(payload) -> Optional[tuple[str, str]]:  # noqa: ANN001
     try:
         req = _json.loads(payload or "{}")
     except Exception:  # noqa: BLE001
+        log.debug("App 文件请求 JSON 解析失败，按坏请求处理", exc_info=True)
         return None
     if not isinstance(req, dict):
         return None

@@ -122,8 +122,10 @@ class InboundDebouncer(Generic[T]):
         for t in tasks:
             try:
                 await t
-            except (asyncio.CancelledError, Exception):
+            except asyncio.CancelledError:
                 pass
+            except Exception:
+                log.debug("关停时 flush 任务报错（已丢弃）", exc_info=True)
         self._buffers.clear()
         self._tasks.clear()
         self._locks.clear()

@@ -303,7 +303,7 @@ class SessionIndex:
                 f"ORDER BY m.ts DESC LIMIT ?"
             )
             conn = self._get_conn()
-        with conn:
+            with conn:
                 conn.row_factory = sqlite3.Row
                 cur = conn.execute(sql, [match_arg, *params, limit])
                 return [dict(r) for r in cur.fetchall()]
@@ -327,7 +327,7 @@ class SessionIndex:
                 + where_extra + " ORDER BY ts DESC LIMIT ?"
             )
             conn = self._get_conn()
-        with conn:
+            with conn:
                 conn.row_factory = sqlite3.Row
                 cur = conn.execute(
                     sql, [f"%{query}%", *params, limit]

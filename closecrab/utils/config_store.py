@@ -75,6 +75,9 @@ def _resolve_claude_bin(configured: str) -> str:
 def load_bot_config_from_firestore(bot_name: str) -> dict | None:
     """Load bot config from Firestore, return None if not found.
 
+    Raises if Firestore itself can't be read (credentials, network, IAM) —
+    that is not the same as "no such bot" and must not be reported as one.
+
     Returns a dict compatible with the format expected by _resolve_config():
     - active_channel is mapped to "channel"
     - channel-specific fields are flattened to top level
@@ -83,9 +86,9 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
     try:
         db = firestore.Client(project=FIRESTORE_PROJECT, database=FIRESTORE_DATABASE)
         doc = db.collection("bots").document(bot_name).get()
-    except Exception as e:
-        log.warning(f"Firestore config read failed for '{bot_name}': {e}")
-        return None
+    except Exception:
+        log.error(f"Firestore config read failed for '{bot_name}'", exc_info=True)
+        raise
 
     if not doc.exists:
         log.info(f"Bot '{bot_name}' not found in Firestore")

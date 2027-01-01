@@ -154,6 +154,7 @@ def _cache_get_pcm(text: str, voice: str) -> bytes | None:
         with open(path, "rb") as f:
             data = f.read()
     except Exception:
+        log.debug("读 TTS 缓存失败，当未命中重新合成", exc_info=True)
         return None
     try:
         os.utime(path)          # 续命。失败不影响播放, 最多下轮 GC 早删一次
@@ -173,7 +174,7 @@ def _cache_save_pcm(text: str, voice: str, pcm: bytes):
         with open(path, "wb") as f:
             f.write(pcm)
     except Exception:
-        pass
+        log.debug("写 TTS 缓存失败，下次重新合成", exc_info=True)
 
 
 def _buf_path(fid: str) -> str:
@@ -651,7 +652,7 @@ def _record_opus_toc(plain: bytes | None) -> None:
             _opus_bytes_total += len(plain)
             _opus_frames_total += 1
     except Exception:
-        pass
+        log.debug("解析 Opus TOC 失败（只影响诊断统计）", exc_info=True)
 
 
 # ── 每句话单独记一份 Opus 账 ────────────────────────────────────────────
@@ -1143,7 +1144,7 @@ async def _ensure_connected():
         try:
             await vc.disconnect(force=True)
         except Exception:
-            pass
+            log.debug("Discord 语音断开旧连接失败（接着重连）", exc_info=True)
     ch = bot.get_channel(_target_voice_channel_id) if _target_voice_channel_id else None
     if ch is None:
         log.warning("常驻语音频道不可用 (id=%s)", _target_voice_channel_id)
@@ -2188,6 +2189,7 @@ def _has_pending_reply() -> bool:
     try:
         return any(it.is_reply for it in _speak_queue._queue)  # noqa: SLF001
     except Exception:
+        log.debug("读说话队列失败，按没有排着的正式回复算", exc_info=True)
         return False
 
 
@@ -2631,6 +2633,7 @@ def _finish_cards(fid: str, why: str, stop: bool = False) -> None:
     try:
         queued = {it.fid for it in list(_speak_queue._queue)} if _speak_queue is not None else set()  # noqa: SLF001
     except Exception:  # noqa: BLE001
+        log.debug("读说话队列失败，按队列为空收尾卡片", exc_info=True)
         queued = set()
     for f in rest:
         if f in queued:          # 只标还在队列里的：标了不在队列里的 fid 会挡住以后重播它
@@ -2757,6 +2760,7 @@ def _queued_reply_fids() -> list[str]:
     try:
         items = list(q._queue)  # noqa: SLF001
     except Exception:
+        log.debug("读说话队列失败，按没有排着的回复算", exc_info=True)
         return []
     db = _drop_before
     return [it.fid for it in items if it.is_reply and it.fid and it.fid not in _skip_fids
@@ -2812,6 +2816,7 @@ def request_replay(fid: str, pos: float = 0.0, *, queue: list[str] | None = None
         try:
             queued_fids = {it.fid for it in list(_speak_queue._queue) if getattr(it, "fid", "")}  # noqa: SLF001
         except Exception:
+            log.debug("读说话队列失败，重播按没排着处理", exc_info=True)
             queued_fids = set()
 
     # 汇总候选序列：[fid, *queue] 去重校验，并过滤出可播（队列中 / 搁置未合成完 / 7 天磁盘缓存仍在）的项
@@ -3067,6 +3072,7 @@ def request_skip(fid: str = "", *, scope: str = "turn") -> bool:
         try:
             queued = any(it.fid == fid for it in list(_speak_queue._queue))  # noqa: SLF001
         except Exception:
+            log.debug("读说话队列失败，跳过按没排着处理", exc_info=True)
             queued = False
     if fid != cur and not queued:
         return False
@@ -3085,13 +3091,14 @@ def is_paused_for_user() -> bool:
         if playback.hold_next_pending() or (playback._player is not None and playback.is_paused()):  # noqa: SLF001
             return True
     except Exception:
-        pass
+        log.debug("读播放器暂停状态失败，按没暂停算", exc_info=True)
     cur = _current_reply_fid
     if cur:
         try:
             from . import livekit_out
             return livekit_out.local_paused(cur)
         except Exception:
+            log.debug("读 App 本地播暂停状态失败，按没暂停算", exc_info=True)
             return False
     return False
 
@@ -3162,6 +3169,7 @@ def pending_reply_count() -> int:
     try:
         items = list(q._queue)  # noqa: SLF001
     except Exception:
+        log.debug("读说话队列失败，排队数按 0 报", exc_info=True)
         return 0
     db = _drop_before
     return sum(1 for it in items if it.is_reply and it.fid not in _skip_fids
@@ -3179,6 +3187,7 @@ def _complete_buf_later(job) -> None:  # noqa: ANN001
         try:
             await job.wait()
         except Exception:
+            log.debug("等合成任务失败，这段不推 App", exc_info=True)
             return
         finally:
             if _shelved_jobs.get(job.fid) is job:
@@ -3303,6 +3312,8 @@ async def _speak_consumer():
             else:
                 await _do_speak(item.text, item.fid, backend=item.backend)
         except asyncio.CancelledError:
+            # 故意吞：barge-in（clear_buffer）cancel 的就是本 consumer 任务自己（_current_speak_task
+            # ＝ current_task()），吞掉后接着取下一条。进程退出时 loop 直接收掉，不靠这里传播。
             log.info("TTS _do_speak 被 cancel (barge-in): %s", item.text[:30])
         except Exception:
             log.exception("_speak_consumer: _do_speak 异常")
@@ -3352,14 +3363,12 @@ def hint_allowed() -> tuple[bool, str]:
        复制一份到飞书那边迟早会分叉，而分叉的表现是
        「有时候挡得住有时候挡不住」，最难查。
     """
+    # 暂停先判：暂停着时 `_reply_in_flight` 也是真的（那段卡在 wait_playout 里等继续），
+    # 先判它日志会说「正在播」，其实没出声。两种都不放行，只是原因写对。
+    if is_paused_for_user():
+        return False, "用户暂停着"
     if _reply_in_flight:
         return False, "正式输出正在播（播放器）"
-    try:
-        from . import playback
-        if playback.hold_next_pending():
-            return False, "用户暂停着"
-    except Exception:
-        pass
     if _broadcast_reply_in_flight:
         return False, "正式输出正在播（LiveKit broadcast）"
     if _has_pending_reply():
@@ -3502,19 +3511,29 @@ async def wait_voice_idle(timeout: float = 180.0, *, poll: float = 0.25) -> floa
     并且要**连续两次采样都满足** —— 队列 `get()` 出来到 `_current_speak_task`
     赋值之间有一个窗口，只看一次会正好从那个缝里穿过去。
 
+    **用户暂停着也算闲**（2027-01-01）：暂停 ＝ 整个队列停住，`_play_job` 卡在
+    `wait_playout` 里等用户按继续 / 跳过 / 发新消息，`_current_speak_task` 一直非空。
+    那一刻没有声音，等多久都不会自己播完 —— 小爱同学 03:20 被 App 打断暂停后没人按继续，
+    06:01 自重启就白等满了上限。
+
     超时就返回，**不会永远挡着退出** —— 宁可切掉尾巴也不能让进程卡死。
+    上限 180s 只在真的在出声时才会碰到（暂停已经不算），够一条长回复念完。
     """
     import time as _t
 
     started = _t.monotonic()
     clean = 0
     while _t.monotonic() - started < timeout:
+        if is_paused_for_user():
+            log.info("等语音播完：用户暂停着，没有在出声，不等了")
+            break
         q = _speak_queue
         queued = q.qsize() if q is not None else 0
         speaking = _current_speak_task is not None
         try:
             prog = get_playback_progress()
         except Exception:
+            log.debug("读播放进度失败，按没在播算", exc_info=True)
             prog = None
         playing = bool(prog and prog[2])       # prog = (played, total, active, fid)
 
@@ -3580,7 +3599,7 @@ async def _start_ipc_listener(bot_name: str):
             try:
                 writer.close()
             except Exception:
-                pass
+                log.debug("关 IPC 连接失败（忽略）", exc_info=True)
 
     try:
         _ipc_server = await asyncio.start_unix_server(_handle, path=path)
@@ -3808,10 +3827,12 @@ def _get_stt_sink_class():
             try:
                 mono = audioop.tomono(pcm, 2, 0.5, 0.5)  # 48kHz stereo → mono (标准混合)
             except Exception:
+                log.debug("Discord 收音转单声道失败，丢这一帧", exc_info=True)
                 return
             try:
                 is_zero = audioop.max(mono, 2) == 0
             except Exception:
+                log.debug("Discord 收音判静音失败，按非静音算", exc_info=True)
                 is_zero = False
             with self._lock:
                 self._hits += 1
@@ -4248,6 +4269,7 @@ def _funasr_ab_feed(mono_48k: bytes):
         mono_16k, _ = audioop.ratecv(mono_48k, 2, 1, 48000, 16000, None)
         ws.send(mono_16k)
     except Exception:
+        log.warning("FunASR A/B 送音频失败，断开这路 A/B 连接", exc_info=True)
         _funasr_ws = None
 
 
@@ -4273,6 +4295,7 @@ def _funasr_flush_thread():
                     ws.send(_json.dumps({"is_speaking": True}))
                     log.info("[FunASR] is_speaking=true (重新接收)")
                 except Exception:
+                    log.warning("FunASR A/B flush 失败，断开这路 A/B 连接", exc_info=True)
                     _funasr_ws = None
 
 async def _audio_pump_loop():
@@ -4435,6 +4458,7 @@ class DaveSessionAdapter:
                 try:
                     ch = st.guild.get_channel(int(self._channel_id)) if st.guild else None
                 except Exception:
+                    log.debug("取语音频道失败，按没有频道算", exc_info=True)
                     ch = None
                 if ch is not None:
                     # 权威源 2: voice_states (VOICE_STATE_UPDATE 维护, 不需 members 特权 intent)。
@@ -4517,7 +4541,7 @@ class DaveSessionAdapter:
         try:
             self._enc = self._dave.Encryptor()
         except Exception:
-            pass
+            log.debug("DAVE Encryptor 重建失败（保留旧的）", exc_info=True)
 
     def set_passthrough_mode(self, passthrough, expiry=10):
         try:
@@ -4528,7 +4552,7 @@ class DaveSessionAdapter:
             try:
                 dec.transition_to_passthrough_mode(bool(passthrough), float(expiry))
             except Exception:
-                pass
+                log.debug("DAVE 解密器切 passthrough 失败", exc_info=True)
 
     def get_serialized_key_package(self) -> bytes:
         return self._sess.get_marshalled_key_package() or b""
@@ -4548,6 +4572,7 @@ class DaveSessionAdapter:
         try:
             ot = op_type if isinstance(op_type, int) else int(getattr(op_type, "value", 0))
         except Exception:
+            log.debug("DAVE proposal op_type 解析失败，按 0 处理", exc_info=True)
             ot = 0
         ot = 0 if ot == 0 else 1
         rec = self._recognized_set()
@@ -4606,6 +4631,7 @@ class DaveSessionAdapter:
         try:
             r = self._sess.get_key_ratchet(key)
         except Exception:
+            log.debug("DAVE 取 key ratchet 失败", exc_info=True)
             return False
         if r is None:
             return False
@@ -4613,6 +4639,7 @@ class DaveSessionAdapter:
             dec.transition_to_key_ratchet(r, transition_expiry=10.0)
             return True
         except Exception:
+            log.debug("DAVE 解密器切换 key ratchet 失败", exc_info=True)
             return False
 
     # ── 收 (接收路径): py-cord 传 user_id, 路由到该用户的 Decryptor ──
@@ -4644,7 +4671,7 @@ class DaveSessionAdapter:
                              key, ns, len(bytes(data)), len(bytes(out)), bytes(out)[:4].hex())
                 return bytes(out)
         except Exception:
-            pass
+            log.debug("DAVE 解密失败（单包，回落静音）", exc_info=True)
         n = self._dec_fail.get(key, 0) + 1
         self._dec_fail[key] = n
         # 深诊 (前 5 次失败 + 之后每 200): 用 DecryptorStats 区分故障类别 ——
@@ -4711,6 +4738,7 @@ class DaveSessionAdapter:
         try:
             return bool(self._enc.has_key_ratchet())
         except Exception:
+            log.debug("DAVE 读 has_key_ratchet 失败（只用于日志）", exc_info=True)
             return "?"
 
     @property
@@ -4718,6 +4746,7 @@ class DaveSessionAdapter:
         try:
             return bool(self._sess.has_established_group()) and bool(self._enc.has_key_ratchet())
         except Exception:
+            log.debug("DAVE 就绪判断失败，按没就绪算", exc_info=True)
             return False
 
     def can_passthrough(self, user_id) -> bool:
@@ -4804,7 +4833,7 @@ def _install_dave_py_backend():
                     try:
                         self.dave_session._state = self
                     except Exception:
-                        pass
+                        log.debug("DAVE 会话回填 state 失败（忽略）", exc_info=True)
 
             VoiceConnectionState.reinit_dave_session = _reinit_with_state
 
@@ -4927,6 +4956,7 @@ def _install_receive_probe():
         try:
             from discord.voice.packets.core import OPUS_SILENCE
         except Exception:
+            log.debug("取 OPUS_SILENCE 常量失败，用内置值", exc_info=True)
             OPUS_SILENCE = b"\xf8\xff\xfe"
         _orig = PacketDecryptor.decrypt_rtp
 
@@ -4935,7 +4965,7 @@ def _install_receive_probe():
                 with _seen_ssrcs_lock:
                     _seen_ssrcs.add(packet.ssrc)
             except Exception:
-                pass
+                log.debug("记录 SSRC 失败（只影响诊断）", exc_info=True)
 
             # 回归自管 DAVE 解密 (不切扩展头) + 原生 davey + 正确 MediaType。
             # py-cord 原生 decrypt_rtp 有扩展头 bug (corrupted stream)，
@@ -5030,6 +5060,7 @@ def _install_receive_probe():
                         _rtcp_note(_pkt_decode(
                             self.decryptor._decryptor_rtcp(packet_data)))
                 except Exception:
+                    log.debug("RTCP 诊断解析失败（只影响诊断计数）", exc_info=True)
                     with _dave_fail_lock:
                         _rtcp_fail += 1     # 诊断代码绝不能把收包路径带崩
                 return _orig_cb(self, packet_data)
@@ -5048,6 +5079,7 @@ def _install_receive_probe():
             try:
                 _silence_pcm = b"\x00" * (Decoder.SAMPLES_PER_FRAME * Decoder.SAMPLE_SIZE)
             except Exception:
+                log.debug("算静音帧长度失败，用默认 3840 字节", exc_info=True)
                 _silence_pcm = b"\x00" * 3840
             _decode_fail_n = [0]
             _fec_recover_n = [0]
@@ -5064,7 +5096,7 @@ def _install_receive_probe():
                         try:
                             _utt_loss_note(_seq_gap(self._last_seq, packet.sequence))
                         except Exception:
-                            pass
+                            log.debug("记录丢包统计失败（只影响诊断）", exc_info=True)
                     # FEC: 检测丢包 (序列号 gap) 并恢复
                     if (_FEC_ENABLED and packet and hasattr(self, '_last_seq')
                             and self._last_seq >= 0
@@ -5095,7 +5127,7 @@ def _install_receive_probe():
                     _decode_fail_n[0] += 1
                     if _decode_fail_n[0] % 500 == 1:
                         log.warning("[opus兜底] decode 失败累计 %d 帧 → 回落静音 (单帧偶发, 不影响整体)",
-                                    _decode_fail_n[0])
+                                    _decode_fail_n[0], exc_info=True)
                     return packet, _silence_pcm
 
             PacketDecoder._decode_packet = _decode_guarded
@@ -5134,7 +5166,7 @@ def _channel_human_ids(vc) -> set:
     try:
         bot_id = vc.guild.me.id
     except Exception:
-        pass
+        log.debug("取 Discord 自己的 bot id 失败，不剔除自己", exc_info=True)
     for m in (getattr(ch, "members", None) or []):
         if not getattr(m, "bot", False) and m.id != bot_id:
             ids.add(m.id)
@@ -5144,6 +5176,7 @@ def _channel_human_ids(vc) -> set:
         try:
             m = ch.guild.get_member(uid)
         except Exception:
+            log.debug("取频道成员失败，按非成员处理", exc_info=True)
             m = None
         if m is None or getattr(m, "bot", False):
             continue
@@ -5579,7 +5612,7 @@ def _build_bot(bot_name: str, guild_id: str = "", voice_channel_id: str = ""):
         try:
             await ctx.respond(f"❌ 命令出错：{error}", ephemeral=True)
         except Exception:
-            pass
+            log.debug("回报命令出错的消息没发出去", exc_info=True)
 
     @bot.event
     async def on_message(message):
@@ -5764,7 +5797,7 @@ def start_voice_loop(bot_name: str = "") -> threading.Thread | None:
                 try:
                     loop.close()
                 except Exception:
-                    pass
+                    log.debug("关闭语音线程事件循环失败（忽略）", exc_info=True)
                 log.warning("语音线程已退出")
 
         thread = threading.Thread(target=_run, daemon=True, name="voice-sidecar-loop")
@@ -5848,7 +5881,7 @@ def _spawn_sidecar_thread(
             try:
                 await bot.close()
             except Exception:
-                pass
+                log.debug("关闭 Discord bot 失败（继续退出）", exc_info=True)
 
     _discord_future = asyncio.run_coroutine_threadsafe(_discord_main(), loop)
     log.info("Discord 语音 sidecar 已挂到语音线程上")
@@ -5985,7 +6018,7 @@ def stop_sidecar(bot_name: str) -> tuple[bool, str]:
         try:
             fut.result(timeout=10)
         except Exception:
-            pass
+            log.debug("等语音线程收尾超时或出错（继续退出）", exc_info=True)
     _target_voice_channel_id = 0
     _heartbeat_task = None
     _discord_future = None

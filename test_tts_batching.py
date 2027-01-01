@@ -332,11 +332,13 @@ check("wait_voice_idle 还在", _m is not None)
 
 if _m:
     wns: dict = {"asyncio": asyncio,
-                 "log": type("L", (), {"info": staticmethod(lambda *a: None),
-                                       "warning": staticmethod(lambda *a: None)})()}
-    # 可控的假状态：队列长度 / 是否在说 / 播放器进度
-    state = {"q": 0, "task": None, "prog": None, "active": False}
+                 "log": type("L", (), {"info": staticmethod(lambda *a, **k: None),
+                                       "debug": staticmethod(lambda *a, **k: None),
+                                       "warning": staticmethod(lambda *a, **k: None)})()}
+    # 可控的假状态：队列长度 / 是否在说 / 播放器进度 / 用户暂停着
+    state = {"q": 0, "task": None, "prog": None, "active": False, "paused": False}
     wns["_speak_queue"] = type("Q", (), {"qsize": staticmethod(lambda: state["q"])})()
+    wns["is_paused_for_user"] = lambda: state["paused"]
     wns["get_playback_progress"] = lambda: state["prog"]
     # _current_speak_task / _tts_active 在函数里是读全局，靠 exec 的 ns 提供
     exec(_m.group(0), wns)
@@ -398,6 +400,13 @@ if _m:
     t = run(timeout=0.3)
     check("⭐ 第一次采样闲、第二次转忙 → 不放行", t >= 0.28, f"只等了 {t:.2f}s")
     wns["get_playback_progress"] = lambda: state["prog"]   # 还原
+
+    # ⭐ 用户暂停着：那段卡在 wait_playout 里（任务非空、播放器 active），但没在出声 → 放行
+    # （2027-01-01 小爱同学：暂停后没人按继续，自重启白等满 180s 上限）
+    state.update(q=1, task=object(), prog=(20.0, 30.0, True, "abc"), active=False, paused=True)
+    t = run(timeout=0.3)
+    check("⭐ 用户暂停着时立刻放行", t < 0.1, f"等了 {t:.2f}s")
+    state.update(paused=False)
 
     # 超时必须返回，不能挂死
     state.update(q=1, task=None, prog=None, active=False)

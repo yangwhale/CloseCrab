@@ -602,6 +602,7 @@ class GeminiACPWorker(Worker):
                 f.seek(max(0, size - max_bytes))
                 return f.read().strip()
         except Exception:
+            log.debug("读 gemini stderr 文件失败", exc_info=True)
             return ""
 
     # ── JSON-RPC helpers ───────────────────────────────────────────
@@ -1366,7 +1367,7 @@ class GeminiACPWorker(Worker):
                         "params": {"sessionId": self._acp_session_id},
                     })
                 except Exception:
-                    pass
+                    log.debug("发 session/close 失败，直接 terminate", exc_info=True)
 
             self._proc.terminate()
             try:
@@ -1429,7 +1430,7 @@ class GeminiACPWorker(Worker):
             try:
                 os.unlink(self._stderr_path)
             except Exception:
-                pass
+                log.debug("删 stderr 临时文件失败", exc_info=True)
             self._stderr_path = None
 
         log.info("GeminiACPWorker stopped")

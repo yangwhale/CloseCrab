@@ -195,6 +195,7 @@ def _parse_voice_bundle(attrs) -> tuple[list, str]:  # noqa: ANN001
         try:
             arr = _json.loads(raw)
         except Exception:  # noqa: BLE001
+            log.debug("App 语音的 cc.atts 不是合法 JSON", exc_info=True)
             arr = None
         if not isinstance(arr, list):
             log.warning("App 语音带的 cc.atts 不是数组，忽略（%d 字节）", len(str(raw)))
@@ -340,6 +341,7 @@ def _parse_loc(payload: str) -> Optional[dict]:
     try:
         d = _json.loads(payload or "{}")
     except Exception:  # noqa: BLE001
+        log.debug("cc.loc 入参不是合法 JSON，忽略", exc_info=True)
         return None
     if not isinstance(d, dict):
         return None
@@ -350,6 +352,7 @@ def _parse_loc(payload: str) -> Optional[dict]:
             from zoneinfo import ZoneInfo
             ZoneInfo(tz)
         except Exception:  # noqa: BLE001
+            log.debug("cc.loc 的时区不认识，丢掉时区", exc_info=True)
             tz = ""
     if not name and not tz:
         return None
@@ -369,7 +372,7 @@ def _loc_line(loc: dict) -> str:
                 from zoneinfo import ZoneInfo
                 seg += f"（当地 {datetime.now(ZoneInfo(tz)).strftime('%m-%d %H:%M')}）"
             except Exception:  # noqa: BLE001
-                pass
+                log.debug("算当地时间失败，位置串不带当地时间", exc_info=True)
         parts.append(seg)
     return f"[位置: {' · '.join(parts)}]"
 
@@ -463,6 +466,7 @@ def _wav_seconds(path: str | None) -> float | None:
         with wave.open(path) as w:
             return w.getnframes() / float(w.getframerate())
     except Exception:  # noqa: BLE001
+        log.debug("读 wav 时长失败", exc_info=True)
         return None
 
 
@@ -671,6 +675,7 @@ def _mark_queued(seg: str, core=None) -> None:  # noqa: ANN001
         try:
             return any(getattr(w, "is_busy", False) for w in list(getattr(core, "_workers", {}).values()))
         except Exception:  # noqa: BLE001
+            log.debug("查 worker 忙不忙失败，按不忙算", exc_info=True)
             return False
 
     def _later() -> None:
@@ -895,6 +900,7 @@ class LiveKitChannel(Channel):
         try:
             req = _json.loads(getattr(data, "payload", "") or "{}") or {}
         except Exception:  # noqa: BLE001
+            log.debug("cc.line.cancel 入参不是合法 JSON", exc_info=True)
             req = {}
         line_id = req.get("id") if isinstance(req, dict) else None
         if not _app_sender_ok(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
@@ -923,6 +929,7 @@ class LiveKitChannel(Channel):
         try:
             req = _json.loads(getattr(data, "payload", "") or "{}") or {}
         except Exception:  # noqa: BLE001
+            log.debug("cc.line.resubmit 入参不是合法 JSON", exc_info=True)
             req = {}
         line_id = req.get("id") if isinstance(req, dict) else None
         if not _app_sender_ok(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
@@ -1001,6 +1008,7 @@ class LiveKitChannel(Channel):
         try:
             req = _json.loads(getattr(data, "payload", "") or "{}") or {}
         except Exception:  # noqa: BLE001
+            log.debug("cc.line.get 入参不是合法 JSON", exc_info=True)
             req = {}
         line_id = req.get("id") if isinstance(req, dict) else None
         if not isinstance(line_id, str) or not app_files.valid_id(line_id):
@@ -1284,12 +1292,11 @@ class LiveKitChannel(Channel):
 
         def _done(f) -> None:  # noqa: ANN001
             # 不等它跑完（一个回合可能几分钟）；只在异常时留一笔，别让异常静默消失。
-            try:
-                exc = f.exception()
-            except Exception:       # noqa: BLE001  —— cancelled
+            if f.cancelled():
                 return
+            exc = f.exception()
             if exc is not None:
-                log.warning("%s交给 bot 后处理异常: %s", what, exc)
+                log.warning("%s交给 bot 后处理异常: %s", what, exc, exc_info=exc)
 
         fut.add_done_callback(_done)
         return fut
@@ -1325,6 +1332,7 @@ class LiveKitChannel(Channel):
             try:
                 return bool(sna())
             except Exception:  # noqa: BLE001
+                log.debug("supports_native_audio 出错，按支持算", exc_info=True)
                 return True
         return True
 
@@ -1822,6 +1830,7 @@ class LiveKitChannel(Channel):
         try:
             req = _json.loads(payload or "{}")
         except Exception:  # noqa: BLE001
+            log.debug("cc.post 入参不是合法 JSON", exc_info=True)
             return None, "bad_request"
         if not isinstance(req, dict):
             return None, "bad_request"

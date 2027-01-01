@@ -84,7 +84,7 @@ def parse_quote(raw) -> Optional[dict]:  # noqa: ANN001
         try:
             raw = _json.loads(raw)
         except Exception:  # noqa: BLE001
-            log.warning("引用 JSON 解析失败，忽略这条引用")
+            log.warning("引用 JSON 解析失败，忽略这条引用", exc_info=True)
             return None
     if not isinstance(raw, dict):
         return None

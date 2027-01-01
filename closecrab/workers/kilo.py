@@ -455,7 +455,7 @@ class KiloWorker(Worker):
             if (cc_root / ".git").exists():
                 kilo_cwd = str(cc_root)
         except Exception:
-            pass
+            log.debug("判断 CloseCrab 仓库根失败，kilo 用 work_dir 作 cwd", exc_info=True)
 
         self._proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -508,6 +508,7 @@ class KiloWorker(Worker):
                 async with s.get(f"{self._base_url}/global/health", timeout=aiohttp.ClientTimeout(total=5)) as r:
                     return r.status == 200
         except Exception:
+            log.debug("kilo 健康检查请求失败，按不健康", exc_info=True)
             return False
 
     # ── SSE connection ────────────────────────────────────────────
@@ -617,7 +618,7 @@ class KiloWorker(Worker):
                 try:
                     await on_event("context compacted")
                 except Exception:
-                    pass
+                    log.debug("on_event 回调失败", exc_info=True)
 
     # ── SSE event handlers ────────────────────────────────────────
 
@@ -688,7 +689,7 @@ class KiloWorker(Worker):
                     try:
                         await on_event(label)
                     except Exception:
-                        pass
+                        log.debug("on_event 回调失败", exc_info=True)
                 return
 
         if ptype == "text":
@@ -744,7 +745,7 @@ class KiloWorker(Worker):
                     try:
                         await on_event("thinking")
                     except Exception:
-                        pass
+                        log.debug("on_event 回调失败", exc_info=True)
                 # Final part.updated: emit one more typewriter tick so the
                 # progress card converges on the full text even if intermediate
                 # part.delta chunks were missed (e.g. retries, reconnects).
@@ -817,7 +818,7 @@ class KiloWorker(Worker):
             try:
                 await on_event("thinking")
             except Exception:
-                pass
+                log.debug("on_event 回调失败", exc_info=True)
 
         await self._emit_text_chunk(delta)
 
@@ -969,7 +970,7 @@ class KiloWorker(Worker):
                 async with self._http.post(url) as resp:
                     log.debug("Question %s rejected: %d", question_id, resp.status)
             except Exception:
-                pass
+                log.debug("拒绝 kilo question 失败", exc_info=True)
 
     # ── Session management ────────────────────────────────────────
 
@@ -999,6 +1000,7 @@ class KiloWorker(Worker):
             async with self._http.get(url) as resp:
                 return resp.status == 200
         except Exception:
+            log.debug("校验 kilo session 失败，按不存在", exc_info=True)
             return False
 
     # ── Core: send() ──────────────────────────────────────────────
@@ -1281,6 +1283,7 @@ class KiloWorker(Worker):
         except asyncio.CancelledError:
             return self._turn_result or ""
         except Exception as e:
+            log.warning("kilo POST message 失败，本轮按错误结束", exc_info=True)
             self._turn_error = str(e)
             self._turn_event.set()
             return ""

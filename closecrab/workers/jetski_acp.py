@@ -906,6 +906,7 @@ class JetskiACPWorker(GeminiACPWorker):
             )
             return r.stdout.strip()[:160] or "?"
         except Exception:
+            log.debug("ps 取进程命令行失败", exc_info=True)
             return "?"
 
     def _kill(self, pid: int, why: str):

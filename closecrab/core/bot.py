@@ -25,7 +25,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Optional, TYPE_CHECKING
+from typing import Any, Optional, TYPE_CHECKING
 
 from .auth import Auth
 from .session import SessionManager
@@ -245,7 +245,7 @@ class BotCore:
 
             _bp.add_lecture_media_listener(_on_lecture_media_change)
         except Exception:  # noqa: BLE001
-            pass
+            log.warning("挂讲课媒体开关监听失败：开关变化要等重启才生效", exc_info=True)
         # user_key -> asyncio.Lock (防并发 get_or_create)
         self._locks: dict[str, asyncio.Lock] = {}
         # user_key -> asyncio.Lock (整个 handle_message turn 串行化)
@@ -314,6 +314,7 @@ class BotCore:
                 if callable(bg_open) and bg_open():
                     return True
             except Exception:  # noqa: BLE001
+                log.debug("查 worker 是否忙失败，按不忙算", exc_info=True)
                 continue
         return False
 
@@ -654,6 +655,7 @@ class BotCore:
         try:
             t = parse(raw or "", hide_ids=hide_ids).text
         except Exception:  # noqa: BLE001
+            log.debug("解析 <send-file> 失败，只剥标签", exc_info=True)
             from .send_file import strip
             t = strip(raw or "")
         return reactions.strip(t)
@@ -856,6 +858,7 @@ class BotCore:
             ok, why = get_client().hint_allowed()
         except Exception:
             # 问不到就照原样放行 —— 闸门坏掉不该让中间播报整个哑掉。
+            log.debug("问 hint_allowed 失败，中间播报照常放行", exc_info=True)
             ok, why = True, ""
         if not ok:
             log.info("中间播报丢弃（%s）: %s", why, text[:30])
@@ -864,7 +867,7 @@ class BotCore:
             from ..voice.bot_voice_client import get_client
             get_client().say(text, zello_fallback=False)
         except Exception:
-            pass
+            log.debug("中间播报交给 Voice Client 失败", exc_info=True)
         for ch in list(self._channels):
             try:
                 await ch.on_bot_speech(msg.user_id, text, fid="", heard_live=False, msg=msg)
@@ -960,7 +963,7 @@ class BotCore:
                 if _aq.state(_al) == _aq.QUEUED and _aq.start(_al):
                     _aq.finish(_al)
             except Exception:  # noqa: BLE001
-                pass
+                log.debug("App 排队状态收尾失败", exc_info=True)
 
         # 播放控制口令（暂停/继续/重播/前进/后退）直通播放器，不进模型。
         # 必须在拿 per-user lock **之前**：bot 干长活时 lock 被占着，口令要立刻生效。
@@ -1189,6 +1192,7 @@ class BotCore:
             from closecrab.core.app_status import build_app_status as _bas
             _st0 = _bas(self.get_context_usage(user_key), busy=True, started_at=_status_started)
         except Exception:
+            log.debug("构造 App 状态快照失败，用空快照", exc_info=True)
             _st0 = {}
         _turn_store.begin(turn_log_id, task=_pure_text, started=_status_started,
                           worker=_st0.get("worker", ""), model=_st0.get("model", ""))
@@ -1398,6 +1402,7 @@ class BotCore:
             try:
                 from closecrab.utils.usage_policy_fallback import is_usage_policy_refusal as _is_upr
             except Exception:
+                log.debug("导入 usage_policy_fallback 失败，不识别拒答", exc_info=True)
                 _is_upr = lambda _r: False  # noqa: E731
             for _attempt in range(1, 4):
                 if not (result or "").lstrip().startswith("API Error") or _is_upr(result):
@@ -1475,8 +1480,6 @@ class BotCore:
             # `<display>` 块（2027-01-01）同一个出口剥：各通道显示的、日志、inbox 回执都是去掉标签的那份；
             # 念的那份（块整个删掉）记在 `_speech_alt`，`speak_reply` 按显示文字换回来。
             result = self._split_display(result)
-        except Exception:
-            raise
         finally:
             # 还没交出去的那段话（流式 worker 的最后一段通常就是结论）先记下来，再收尾。
             try:
@@ -1942,6 +1945,7 @@ class BotCore:
                             target = ch
                             break
                     except Exception:  # noqa: BLE001
+                        log.debug("问通道 can_send_files 失败，跳过这个通道", exc_info=True)
                         continue
             if ok and target is None:
                 parsed = mark_undeliverable(parsed, "这个 bot 没接 App")
@@ -2392,6 +2396,7 @@ class BotCore:
             try:
                 return strip(text or "")
             except Exception:  # noqa: BLE001
+                log.debug("剥 <react> 标签也失败，原样返回", exc_info=True)
                 return text
 
     def pop_pending_ask(self, user_key: str) -> tuple[str, list[str], list[str]] | None:
@@ -2900,7 +2905,7 @@ class BotCore:
                 try:
                     await existing.stop()
                 except Exception:
-                    pass
+                    log.debug("停旧 worker 失败，照样换新的", exc_info=True)
 
             worker = self._create_worker(session_id=session_id)
             if self._channel and hasattr(worker, "set_bg_result_callback"):

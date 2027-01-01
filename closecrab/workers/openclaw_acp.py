@@ -416,6 +416,7 @@ class OpenClawWorker(Worker):
                 .get("primary", "")
             )
         except Exception:
+            log.debug("读 openclaw.json 默认模型失败，留空", exc_info=True)
             return ""
 
     async def _try_load_session(self, target_id: str) -> bool:
@@ -643,6 +644,7 @@ class OpenClawWorker(Worker):
                 f.seek(max(0, size - max_bytes))
                 return f.read().strip()
         except Exception:
+            log.debug("读 openclaw stderr 文件失败", exc_info=True)
             return ""
 
     # ── JSON-RPC helpers ───────────────────────────────────────────
@@ -1968,7 +1970,7 @@ class OpenClawWorker(Worker):
                     if link.resolve() == memory_target.resolve():
                         continue
                 except Exception:
-                    pass
+                    log.debug("解析 memory 软链失败，重建", exc_info=True)
             try:
                 link.unlink(missing_ok=True)
                 link.symlink_to(memory_target)
@@ -2336,7 +2338,7 @@ class OpenClawWorker(Worker):
                         "params": {"sessionId": self._acp_session_id},
                     })
                 except Exception:
-                    pass
+                    log.debug("发 session/close 失败，直接 terminate", exc_info=True)
 
             self._proc.terminate()
             try:
@@ -2369,7 +2371,7 @@ class OpenClawWorker(Worker):
             try:
                 os.unlink(self._stderr_path)
             except Exception:
-                pass
+                log.debug("删 stderr 临时文件失败", exc_info=True)
             self._stderr_path = None
 
         log.info("OpenClawWorker stopped")

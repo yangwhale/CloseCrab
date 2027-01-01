@@ -362,6 +362,7 @@ def parse_request(payload) -> tuple[str, str] | None:  # noqa: ANN001
     try:
         req = _json.loads(payload or "{}")
     except Exception:   # noqa: BLE001
+        log.debug("App 音频请求 JSON 解析失败，按坏请求处理", exc_info=True)
         return None
     if not isinstance(req, dict):
         return None

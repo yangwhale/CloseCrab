@@ -354,6 +354,7 @@ class TurnStepStore:
                 from ..utils.model_display import shorten_worker_name
                 wk = shorten_worker_name(_worker_alias(str(doc.get("worker_type"))))
             except Exception:   # noqa: BLE001
+                log.debug("换算 worker 显示名失败，留空", exc_info=True)
                 wk = ""
         t.worker = wk
         # 日志 `user` 是带 `[channel: …][当前时间: …][from: …]` 的原文；跟内存那份（BotCore 传进来的
@@ -557,7 +558,7 @@ class TurnStepStore:
 
 
 def _strip_line(line: str) -> str:
-    """一行摘要去掉前面的图标和工具名：`⚡ Bash: \`ls\`` → `ls`（截断版兜底时给 App 当命令显示）。"""
+    r"""一行摘要去掉前面的图标和工具名：`⚡ Bash: \`ls\`` → `ls`（截断版兜底时给 App 当命令显示）。"""
     s = line or ""
     if s.startswith("   ↳"):
         return s[len("   ↳"):].strip()
@@ -690,6 +691,7 @@ def register_turn_steps_rpc(room) -> None:  # noqa: ANN001
         try:
             req = _json.loads(getattr(data, "payload", "") or "{}") or {}
         except Exception:   # noqa: BLE001
+            log.debug("cc.turn.steps 入参不是合法 JSON，按空请求处理", exc_info=True)
             req = {}
         if not isinstance(req, dict):
             req = {}
@@ -714,6 +716,7 @@ def register_turn_steps_rpc(room) -> None:  # noqa: ANN001
         try:
             req = _json.loads(getattr(data, "payload", "") or "{}") or {}
         except Exception:   # noqa: BLE001
+            log.debug("cc.turn.step.detail 入参不是合法 JSON，按空请求处理", exc_info=True)
             req = {}
         if not isinstance(req, dict):
             req = {}

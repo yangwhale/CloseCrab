@@ -110,6 +110,7 @@ async def _ask(model: str, text: str, timeout: float) -> dict:
     except asyncio.TimeoutError:
         out["status"] = "timeout"
     except Exception as e:  # noqa: BLE001
+        log.debug("理解复述模型调用失败（状态已记进结果）", exc_info=True)
         code = getattr(e, "status_code", None) or getattr(e, "code", None)
         out["status"] = f"http_{code}" if isinstance(code, int) else "error"
         out["raw"] = str(e)[:200]

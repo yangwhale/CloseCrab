@@ -343,6 +343,10 @@ class DingTalkChannel(Channel):
                 await self._async_reply_text(msg, "⏰ 等待回复超时（5 分钟），自动继续。")
                 return "继续"
             except asyncio.CancelledError:
+                # 等的 future 被取消（/stop、新消息顶掉）＝ 没有回答，返回 None；
+                # 当前任务自己被取消（worker 关停）必须往上抛，不能吞成「没回答」接着跑
+                if asyncio.current_task().cancelling():
+                    raise
                 return None
             finally:
                 self._pending_input.pop(user_key, None)
@@ -512,7 +516,7 @@ class DingTalkChannel(Channel):
             try:
                 await self._async_reply_text(msg, f"⚠️ Error: {e}")
             except Exception:
-                pass
+                log.debug("出错后回复错误提示也失败了", exc_info=True)
 
     # ── 文本指令 ──
 

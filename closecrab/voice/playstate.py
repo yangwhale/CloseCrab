@@ -32,9 +32,12 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Callable
+
+log = logging.getLogger("closecrab.voice.playstate")
 
 PLAYING = "playing"
 PAUSED = "paused"
@@ -191,7 +194,7 @@ class PlayState:
             try:
                 fn(snap)
             except Exception:  # noqa: BLE001  旁路：广播 / 刷卡片失败不影响播放
-                pass
+                log.warning("播放状态广播回调出错（不影响播放）: %r", fn, exc_info=True)
 
     def start(self, fid: str, seq: int, mode: str, dur: float | None,
               paused: bool = False, pos: float = 0.0) -> None:

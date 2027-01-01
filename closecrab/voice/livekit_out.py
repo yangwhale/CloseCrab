@@ -360,6 +360,7 @@ def publish_step(payload: dict) -> None:
     try:
         text = _json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     except Exception:
+        log.warning("步骤数据包序列化失败，这一步不推 App", exc_info=True)
         return
     try:
         _loop.call_soon_threadsafe(_spawn_publish_step, text)
@@ -405,6 +406,7 @@ def publish_status(payload: dict) -> None:
         try:
             prev_busy = bool(_json.loads(_last_status_text).get("busy"))
         except Exception:       # noqa: BLE001
+            log.debug("上一条状态包解析失败，忙闲变化按未知算", exc_info=True)
             prev_busy = None
     flipped = prev_busy is None or prev_busy != bool(payload.get("busy"))
     if not flipped and now - _last_status_at < _STATUS_MIN_INTERVAL:
@@ -536,6 +538,7 @@ def _reason_name(reason) -> str:  # noqa: ANN001
         from livekit.protocol.models import DisconnectReason
         return f"{DisconnectReason.Name(int(reason))}({int(reason)})"
     except Exception:
+        log.debug("DisconnectReason 解析失败，按原值打印", exc_info=True)
         return str(reason)
 
 
@@ -738,6 +741,7 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
         try:
             body = _json.loads(data.payload or "{}")
         except Exception:
+            log.debug("播放控制数据包 JSON 解析失败，按空包处理", exc_info=True)
             body = {}
         if not isinstance(body, dict):
             body = {}
@@ -756,6 +760,7 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
                     try:
                         sec = float(body.get("sec"))
                     except Exception:
+                        log.debug("seek 参数 sec 解析失败", exc_info=True)
                         return _reply(False, error="sec 不是数字")
                     if not -3600 <= sec <= 3600:
                         return _reply(False, error="sec 超出范围")
@@ -763,6 +768,7 @@ def _register_playback_rpc(room) -> None:  # noqa: ANN001
                     try:
                         frac = float(body.get("delta", 0))
                     except Exception:
+                        log.debug("seek 参数 delta 解析失败", exc_info=True)
                         return _reply(False, error="delta 不是数字")
                     if not -1.0 <= frac <= 1.0:
                         return _reply(False, error="delta 要在 -1..1 之间")
@@ -1144,6 +1150,7 @@ def _app_identities(room) -> list[str]:  # noqa: ANN001
     try:
         parts = list((room.remote_participants or {}).values())
     except Exception:  # noqa: BLE001
+        log.debug("读房间参与者失败，按没有 App 算", exc_info=True)
         return []
     return [p.identity for p in parts if _app_sender_ok(getattr(p, "identity", None))]
 
@@ -1555,6 +1562,7 @@ def _register_reply_rpc(room) -> None:  # noqa: ANN001
         try:
             fid = str((_json.loads(data.payload or "{}") or {}).get("fid", "") or "")
         except Exception:  # noqa: BLE001
+            log.debug("数据包 JSON 解析失败，取不到 fid", exc_info=True)
             return ""
         return fid if _REPLY_AUDIO_FID_RE.match(fid) else ""
 
@@ -1566,6 +1574,7 @@ def _register_reply_rpc(room) -> None:  # noqa: ANN001
         try:
             body = _json.loads(data.payload or "{}") or {}
         except Exception:  # noqa: BLE001
+            log.debug("RPC 数据包 JSON 解析失败，按空包处理", exc_info=True)
             body = {}
         fids = [f for f in (body.get("fids") or []) if isinstance(f, str) and _REPLY_AUDIO_FID_RE.match(f)]
         if not _app_sender_ok(who) or not (fid or fids):

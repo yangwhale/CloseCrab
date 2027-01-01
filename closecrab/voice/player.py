@@ -490,7 +490,7 @@ class UnifiedPlayer:
                 try:
                     h.close()
                 except Exception:
-                    pass
+                    log.debug("关闭落盘文件句柄失败（忽略）", exc_info=True)
         t.fh = t._w = None
 
     def _report(self) -> None:

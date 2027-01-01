@@ -242,7 +242,7 @@ class _CloseCrabStream(llm.LLMStream):
                 )
             )
         except Exception:
-            pass
+            log.debug("发空回复 chunk 失败（通道可能已关）", exc_info=True)
 
     async def _run(self) -> None:
         import time as _time
@@ -480,7 +480,7 @@ class _CloseCrabStream(llm.LLMStream):
                                 asyncio.ensure_future(ch.send(f"💬 {clean[:1900]}"))
                         _sidecar_loop.call_soon_threadsafe(_dc_send)
             except Exception:
-                log.warning("💬 Discord 回显失败 (CloseCrabLLM path)")
+                log.warning("💬 Discord 回显失败 (CloseCrabLLM path)", exc_info=True)
 
             return text_for_feishu
 
@@ -1366,8 +1366,10 @@ class LiveKitVoiceIO:
             self._server_task.cancel()
             try:
                 await self._server_task
-            except (asyncio.CancelledError, Exception):
-                pass
+            except asyncio.CancelledError:
+                pass                      # 刚 cancel 的就是它，正常
+            except Exception:
+                log.debug("等 AgentServer 任务退出出错（忽略）", exc_info=True)
         _VOICE_IO_SINGLETON = None
         log.info("LiveKitVoiceIO stopped")
 
