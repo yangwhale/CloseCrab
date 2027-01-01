@@ -36,14 +36,18 @@ class Auth:
     Args:
         allowed_user_ids: 允许的用户 ID 集合。空集合表示**拒绝所有用户**。
         allow_all: 显式开放给所有人（对应配置里的 `allow_all: true`）。
+        warn_if_empty: 名单为空时是否打「all users will be rejected」警告。这份名单是 Discord 的
+            （`allowed_user_ids`），只有 Discord 通道真拿它鉴权；主通道 / 钉钉 / web 用各自的名单，
+            对它们打这条是误报，所以 main 只在 Discord 通道传 True。
     """
 
-    def __init__(self, allowed_user_ids: set[int] = None, allow_all: bool = False):
+    def __init__(self, allowed_user_ids: set[int] = None, allow_all: bool = False,
+                 warn_if_empty: bool = True):
         self._allowed = allowed_user_ids or set()
         self._allow_all = allow_all is True
         if self._allow_all:
             log.warning("auth: allow_all=true — this bot accepts messages from ANY user")
-        elif not self._allowed:
+        elif not self._allowed and warn_if_empty:
             log.warning("auth: allowlist is empty — all users will be rejected "
                         "(set allowed users, or allow_all: true to open it)")
 

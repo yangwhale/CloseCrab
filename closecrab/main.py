@@ -722,7 +722,9 @@ def main():
     from .core.bot import BotCore
     from .utils.stt import STTEngine
 
-    auth = Auth(allowed_user_ids=cfg["allowed_user_ids"], allow_all=cfg.get("allow_all", False))
+    # 这份是 Discord 的名单：只有 Discord 通道拿它鉴权，别的通道名单空着是正常的，不打「全部拒绝」警告
+    auth = Auth(allowed_user_ids=cfg["allowed_user_ids"], allow_all=cfg.get("allow_all", False),
+                warn_if_empty=(channel_type == "discord"))
     session_mgr = SessionManager(state_dir=cfg["state_dir"])
 
     # Channel 切换检测：如果 channel 变了，清掉所有 active session 防止跨 channel resume 崩溃

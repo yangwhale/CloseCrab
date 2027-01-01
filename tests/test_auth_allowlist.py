@@ -160,3 +160,23 @@ def test_feishu_allowlist_and_allow_all():
 
 if __name__ == "__main__":
     sys.exit(pytest.main(["-q", __file__]))
+
+
+# ── 空名单警告只对 Discord 通道打（2027-01-02）──────────────────────────────
+
+def test_empty_allowlist_warns_by_default(caplog):
+    with caplog.at_level("WARNING", logger="closecrab.core.auth"):
+        Auth(set())
+    assert "allowlist is empty" in caplog.text
+
+
+def test_empty_allowlist_silent_when_channel_does_not_use_it(caplog):
+    with caplog.at_level("WARNING", logger="closecrab.core.auth"):
+        a = Auth(set(), warn_if_empty=False)
+    assert "allowlist is empty" not in caplog.text
+    assert not a.is_allowed(1)  # 只是不打警告，照样拒绝
+
+
+def test_main_only_warns_for_discord_channel():
+    src = open("closecrab/main.py", encoding="utf-8").read()
+    assert 'warn_if_empty=(channel_type == "discord")' in src
