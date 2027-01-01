@@ -70,6 +70,7 @@ def _cmdline(pid: int) -> str:
                              capture_output=True, text=True, timeout=5)
         return out.stdout.strip()
     except Exception:
+        log.debug("ps 取进程命令行失败", exc_info=True)
         return ""
 
 
@@ -154,4 +155,5 @@ def _ppid(pid: int) -> str:
                              capture_output=True, text=True, timeout=5)
         return out.stdout.strip() or "?"
     except Exception:
+        log.debug("ps 取父进程失败", exc_info=True)
         return "?"

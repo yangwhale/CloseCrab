@@ -135,6 +135,7 @@ def bot_accepts_notify(db, bot: str) -> bool:  # noqa: ANN001
         snap = db.collection("registry").document(bot).get()
         return bool(snap.exists and (snap.to_dict() or {}).get(NOTIFY_REGISTRY_KEY))
     except Exception:  # noqa: BLE001
+        log.debug("读 registry 的 notify 标记失败，按不认处理（走直发）", exc_info=True)
         return False
 
 
@@ -175,6 +176,7 @@ def handoff_to_bot(db, bot: str, sender: str, text: str, target: str, id_type: s
             snap = ref.get()
             status = (snap.to_dict() or {}).get("status") if snap.exists else None
         except Exception:  # noqa: BLE001
+            log.debug("读 notify 文档状态失败，按还在排队", exc_info=True)
             status = "pending"
         if status != "pending":
             return True

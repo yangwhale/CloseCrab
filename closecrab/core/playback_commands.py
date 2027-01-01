@@ -174,6 +174,7 @@ def _is_paused(pb) -> bool:
     try:
         return bool(pb.is_paused())
     except Exception:
+        log.debug("问播放器是否暂停失败，按没暂停算", exc_info=True)
         return False
 
 

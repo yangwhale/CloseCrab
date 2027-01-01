@@ -20,8 +20,11 @@ Business constants are read from Firestore config/global document, cached locall
 On first run, if .env is missing, interactive setup guides the user.
 """
 
+import logging
 import os
 from pathlib import Path
+
+log = logging.getLogger("closecrab.constants")
 
 # ── Bootstrap: Firestore connection ──
 
@@ -136,6 +139,7 @@ def _load_global_config() -> dict:
         doc = db.collection("config").document("global").get()
         _global_config = doc.to_dict() if doc.exists else {}
     except Exception:
+        log.warning("读 Firestore config/global 失败，沿用上次的值（首次为空）", exc_info=True)
         if _global_config is None:
             _global_config = {}
 

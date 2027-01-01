@@ -130,6 +130,7 @@ def _idf_for(idx: SessionIndex, bot_name: str, term: str, now_ts: int) -> float:
         try:
             _idf_ndocs = idx.total_docs()
         except Exception:
+            log.warning("会话召回：统计索引总条数失败，IDF 权重按 0", exc_info=True)
             _idf_ndocs = 0
     if _idf_ndocs <= 0:
         return 0.0
@@ -138,6 +139,7 @@ def _idf_for(idx: SessionIndex, bot_name: str, term: str, now_ts: int) -> float:
         try:
             df = idx.document_frequency(term)
         except Exception:
+            log.debug("会话召回：查词频失败，按 0", exc_info=True)
             df = 0
         _idf_df_cache[term] = df
     return max(0.0, math.log(_idf_ndocs / (df + 1)))
@@ -428,8 +430,9 @@ def recall_history(
                 rows = idx.search(
                     kw, days=days, user_id=user_id or None, limit=per_kw_limit,
                 )
-            except Exception as e:
-                log.debug("search(%r, user_id=%r) failed: %s", kw, user_id, e)
+            except Exception:
+                # warning 不是 debug：2026-06 起 search() 每次都 NameError，记在 debug 里半年没人发现
+                log.warning("会话召回 search(%r, user_id=%r) 失败", kw, user_id, exc_info=True)
                 rows = []
             # Backfilled rows have user_id="" (predate the user_id field).
             # If the user-filtered hit count is thin, append unfiltered
@@ -439,7 +442,7 @@ def recall_history(
                     extra = idx.search(kw, days=days, limit=per_kw_limit)
                     rows.extend(extra)
                 except Exception:
-                    pass
+                    log.warning("会话召回：不限用户的补充 search 失败", exc_info=True)
             seen_this_kw: set[int] = set()
             for r in rows:
                 rid = r.get("id")

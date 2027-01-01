@@ -44,6 +44,7 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
             ["hostname", "-I"], text=True, timeout=5
         ).strip().split()[0]
     except Exception:
+        log.debug("取本机 IP 失败，留空", exc_info=True)
         ip = ""
 
     # OS
@@ -57,7 +58,7 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
                     os_info = f"{distro}"
                     break
     except Exception:
-        pass
+        log.debug("读 /etc/os-release 失败，用内核版本", exc_info=True)
 
     # CPU
     cpu = ""
@@ -74,7 +75,7 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
         if cores_match:
             cpu += f" {cores_match.group(1)}c"
     except Exception:
-        pass
+        log.debug("lscpu 失败，CPU 留空", exc_info=True)
 
     # Memory (GB) - read from /proc/meminfo (locale-independent)
     memory_gb = 0
@@ -86,7 +87,7 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
                     memory_gb = kb // (1024 * 1024)
                     break
     except Exception:
-        pass
+        log.debug("读 /proc/meminfo 失败，内存记 0", exc_info=True)
 
     # Accelerator detection
     accel_type = "none"
@@ -123,10 +124,11 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
                     if "NVLink" in nvlink_out or accel_count > 1:
                         accel_interconnect = "NVLink"
                 except Exception:
+                    log.debug("nvidia-smi nvlink 失败，按卡数猜互联", exc_info=True)
                     if accel_count > 1:
                         accel_interconnect = "NVLink"
         except Exception:
-            pass
+            log.debug("nvidia-smi 探测 GPU 失败", exc_info=True)
 
     # TPU detection (metadata server — works on GCE TPU VMs)
     if accel_type == "none":
@@ -150,7 +152,7 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
                 accel_interconnect = "ICI"
                 accelerator = f"TPU {tpu_type}"
         except Exception:
-            pass
+            log.debug("元数据服务器探测 TPU 失败（非 GCE TPU VM 正常）", exc_info=True)
 
     # TPU detection via tpu-info (works in GKE TPU pods with tpu-info installed)
     if accel_type == "none" and shutil.which("tpu-info"):
@@ -170,7 +172,7 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
                     accelerator = f"TPU {accel_model}"
                     break
         except Exception:
-            pass
+            log.debug("tpu-info 探测 TPU 失败", exc_info=True)
 
     # Fallback: read accelerator override from bot config
     if accel_type == "none":
@@ -189,7 +191,7 @@ def _collect_machine_info(bot_name: str, cfg: dict) -> dict:
         # "2.1.88 (Claude Code)" → "2.1.88"
         cc_version = out.split()[0] if out else ""
     except Exception:
-        pass
+        log.debug("claude --version 失败，版本留空", exc_info=True)
 
     # Host alias from config
     host = cfg.get("host", bot_name)

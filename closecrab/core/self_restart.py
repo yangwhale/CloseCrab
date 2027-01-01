@@ -198,11 +198,12 @@ async def consume_marker(
         if not isinstance(info, dict):
             info = {}
     except Exception:
+        log.warning(".self_restart 读不了或不是合法 JSON，按没有留言处理", exc_info=True)
         info = {}
     try:
         marker.unlink()
     except Exception:
-        pass
+        log.warning("删 .self_restart 失败：重启后过了冷却期可能会再被消费一次", exc_info=True)
 
     async def _say(text: str) -> None:
         if notify is None:

@@ -584,7 +584,7 @@ class DSHWorker(Worker):
                 try:
                     self._notes.put_nowait({"method": "_eof"})
                 except Exception:
-                    pass
+                    log.debug("runtime 关闭时投递 _eof 失败", exc_info=True)
 
     async def _rpc(self, method: str, params: dict, timeout: float = 60) -> Optional[dict]:
         if not self._proc or not self._proc.stdin:
@@ -1002,7 +1002,7 @@ class DSHWorker(Worker):
             try:
                 self._notes.put_nowait({"method": "_interrupted"})
             except Exception:
-                pass
+                log.debug("中断时投递 _interrupted 失败", exc_info=True)
         if not self.is_alive():
             return True
         log.info("dsh interrupt: killing runtime, session id preserved for resume")
@@ -1035,7 +1035,7 @@ class DSHWorker(Worker):
             try:
                 await asyncio.wait_for(self._rpc("shutdown", {}, timeout=5), timeout=6)
             except (asyncio.TimeoutError, Exception):  # noqa: B014 - best effort
-                pass
+                log.debug("dsh shutdown RPC 失败，直接杀进程", exc_info=True)
             await self._kill_process()
         for task in (self._reader_task, self._stderr_task, self._token_task):
             if task and not task.done():
