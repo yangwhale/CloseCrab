@@ -37,6 +37,22 @@ Shai-Hulud-class supply-chain attacks typically compromise a **transitive** depe
 
 Pinning the full closure freezes a known-good snapshot. Upgrades happen explicitly via the lock workflow below.
 
+## Known vulnerabilities left in the lock (pip-audit, 2027-01-01)
+
+Fixed in this round: anyio, certifi, pyjwt, pyasn1 / pyasn1-modules, idna, multidict, pygments. Still open, and why:
+
+| Package (locked) | Fix needs | Why not bumped |
+|------------------|-----------|----------------|
+| `pillow` 12.3.0 (many critical / high) | 13.0.0 | Another tool on the bot host needs `pillow<13`. **This one matters**: Pillow decodes images users upload from the App (`closecrab/voice/app_files.py`). Resolve the host conflict, then bump |
+| `cryptography` 46.0.7 (high) | 50.0.0 | Another tool in the host's shared user site pins `cryptography==46.0.7` |
+| `starlette` 1.0.0 (high) | 1.3.1 | Same tool pins `starlette==1.0.0` |
+| `urllib3` 2.7.0 (high) | 2.8.0 | Same tool pins `urllib3==2.7.0` |
+| `json-repair` 0.59.10 (high) | 0.60.1 | `livekit-agents 1.5.16` pins `==0.59.10`; goes away with the agents upgrade above |
+| `opentelemetry-api` 1.39.1 (moderate) | 1.45.2 | `livekit-agents 1.5.16` pins `~=1.39.0` |
+| `pyjwt` 2.15.0: GHSA-gvp8-978c-rx2q (moderate) | no fix released | — |
+
+Also: `lark-oapi==1.6.0` is a **yanked** release (webhook signature regression; fix is 1.6.4). CloseCrab uses the WebSocket connection with empty encrypt key / verification token, so the regression path is not hit; bump when convenient.
+
 ## Regenerating locks without touching the live bots (preferred)
 
 `lock-deps.sh` reads versions from whatever Python it introspects (`$PYTHON`, default `python3`). On a bot machine the system Python *is* the live bots' environment, so do upgrades in a throwaway venv and point the script at it:

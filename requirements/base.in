@@ -22,6 +22,8 @@ python-dotenv
 
 # ---- Channels ----
 py-cord            # Discord
+# ↓ 下面三个只有 Discord 语音（closecrab/voice/discord_voice_sidecar.py）用，Discord 文字通道不需要。
+#   语音已停用（只走 LiveKit）；归档 Discord 语音代码时把这三行连同 lock 里的 pynacl / davey / dave.py 一起去掉。
 PyNaCl             # Discord 语音 RTP 传输层加密 (py-cord[voice] extra, 缺了语音连不上)
 davey              # Discord 语音 DAVE E2EE **收发都靠它** (py-cord[voice] extra, 缺了被 4017 拒)
                    #   2026-09-11 定案: 官方库就够了, 收发双向都由它扛。
