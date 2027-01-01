@@ -6,7 +6,7 @@ ASR、TTS 回放 —— 任何一环出问题都表现为「它没搜」。要�
 就得把这些全摘掉：**文字进**、不解码音频，只留 function calling 这一条链。
 （输出摘不掉 —— native-audio 模型拒绝 TEXT modality，见下面 1007 那段。）
 
-背景（`gemini_live_bridge.py` 里 `tools=` 那段有完整版）：
+背景（原 `gemini_live_bridge.py` 里 `tools=` 那段有完整版，该文件 2027-01-01 已删除，见 git 历史）：
   2026-09-08 试过 `types.Tool(mcp_servers=[...])` 直接把 jina 的 MCP 挂上去 ——
   **握手过、模型说话正常、但它看不见那些工具**，问它搜个东西回「我无法访问网页」。
   握手不报错 ≠ 生效。所以那条路是死的。
