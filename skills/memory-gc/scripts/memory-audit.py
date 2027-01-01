@@ -1,1 +1,1 @@
-[REDACTED]/CloseCrab/scripts/memory-audit.py
+../../../scripts/memory-audit.py
