@@ -6,11 +6,14 @@
 > 域名不响应，`bots/*.livekit.enabled` **8 个 bot 全部未开启**。
 >
 > **但别删 `closecrab/voice/livekit_io.py`** —— 死的是「房间 + 网页前端 +
-> livekit-server」这套基础设施，不是这个文件。文件里的 `CloseCrabLLM`（:580）
+> livekit-server」这套基础设施，不是这个文件。文件里的 `CloseCrabLLM`（搜 `class CloseCrabLLM`）
 > 和 `livekit.plugins.silero` 仍然承重 **Discord 全双工语音**。
 >
 > 日常语音走的是 Channel 层 STT（`closecrab/utils/stt.py`）+
-> `closecrab/voice/tts_config.py`，**不经过 LiveKit 房间**。
+> `closecrab/voice/tts_config.py`，**不经过本文这套 PoC 房间**。
+> （注：2026-12 起 App 语音改走另一套 LiveKit —— 专机上的 SFU ＋ bot 进程里的
+> `closecrab/voice/livekit_out.py`，见 `docs/stack-overview.md` 与 `infra/lk-hk/README.md`；
+> 跟本文描述的 PoC 房间模式不是一回事。）
 >
 > 保留本文是因为选型过程和 infra 操作序列仍有参考价值。**当史料读，别当 runbook 跑。**
 

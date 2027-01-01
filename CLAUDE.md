@@ -27,7 +27,7 @@ DISPATCHER PATTERN (functional-area-resolver, 借鉴 gbrain skill)
 命令速查、配置体系。详细 per-area 规则按需 lazy-load，改对应 area 代码前先读：
 
   Channel 开发     → .claude/rules/channels.md   (三平台一致性 + control_request)
-  Worker 开发      → .claude/rules/workers.md    (4 种 worker IPC/ACP/MCP/retry)
+  Worker 开发      → .claude/rules/workers.md    (7 种 worker IPC/ACP/MCP/retry)
   部署/scripts     → .claude/rules/deploy.md     (deploy.sh/run.sh/scripts)
   Skills 系统      → .claude/rules/skills.md     (SKILL.md 格式 + 命名)
   Voice 部署       → docs/voice-deploy-quickstart.md (LiveKit 一键装 + 凭据)
@@ -46,7 +46,7 @@ CloseCrab 只是其中一个；语音助手、iOS 客户端、数字人网关、
 状态巡检 `scripts/stack-check.sh [--gateway URL]`。
 
 ## 项目概述
-CloseCrab 将 Claude Code CLI 包装为多平台 AI Bot（Discord/飞书/钉钉）。每个 bot 是独立进程，通过 Unix socketpair 与 Claude CLI 通信，Firestore 存配置和日志。支持 5 种 worker（claude/gemini/openclaw/kilo/dsh），由 Firestore `bots/{name}.worker_type` 切换。
+CloseCrab 将 Claude Code CLI 包装为多平台 AI Bot（Discord/飞书/钉钉）。每个 bot 是独立进程，通过 Unix socketpair 与 Claude CLI 通信，Firestore 存配置和日志。支持 7 种 worker（claude/gemini/jetski/agy/openclaw/kilo/dsh），由 Firestore `bots/{name}.worker_type` 切换。
 
 ```
 用户消息 → Channel Adapter → UnifiedMessage → BotCore → Worker ⇄ CLI (Claude/Gemini/...)
@@ -209,7 +209,7 @@ Wiki 路径 `~/my-wiki-v2/`，在线地址由 `WIKI_URL` 配置。**主动识别
 ## 编码规范
 - **Python**: 全异步（asyncio）；日志用 `logging.getLogger("closecrab.{module}")` 不用 print；错误 log + graceful degradation，不要 silent `except:`。
 - **Channel 开发** → 必读 `.claude/rules/channels.md`（三平台同步、`_format_interactive_prompt`、ExitPlanMode/AskUserQuestion）
-- **Worker 开发** → 必读 `.claude/rules/workers.md`（4 种 worker 的 IPC/ACP/MCP/事件/retry）
+- **Worker 开发** → 必读 `.claude/rules/workers.md`（7 种 worker 的 IPC/ACP/MCP/事件/retry）
 - **Skills 系统** → 必读 `.claude/rules/skills.md`；新建 skill **必须**用 `skill-creator`，不要手动建文件
 - **新 skill 默认建在私有目录 `$PRIVATE_SKILLS_DIR`（默认 `~/private-skills`）**，不是本仓库的 `skills/`
   （`skill-creator` 不传 `--path` 就落在那里）。只有明确要公开、且内容不涉及客户、雇主内部（工具 / 主机 /

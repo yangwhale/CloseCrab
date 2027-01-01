@@ -11,9 +11,11 @@ CloseCrab 支持多种 Worker 实现，通过 Firestore `bots/{name}.worker_type
 - `openclaw` → `OpenClawWorker` — OpenClaw CLI + ACP 协议 + 外部 Gateway
 - `kilo` → `KiloWorker` — Kilo CLI `serve` + HTTP REST + SSE
 - `dsh` → `DSHWorker` — DeepSeek Harness CLI + line-framed JSON-RPC on stdio
+- `jetski` → `JetskiACPWorker` — Jetski CLI `jetski acp`，ACP 管线继承自 `GeminiACPWorker`
+- `agy` → `AgyACPWorker` — 公开版 Antigravity CLI `agy acp`，继承自 `JetskiACPWorker`
 
 `BotCore._create_worker()` 根据 `worker_type` 实例化对应 Worker
-（`closecrab/core/bot.py` 里搜 `_create_worker`，五个分支）。
+（`closecrab/core/bot.py` 里搜 `_create_worker`，七个分支）。
 
 ## ClaudeCodeWorker（claude_code.py）
 
@@ -101,93 +103,7 @@ settings.json 格式 (object):     ACP 格式 (array):
 Gemini CLI 自动读取工作目录的 `GEMINI.md`。`_write_gemini_md()` 在 worker 启动时写入 `~/GEMINI.md`。
 
 
-### 模型分级与委派：dsh 没有「主/次/快」档位，是每个消费者各自路由
-
-`agent-default-model` 只有**一个进程级默认**（README 原话："owns one
-process-wide default"）。分级不是选档位，是**给每个会调 LLM 的消费者单独配**：
-
-| 消费者 | 配置 row | 键名 | 本仓库配的档 |
-|---|---|---|---|
-| 主 agent | `agent-default-model` | `provider` / `model` | opus-5 |
-| 会话起标题 | `session-title-llm` | `provider` / `model`（两个都省略则继承主请求） | haiku-4.5 |
-| 上下文压缩摘要 | `compaction-basic` | **`summarizationProvider` / `summarizationModel`** | sonnet-5 |
-| spawn 子 agent | `tool-subagent` | `agentOptions.{provider,model,maxTokens}` | sonnet-5 |
-| fork 子 agent | `tool-subagent-fork` | 同上 | haiku-4.5 |
-
-**三个必踩的坑**（我全踩了一遍）：
-
-1. patch 整体替换 config，`session-title-llm` 的 `timeoutMs` 是必填，漏了
-   **整棵插件树加载失败** —— agent 连 bash 都没有，不是「标题功能坏了」。
-2. `compaction-basic` **不收 `provider`/`model`**，报 `unknown key "provider"`。
-   它的键叫 `summarizationProvider` / `summarizationModel`。
-3. 模型必须同时在 `llm-pi-ai` 的 `models:` 目录里声明过，否则调用时报
-   `pi-ai provider "litellm" has no configured model "..."`，
-   而模型侧看到的只是一句 `subagent run failed`。
-
-网关账本实测（一个 session 内）：opus-5 42 次、sonnet-5 4 次、haiku-4.5 2 次
-—— 三档确实分开了。
-
-### 委派工具全清单（实跑验证过 10 个）
-
-| 工具 | 行为 | 实测 |
-|---|---|---|
-| `subagent` | spawn 新会话，`backgroundMode: continuable` → 默认后台，返回 `subagentId` | ✅ 算 1..100=5050 |
-| `subagent_fork` | fork，**继承父会话已完成的轮次**，one-shot → 默认前台 | ✅ 读出父会话里的暗号 |
-| `send_message` | 给可续话的后台子 agent 追派活 | ✅ 子 agent 回 `CHILD-ALIVE` |
-| `list_agents` | 列子 agent 及状态（running / ready） | ✅ |
-| `interrupt_agent` | 打断子 agent；随后推「未完成即被停止」通知 | ✅ 截在数数中途 |
-| `ralph` | 循环直到目标达成，`maxRounds` 默认 64 | ✅ 3 轮写满 3 行 |
-| `workflow` | worker-thread 并行，走 spawn provider | ✅ 三文件并行统计 |
-| `create_goal` / `get_goal` / `update_goal` | 目标状态机（phase / revision / armed） | ✅ active→complete，revision 2 |
-
-`maxDepth` 默认 3（0 禁止委派）。同一条 assistant 消息里的兄弟委派会在
-`maxParallelToolCalls` 池里并发，结果按模型顺序提交。
-
-
-### Gemini 必须走 LiteLLM，不能直连 Vertex 的 OpenAI 兼容端点
-
-这条是 **dsh 存在的理由本身**（Claude Code 不支持 Gemini），所以值得写清楚边界。
-
-`llm-pi-ai` 插件只注册了三种 dialect：`openai-completions` / `openai-responses`
-/ `anthropic-messages`。pi-ai **库里有 `google-vertex`，插件没暴露** ——
-配了报 `no adapter registered for provider "vertex"`。
-
-于是唯一的直连选项是 Vertex 自己的 OpenAI 兼容端点
-（`.../locations/global/endpoints/openapi`，模型 id 要带 `google/` 前缀）。
-**纯对话能通，一带工具就必挂**：
-
-```
-400: Function call is missing a thought_signature in functionCall parts.
-     This is required for tools to work correctly.
-```
-
-Gemini 3.x 的工具调用要求每个 function call 回传 **thought signature**，
-而 OpenAI 的 schema 里没有这个字段的位置 —— 兼容层把它丢了，下一轮回传时
-签名缺失，Vertex 拒绝。**对 agent 场景等于不可用，不是配置能修的。**
-
-LiteLLM 能行，是因为它翻到 **Gemini 原生 API**，签名在它内部完整往返
-（响应里能看到 `provider_specific_fields.thought_signatures`）。
-
-⇒ **Gemini 一律走 `litellm/gemini-*`。** 直连要等 pi-ai 插件把
-`google-vertex` 这个原生 dialect 注册出来。
-
-Worker 侧已经准备好了那一天：`model` 支持 `provider/model` 写法（按**第一个**
-斜杠切，因为 Vertex 的 id 本身含斜杠），`_refresh_vertex_token()` 负责续期。
-**token 不能放环境变量** —— dsh 的凭据解析环境层优先且只读，放进去就再也刷不动；
-要写 `$DSH_HOME/.credentials.yaml`，那层 `watch: true` 热重载。
-
-### 内部 MCP 走私有 overlay，不进这个仓库
-
-**CloseCrab 是公开仓库。** 任何点名雇主内部工具的东西 —— server 名、指向它的
-绝对路径、它监听的端口 —— 都不能写进 `dsh-setup.sh`。
-
-`dsh-setup.sh` 只留一个钩子：存在就 source
-`$PRIVATE_SKILLS_DIR/dsh/profile-overlay.sh`（默认 `~/private-skills/dsh/`），
-由它往 `$PATCH` 追加内部 MCP 的行。公开这边看不出追加了什么。
-
-> 2026-08-17 hulk 曾把 5 个内部 MCP 的配置（含绝对路径）直接 commit 进
-> `dsh-setup.sh`。**没推出去**，但它并不知道这个仓库是公开的 —— 这是流程缺口
-> 不是它的错。让 bot 自主 commit 的仓库，公开/私有的边界必须写进它的约束里。
+> dsh 的「模型分级与委派」「委派工具全清单」「Gemini 必须走 LiteLLM」「内部 MCP 走私有 overlay」四段只在下方「DSHWorker（dsh_worker.py）」一节维护，这里不重复。
 
 ### 事件映射
 Gemini 工具名与 Claude 不同，`_TOOL_NAME_MAP` 负责映射（如 `run_shell_command` → `Bash`），确保 BotCore 和 Channel 层的进度展示一致。
@@ -274,93 +190,7 @@ OpenClaw CLI 自动读取工作目录下的 `AGENTS.md`。`_write_bootstrap_file
 - **只去标签不去内容**：模型可能将答案包在 thinking 标签中
 
 
-### 模型分级与委派：dsh 没有「主/次/快」档位，是每个消费者各自路由
-
-`agent-default-model` 只有**一个进程级默认**（README 原话："owns one
-process-wide default"）。分级不是选档位，是**给每个会调 LLM 的消费者单独配**：
-
-| 消费者 | 配置 row | 键名 | 本仓库配的档 |
-|---|---|---|---|
-| 主 agent | `agent-default-model` | `provider` / `model` | opus-5 |
-| 会话起标题 | `session-title-llm` | `provider` / `model`（两个都省略则继承主请求） | haiku-4.5 |
-| 上下文压缩摘要 | `compaction-basic` | **`summarizationProvider` / `summarizationModel`** | sonnet-5 |
-| spawn 子 agent | `tool-subagent` | `agentOptions.{provider,model,maxTokens}` | sonnet-5 |
-| fork 子 agent | `tool-subagent-fork` | 同上 | haiku-4.5 |
-
-**三个必踩的坑**（我全踩了一遍）：
-
-1. patch 整体替换 config，`session-title-llm` 的 `timeoutMs` 是必填，漏了
-   **整棵插件树加载失败** —— agent 连 bash 都没有，不是「标题功能坏了」。
-2. `compaction-basic` **不收 `provider`/`model`**，报 `unknown key "provider"`。
-   它的键叫 `summarizationProvider` / `summarizationModel`。
-3. 模型必须同时在 `llm-pi-ai` 的 `models:` 目录里声明过，否则调用时报
-   `pi-ai provider "litellm" has no configured model "..."`，
-   而模型侧看到的只是一句 `subagent run failed`。
-
-网关账本实测（一个 session 内）：opus-5 42 次、sonnet-5 4 次、haiku-4.5 2 次
-—— 三档确实分开了。
-
-### 委派工具全清单（实跑验证过 10 个）
-
-| 工具 | 行为 | 实测 |
-|---|---|---|
-| `subagent` | spawn 新会话，`backgroundMode: continuable` → 默认后台，返回 `subagentId` | ✅ 算 1..100=5050 |
-| `subagent_fork` | fork，**继承父会话已完成的轮次**，one-shot → 默认前台 | ✅ 读出父会话里的暗号 |
-| `send_message` | 给可续话的后台子 agent 追派活 | ✅ 子 agent 回 `CHILD-ALIVE` |
-| `list_agents` | 列子 agent 及状态（running / ready） | ✅ |
-| `interrupt_agent` | 打断子 agent；随后推「未完成即被停止」通知 | ✅ 截在数数中途 |
-| `ralph` | 循环直到目标达成，`maxRounds` 默认 64 | ✅ 3 轮写满 3 行 |
-| `workflow` | worker-thread 并行，走 spawn provider | ✅ 三文件并行统计 |
-| `create_goal` / `get_goal` / `update_goal` | 目标状态机（phase / revision / armed） | ✅ active→complete，revision 2 |
-
-`maxDepth` 默认 3（0 禁止委派）。同一条 assistant 消息里的兄弟委派会在
-`maxParallelToolCalls` 池里并发，结果按模型顺序提交。
-
-
-### Gemini 必须走 LiteLLM，不能直连 Vertex 的 OpenAI 兼容端点
-
-这条是 **dsh 存在的理由本身**（Claude Code 不支持 Gemini），所以值得写清楚边界。
-
-`llm-pi-ai` 插件只注册了三种 dialect：`openai-completions` / `openai-responses`
-/ `anthropic-messages`。pi-ai **库里有 `google-vertex`，插件没暴露** ——
-配了报 `no adapter registered for provider "vertex"`。
-
-于是唯一的直连选项是 Vertex 自己的 OpenAI 兼容端点
-（`.../locations/global/endpoints/openapi`，模型 id 要带 `google/` 前缀）。
-**纯对话能通，一带工具就必挂**：
-
-```
-400: Function call is missing a thought_signature in functionCall parts.
-     This is required for tools to work correctly.
-```
-
-Gemini 3.x 的工具调用要求每个 function call 回传 **thought signature**，
-而 OpenAI 的 schema 里没有这个字段的位置 —— 兼容层把它丢了，下一轮回传时
-签名缺失，Vertex 拒绝。**对 agent 场景等于不可用，不是配置能修的。**
-
-LiteLLM 能行，是因为它翻到 **Gemini 原生 API**，签名在它内部完整往返
-（响应里能看到 `provider_specific_fields.thought_signatures`）。
-
-⇒ **Gemini 一律走 `litellm/gemini-*`。** 直连要等 pi-ai 插件把
-`google-vertex` 这个原生 dialect 注册出来。
-
-Worker 侧已经准备好了那一天：`model` 支持 `provider/model` 写法（按**第一个**
-斜杠切，因为 Vertex 的 id 本身含斜杠），`_refresh_vertex_token()` 负责续期。
-**token 不能放环境变量** —— dsh 的凭据解析环境层优先且只读，放进去就再也刷不动；
-要写 `$DSH_HOME/.credentials.yaml`，那层 `watch: true` 热重载。
-
-### 内部 MCP 走私有 overlay，不进这个仓库
-
-**CloseCrab 是公开仓库。** 任何点名雇主内部工具的东西 —— server 名、指向它的
-绝对路径、它监听的端口 —— 都不能写进 `dsh-setup.sh`。
-
-`dsh-setup.sh` 只留一个钩子：存在就 source
-`$PRIVATE_SKILLS_DIR/dsh/profile-overlay.sh`（默认 `~/private-skills/dsh/`），
-由它往 `$PATCH` 追加内部 MCP 的行。公开这边看不出追加了什么。
-
-> 2026-08-17 hulk 曾把 5 个内部 MCP 的配置（含绝对路径）直接 commit 进
-> `dsh-setup.sh`。**没推出去**，但它并不知道这个仓库是公开的 —— 这是流程缺口
-> 不是它的错。让 bot 自主 commit 的仓库，公开/私有的边界必须写进它的约束里。
+> dsh 的「模型分级与委派」「委派工具全清单」「Gemini 必须走 LiteLLM」「内部 MCP 走私有 overlay」四段只在下方「DSHWorker（dsh_worker.py）」一节维护，这里不重复。
 
 ### 事件映射
 `_map_tool_kind()` 根据 ACP 事件的 `kind` 字段（execute/read/write/edit/search/list/function）映射为 Claude Code 风格的工具名。`_TOOL_NAME_MAP` 处理 `function` 类型的细粒度映射。

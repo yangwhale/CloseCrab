@@ -75,7 +75,7 @@ deploy.sh 第 11 步自动配置 OpenClaw（如已安装）：
 - 用 `envsubst` 从 `config/openclaw-models.json` 模板生成 `~/.openclaw/agents/main/agent/models.json`
 - 已有配置不覆盖（与 Gemini CLI 行为一致）
 - 模板中 `${GEMINI_API_KEY}` 和 `${ANTHROPIC_VERTEX_PROJECT_ID}` 由 envsubst 替换
-- 新增 MCP：编辑 `config/openclaw.json`，支持 stdio 类型（command+args）和 SSE 类型（url-based，通过 mcp-proxy）
+- 新增 MCP：编辑 `config/openclaw.json`，支持 stdio 类型（command+args）和 SSE 类型（url-based）。原来那套 SSE 聚合代理 mcp-proxy 已于 2026-08-14 退役，别再往模板里加指向它的 url
 
 ## Kilo CLI 部署
 deploy.sh 第 12 步（`deploy.sh:1192-1232`）安装配置 Kilo CLI：
