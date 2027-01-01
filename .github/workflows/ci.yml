@@ -49,6 +49,9 @@ jobs:
       - name: pytest
         env:
           PYTEST_ADDOPTS: "--timeout=300"
+          # constants.py 导入时要求有这两个变量；CI 不连 Firestore，给占位值（demo- 前缀保证不指向真实项目）
+          FIRESTORE_PROJECT: demo-closecrab-ci
+          FIRESTORE_DATABASE: "(default)"
         run: python3 -m pytest -q
 
   lint:
