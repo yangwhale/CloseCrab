@@ -1,8 +1,6 @@
 # CloseCrab Hub 测试环境 —— cc-hub-test 上的 /etc/caddy/Caddyfile
 # 由 infra/hub-test/install.sh 渲染。和主线（cc-tw / hk-jmp 的 Caddy）毫无关系。
-{
-    email chris@higcp.com
-}
+# ACME 账号邮箱可省略（Caddy 照样申请证书）；需要到期提醒就在这里加全局 { email <you@your-domain> }
 
 __DOMAIN__ {
     encode gzip

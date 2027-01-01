@@ -96,7 +96,7 @@ Every bot has a four-layer persistent memory that survives restarts, runtime swi
 |---|---|---|
 | **① MEMORY.md** | Bot identity + user preferences + topic index (~200-line hard limit) | Auto-injected into every conversation's system prompt |
 | **② memory/*.md** | 100+ topic files: `feedback_*` lessons learned · `project_*` long-running notes · `user_*` preferences · `reference_*` references | Read on demand |
-| **③ shared/*.md** | Team infrastructure docs, gcsfuse-mounted from `gs://[REDACTED]-asia/memory/shared/` | Real-time shared across bots |
+| **③ shared/*.md** | Team infrastructure docs, gcsfuse-mounted from `gs://<your-bucket>/memory/shared/` | Real-time shared across bots |
 | **④ OpenClaw sqlite vector index** | Scans all `.md` on startup, exposes `memory_search` MCP tool | OpenClaw runtime bonus (other workers use Read+Grep) |
 
 **Auto-write**: agents proactively persist user / feedback / project / reference-level information they discover mid-conversation — inspired by the [Karpathy LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) philosophy of **knowledge compilation rather than retrieval**.

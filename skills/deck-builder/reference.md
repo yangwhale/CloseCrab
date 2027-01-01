@@ -72,7 +72,7 @@ request body goes to the gateway with `GEMINI_API_KEY` instead of Vertex + gclou
 ```python
 import os,json,base64,subprocess,time,urllib.request
 GATEWAY=os.environ.get("GOOGLE_GEMINI_BASE_URL","").rstrip("/")
-PROJECT="[REDACTED]"   # Vertex only: same project as Drive calls; change only if you lack access
+PROJECT=os.environ.get("GOOGLE_CLOUD_PROJECT","")   # Vertex only: same project as Drive calls (<your-project>)
 MODEL="gemini-3.1-flash-image"
 if GATEWAY:
     URL=f"{GATEWAY}/v1beta/models/{MODEL}:generateContent"

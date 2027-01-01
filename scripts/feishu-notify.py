@@ -45,8 +45,9 @@ DEFAULT_BOT = os.environ.get("BOT_NAME") or ""
 
 
 def _db():
-    from google.cloud import firestore
-    return firestore.Client(project="[REDACTED]", database="closecrab")
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from closecrab.utils.gcp_env import firestore_client
+    return firestore_client()
 
 
 def _load_bot(bot: str) -> dict:

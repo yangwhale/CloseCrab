@@ -73,7 +73,7 @@ bash $SKILL_DIR/batch_process.sh /tmp/math-video 1 25
 
 ```bash
 gcloud storage cp videos/q01_explanation.mp4 \
-  gs://[REDACTED]-asia/cc-pages/assets/video-name.mp4
+  gs://$GCS_BUCKET/cc-pages/assets/video-name.mp4
 ```
 
 URL: `https://cc.higcp.com/assets/video-name.mp4`

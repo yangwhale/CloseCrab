@@ -42,8 +42,12 @@ import sys, os
 from google.cloud import storage
 
 html_path, voice_dir, prefix, html_name = sys.argv[1:5]
-client = storage.Client(project='[REDACTED]')
-bucket = client.bucket('[REDACTED]-asia')
+project = os.environ.get('GOOGLE_CLOUD_PROJECT') or os.environ.get('FIRESTORE_PROJECT')
+bucket_name = os.environ.get('GCS_BUCKET', '').removeprefix('gs://').rstrip('/')
+if not bucket_name:
+    sys.exit('GCS_BUCKET is not set')
+client = storage.Client(project=project)
+bucket = client.bucket(bucket_name)
 
 # Upload HTML
 blob = bucket.blob(f'cc-pages/{prefix}/{html_name}')

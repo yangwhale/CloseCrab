@@ -159,20 +159,21 @@ def main():
             f.write(img_bytes)
 
         # Upload via gcloud to ensure correct Content-Type and bypass gcsfuse delay
-        gcs_dest = f"gs://{os.environ.get('GCS_BUCKET', '[REDACTED]-asia')}/cc-pages/assets/imagen/{filename}"
-        try:
-            subprocess.run([
-                "gcloud", "storage", "cp", tmp_path, gcs_dest,
-                "--content-type=image/png"
-            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            # Also write to local gcsfuse mount to keep it in sync locally
-            with open(filepath, "wb") as f:
-                f.write(img_bytes)
-        except subprocess.CalledProcessError as e:
-            print(f"Warning: Failed to upload to GCS: {e}", file=sys.stderr)
-            # Fallback to just local write
-            with open(filepath, "wb") as f:
-                f.write(img_bytes)
+        bucket = os.environ.get("GCS_BUCKET", "").strip().removeprefix("gs://").rstrip("/")
+        if not bucket:
+            print("Warning: GCS_BUCKET is not set; writing to the local mount only", file=sys.stderr)
+        else:
+            gcs_dest = f"gs://{bucket}/cc-pages/assets/imagen/{filename}"
+            try:
+                subprocess.run([
+                    "gcloud", "storage", "cp", tmp_path, gcs_dest,
+                    "--content-type=image/png"
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except subprocess.CalledProcessError as e:
+                print(f"Warning: Failed to upload to GCS: {e}", file=sys.stderr)
+        # Local gcsfuse mount: keeps it in sync locally, or is the fallback
+        with open(filepath, "wb") as f:
+            f.write(img_bytes)
 
         url = f"{base_url}/{filename}"
         print(url)

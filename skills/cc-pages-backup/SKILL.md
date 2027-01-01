@@ -35,7 +35,7 @@ trigger: 用户说"备份 CC Pages"、"sync pages"、"backup pages" 时触发
 
 ## 依赖
 
-- gcsfuse mount 在 `[REDACTED]/cc-pages-new`（挂载 `[REDACTED]-asia` bucket 的 `cc-pages` 子目录）
+- gcsfuse mount 在 `~/cc-pages-new`（`CC_PAGES_MOUNT` 可改；挂载 `$GCS_BUCKET` 的 `cc-pages` 子目录）
 - 如果 mount 不在，脚本会报错并给出重新挂载命令
 
 ## 备份目标

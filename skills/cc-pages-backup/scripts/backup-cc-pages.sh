@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-MOUNT="[REDACTED]/cc-pages-new"
+MOUNT="${CC_PAGES_MOUNT:-$HOME/cc-pages-new}"
 BACKUP_DIR="$HOME/my-private/cc-pages-backup"
 REPO_DIR="$HOME/my-private"
 DRY_RUN=""
@@ -14,7 +14,7 @@ DRY_RUN=""
 # 1. Check mount
 if ! mountpoint -q "$MOUNT" 2>/dev/null; then
   echo "ERROR: gcsfuse mount not active at $MOUNT"
-  echo "Run: gcsfuse --implicit-dirs --only-dir=cc-pages --uid=$(id -u) --gid=$(id -g) --file-mode=0666 --dir-mode=0777 [REDACTED]-asia $MOUNT"
+  echo "Run: gcsfuse --implicit-dirs --only-dir=cc-pages --uid=$(id -u) --gid=$(id -g) --file-mode=0666 --dir-mode=0777 ${GCS_BUCKET:-<your-bucket>} $MOUNT"
   exit 1
 fi
 

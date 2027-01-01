@@ -1,0 +1,159 @@
+"""One place to resolve GCP identifiers (project / database / bucket).
+
+This repo is public, so no real project, database or bucket name is written
+in code. Every value comes from the machine:
+
+  1. the process environment (``FIRESTORE_PROJECT`` ...)
+  2. the bootstrap ``.env`` written by deploy.sh (``KEY=VALUE`` or
+     ``export KEY=VALUE`` lines). Looked up at ``$CLOSECRAB_ENV_FILE``,
+     then the repo root, then ``~/CloseCrab/.env``
+  3. for ``gcs_bucket()`` only: Firestore ``config/global.gcs_bucket``
+
+If none of them has it, a ``RuntimeError`` says which variable to set.
+
+Importing this module has no side effects (no Firestore client, no prompt),
+so scripts and skills can use it freely. Shell scripts can call it as
+
+    python3 -m closecrab.utils.gcp_env firestore_project
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from pathlib import Path
+
+log = logging.getLogger("closecrab.gcp_env")
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _env_file_candidates() -> list[Path]:
+    out = []
+    explicit = os.environ.get("CLOSECRAB_ENV_FILE")
+    if explicit:
+        out.append(Path(explicit).expanduser())
+    out.append(_REPO_ROOT / ".env")
+    out.append(Path.home() / "CloseCrab" / ".env")
+    return out
+
+
+def _read_env_file() -> dict[str, str]:
+    """Parse the first existing .env candidate. Never raises."""
+    for path in _env_file_candidates():
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        values: dict[str, str] = {}
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].lstrip()
+            key, sep, value = line.partition("=")
+            if not sep:
+                continue
+            key = key.strip()
+            if key:
+                values[key] = value.strip().strip("'\"")
+        return values
+    return {}
+
+
+def lookup(*names: str) -> str:
+    """First non-empty value among ``names`` in env, then in .env. '' if none."""
+    for name in names:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
+    file_vals = _read_env_file()
+    for name in names:
+        val = file_vals.get(name, "").strip()
+        if val:
+            return val
+    return ""
+
+
+def require(*names: str, what: str = "") -> str:
+    val = lookup(*names)
+    if val:
+        return val
+    label = what or names[0]
+    raise RuntimeError(
+        f"{label} is not configured: set {' or '.join(names)} in the environment "
+        f"or in the CloseCrab .env file"
+    )
+
+
+def firestore_project() -> str:
+    return require("FIRESTORE_PROJECT", what="Firestore project")
+
+
+def firestore_database() -> str:
+    return require("FIRESTORE_DATABASE", what="Firestore database")
+
+
+def vertex_project() -> str:
+    """GCP project for Vertex AI calls (Claude on Vertex, Gemini, TTS ...)."""
+    return require(
+        "ANTHROPIC_VERTEX_PROJECT_ID", "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_VERTEX_PROJECT", "GCLOUD_PROJECT",
+        what="Vertex AI project",
+    )
+
+
+def firestore_client(database: str | None = None):
+    """Firestore client for the main (or a named) database."""
+    from google.cloud import firestore
+    return firestore.Client(project=firestore_project(),
+                            database=database or firestore_database())
+
+
+def gcs_bucket() -> str:
+    """Bucket name without ``gs://``. Env/.env first, then config/global."""
+    val = lookup("GCS_BUCKET")
+    if not val:
+        try:
+            doc = firestore_client().collection("config").document("global").get()
+            val = ((doc.to_dict() or {}).get("gcs_bucket") or "") if doc.exists else ""
+        except Exception as e:  # noqa: BLE001 - fall through to the clear error
+            log.warning("config/global.gcs_bucket lookup failed: %s", e)
+            val = ""
+    val = val.strip()
+    if val.startswith("gs://"):
+        val = val[len("gs://"):]
+    val = val.rstrip("/")
+    if not val:
+        raise RuntimeError(
+            "GCS bucket is not configured: set GCS_BUCKET in the environment or "
+            "the CloseCrab .env file, or gcs_bucket in Firestore config/global"
+        )
+    return val
+
+
+_CLI = {
+    "firestore_project": firestore_project,
+    "firestore_database": firestore_database,
+    "vertex_project": vertex_project,
+    "gcs_bucket": gcs_bucket,
+}
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1 or argv[0] not in _CLI:
+        print(f"usage: python3 -m closecrab.utils.gcp_env {{{'|'.join(_CLI)}}}",
+              file=sys.stderr)
+        return 2
+    try:
+        print(_CLI[argv[0]]())
+    except RuntimeError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

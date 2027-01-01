@@ -8,10 +8,12 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-VM=cc-hub-test
-PROJECT=[REDACTED]
-ZONE=asia-east2-c
-SSH=(gcloud compute ssh "[REDACTED]$VM" --project "$PROJECT" --zone "$ZONE" --internal-ip --quiet)
+VM="${HUB_TEST_VM:-cc-hub-test}"
+# 项目不写死（公开仓库）：HUB_TEST_PROJECT，缺省跟 Firestore 同一个项目
+source "$REPO/scripts/gcp-env.sh"
+PROJECT="${HUB_TEST_PROJECT:-$(gcp_env firestore_project)}" || exit 1
+ZONE="${HUB_TEST_ZONE:-asia-east2-c}"
+SSH=(gcloud compute ssh "$USER@$VM" --project "$PROJECT" --zone "$ZONE" --internal-ip --quiet)
 SCP=(gcloud compute scp --project "$PROJECT" --zone "$ZONE" --internal-ip --quiet)
 
 TMP="$(mktemp -d)"; chmod 700 "$TMP"; trap 'rm -rf "$TMP"' EXIT
@@ -43,7 +45,7 @@ chmod 600 "$TMP"/*
 # 2. 推文件（livekit-server 二进制直接用本机这份，版本跟主线一致）
 cp "$HERE"/token_server.py "$HERE"/*.service "$TMP"/
 cp /usr/local/bin/livekit-server "$TMP"/
-"${SCP[@]}" "$TMP"/* "[REDACTED]$VM:/tmp/" >/dev/null
+"${SCP[@]}" "$TMP"/* "$USER@$VM:/tmp/" >/dev/null
 
 # 3. 远端安装
 "${SSH[@]}" --command 'sudo bash -s' <<'EOF'

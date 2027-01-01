@@ -93,7 +93,7 @@ In the hero section, add a global `<div class="voice-overview">` listing all seg
 ### Step 7: Deploy
 
 Run `scripts/deploy-multimodal-doc.sh <html_path> <voice_dir> [--public]`. It:
-- Defaults to IAP-only (`gs://[REDACTED]-asia/cc-pages/pages/` and `pages/voice/`)
+- Defaults to IAP-only (`gs://$GCS_BUCKET/cc-pages/pages/` and `pages/voice/`)
 - With `--public`: uploads to `assets/` instead
 - Uses google-cloud-storage Python SDK (bypasses gcloud's CAA wall on cc-tw)
 - Verifies URLs after upload

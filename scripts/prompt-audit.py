@@ -153,8 +153,8 @@ def size_gbrain_index(bot_name: str = "default") -> dict:
     导致审计连续四天虚报 5K —— 报告里写着一段根本没注入的东西。
     """
     try:
-        from google.cloud import firestore
-        db = firestore.Client(project="[REDACTED]", database="closecrab")
+        from closecrab.utils.gcp_env import firestore_client
+        db = firestore_client()
         cfg = (db.collection("bots").document(bot_name).get().to_dict() or {})
         gi = cfg.get("gbrain_index") or {}
         if not gi.get("enabled"):

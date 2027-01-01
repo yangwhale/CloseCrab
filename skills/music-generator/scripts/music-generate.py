@@ -14,7 +14,8 @@ MODELS = {
     "pro": "lyria-3-pro-preview",
 }
 
-GCS_BUCKET = f"gs://{os.environ.get('GCS_BUCKET', '[REDACTED]-asia')}/cc-pages/assets/music"
+_BUCKET = os.environ.get("GCS_BUCKET", "").strip().removeprefix("gs://").rstrip("/")
+GCS_BUCKET = f"gs://{_BUCKET}/cc-pages/assets/music" if _BUCKET else ""
 
 
 def build_prompt(base_prompt, style=None, key=None, tempo=None, vocal=False):
@@ -103,18 +104,19 @@ def save_and_publish(audio_bytes, output_name, ext="mp3"):
         f.write(audio_bytes)
 
     mime_type = "audio/mpeg" if ext == "mp3" else f"audio/{ext}"
-    gcs_dest = f"{GCS_BUCKET}/{filename}"
-    try:
-        subprocess.run(
-            ["gcloud", "storage", "cp", tmp_path, gcs_dest, f"--content-type={mime_type}"],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-        with open(filepath, "wb") as f:
-            f.write(audio_bytes)
-    except subprocess.CalledProcessError as e:
-        print(f"Warning: GCS upload failed: {e}", file=sys.stderr)
-        with open(filepath, "wb") as f:
-            f.write(audio_bytes)
+    if not GCS_BUCKET:
+        print("Warning: GCS_BUCKET is not set; writing to the local mount only", file=sys.stderr)
+    else:
+        try:
+            subprocess.run(
+                ["gcloud", "storage", "cp", tmp_path, f"{GCS_BUCKET}/{filename}",
+                 f"--content-type={mime_type}"],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError as e:
+            print(f"Warning: GCS upload failed: {e}", file=sys.stderr)
+    with open(filepath, "wb") as f:
+        f.write(audio_bytes)
 
     url = f"{url_prefix}/assets/music/{filename}"
     size_kb = len(audio_bytes) / 1024

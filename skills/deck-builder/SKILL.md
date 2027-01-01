@@ -116,9 +116,9 @@ re-render beats trying to get it perfect blind.
    `drive`(write) creates/updates both Slides and Docs; `presentations`(write)
    is for any Slides-API edits; `cloud-platform` covers Vertex (Nano Banana) and
    Slides/Docs API reads.
-2. **Project** defaults to `[REDACTED]` for both Drive calls
-   (`X_GOOG_USER_PROJECT` in `gslides.py`) and Nano Banana (Vertex `PROJECT` in
-   `reference.md`). If you can access that project, change nothing; else set yours.
+2. **Project**: set `GOOGLE_CLOUD_PROJECT` to `<your-project>`. It is used as the
+   quota project for Drive calls (`X_GOOG_USER_PROJECT` in `gslides.py`) and as the
+   Vertex project for Nano Banana (`PROJECT` in `reference.md`). There is no default.
 3. `pip install python-pptx pillow matplotlib`; have `libreoffice` + `poppler`
    (`pdftoppm`, `pdfinfo`) on PATH for the render loop.
 

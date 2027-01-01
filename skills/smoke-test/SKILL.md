@@ -112,8 +112,10 @@ description: CloseCrab bot 部署/重启后健康检查。当用户说"体检"�
 #!/usr/bin/env bash
 set -u
 token=$(timeout 5 python3 -c "
-from google.cloud import firestore
-db = firestore.Client(project='[REDACTED]', database='closecrab')
+import os, sys
+sys.path.insert(0, os.path.expanduser('~/CloseCrab'))
+from closecrab.utils.gcp_env import firestore_client
+db = firestore_client()
 d = db.collection('bots').document('$BOT').get().to_dict() or {}
 print((d.get('discord') or {}).get('token','')[:10])
 " 2>/dev/null)

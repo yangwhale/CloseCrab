@@ -297,8 +297,9 @@ def transcribe(wav: str, engines: list, model: str, api_key: str) -> list:
 
 class Sender:
     def __init__(self, bot: str, to: str | None):
-        from google.cloud import firestore
-        db = firestore.Client(project="[REDACTED]", database="closecrab")
+        _repo_on_path()
+        from closecrab.utils.gcp_env import firestore_client
+        db = firestore_client()
         doc = db.collection("bots").document(bot).get()
         if not doc.exists:
             sys.exit(f"bot {bot} not found")
