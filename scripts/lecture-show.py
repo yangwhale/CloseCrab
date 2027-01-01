@@ -45,7 +45,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import socket
+import struct
+import subprocess
 import sys
+import tempfile
+import time
 
 OUT_DIR = os.path.expanduser("~/.cache/closecrab/lecture-show")
 ROWS_MAX, COLS_MAX = 12, 6
@@ -54,9 +60,13 @@ VIEW_W = 1000           # CSS px；×2 设备像素比
 
 
 def _soup(path: str):  # noqa: ANN202
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, FeatureNotFound
     with open(path, encoding="utf-8") as f:
-        soup = BeautifulSoup(f.read(), "lxml")
+        raw = f.read()
+    try:
+        soup = BeautifulSoup(raw, "lxml")
+    except FeatureNotFound:
+        soup = BeautifulSoup(raw, "html.parser")
     for sup in soup.find_all("sup"):         # 2<sup>20</sup> → 2^20（引用角标 sup.ref 不动，图注里另外删掉）
         if "ref" not in (sup.get("class") or []):
             sup.insert(0, "^")
@@ -220,8 +230,240 @@ figure .capmore, figure .sub, figure sup, figure details, figure .figsrc { displ
 """
 
 
+_ISOLATE_JS = """([sel, idx, w]) => {
+    const f = sel ? document.querySelector(sel) : document.querySelectorAll('figure')[idx];
+    if (!f) return null;
+    const box = document.createElement('div');
+    box.id = '__lshow';
+    box.style.cssText = `width:${w}px;padding:20px;background:#fff;box-sizing:border-box`;
+    const c = f.cloneNode(true);
+    c.style.cssText += ';margin:0;width:auto;max-width:none;transform:none;position:static;background:#fff';
+    box.appendChild(c);
+    document.body.innerHTML = '';
+    document.body.style.cssText = 'margin:0;padding:0;background:#fff';
+    document.body.className = document.body.className;
+    document.body.appendChild(box);
+    const r = box.getBoundingClientRect();
+    return {x: r.x, y: r.y, width: r.width, height: r.height};
+}"""
+
+
+def _find_chrome() -> str:
+    for p in (
+        os.environ.get("LECTURE_SHOW_CHROME", ""),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        shutil.which("google-chrome") or "",
+        shutil.which("chromium") or "",
+        shutil.which("chromium-browser") or "",
+    ):
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    raise SystemExit("找不到 playwright 也找不到本机 Chrome，无法截 figure 图")
+
+
+class _CDPClient:
+    """仅靠标准库实现的本地回环 WebSocket 客户端，用于无 playwright 时的离线 CDP 截图。"""
+
+    def __init__(self, port: int, ws_path: str, timeout: float = 30.0):
+        self._sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        self._buf = bytearray()
+        self._id = 0
+        self._events: list[dict] = []
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (
+            f"GET {ws_path} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+        self._sock.sendall(req)
+        while b"\r\n\r\n" not in self._buf:
+            chunk = self._sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("CDP WebSocket handshake closed")
+            self._buf.extend(chunk)
+        head, rest = self._buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise RuntimeError(f"CDP handshake failed: {head[:120]!r}")
+        self._buf = bytearray(rest)
+
+    def _read_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self._sock.recv(max(4096, n - len(self._buf)))
+            if not chunk:
+                raise RuntimeError("CDP WebSocket closed unexpectedly")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def _send_text(self, text: str) -> None:
+        payload = text.encode("utf-8")
+        mask = os.urandom(4)
+        header = bytearray([0x81])
+        n = len(payload)
+        if n < 126:
+            header.append(0x80 | n)
+        elif n < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", n))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", n))
+        header.extend(mask)
+        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        self._sock.sendall(bytes(header) + masked)
+
+    def _recv_msg(self) -> dict:
+        chunks: list[bytes] = []
+        while True:
+            b0, b1 = self._read_exact(2)
+            fin, op = (b0 & 0x80) != 0, b0 & 0x0F
+            masked, ln = (b1 & 0x80) != 0, b1 & 0x7F
+            if ln == 126:
+                ln = struct.unpack("!H", self._read_exact(2))[0]
+            elif ln == 127:
+                ln = struct.unpack("!Q", self._read_exact(8))[0]
+            mkey = self._read_exact(4) if masked else b""
+            data = self._read_exact(ln)
+            if masked:
+                data = bytes(b ^ mkey[i & 3] for i, b in enumerate(data))
+            if op == 0x8:
+                raise RuntimeError("CDP WebSocket closed by peer")
+            if op == 0x9:
+                continue
+            if op in (0x0, 0x1, 0x2):
+                chunks.append(data)
+                if fin:
+                    return json.loads(b"".join(chunks).decode("utf-8"))
+
+    def call(self, method: str, params: dict | None = None, session_id: str | None = None) -> dict:
+        self._id += 1
+        cid = self._id
+        msg: dict = {"id": cid, "method": method, "params": params or {}}
+        if session_id:
+            msg["sessionId"] = session_id
+        self._send_text(json.dumps(msg))
+        while True:
+            rec = self._recv_msg()
+            if rec.get("id") == cid:
+                if "error" in rec:
+                    raise RuntimeError(f"CDP {method} failed: {rec['error']}")
+                return rec.get("result") or {}
+            self._events.append(rec)
+
+    def wait_event(self, method: str, session_id: str, timeout: float = 30.0) -> None:
+        for i, ev in enumerate(self._events):
+            if ev.get("method") == method and ev.get("sessionId") == session_id:
+                del self._events[i]
+                return
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rec = self._recv_msg()
+            if rec.get("method") == method and rec.get("sessionId") == session_id:
+                return
+            self._events.append(rec)
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def _shot_figure_cdp(html_path: str, fid: str, idx: int) -> bytes:
+    """无 playwright 时直接调本机 Chrome 无头离线截图。"""
+    chrome = _find_chrome()
+    url = "file://" + os.path.abspath(html_path)
+    tmpdir = tempfile.mkdtemp(prefix="lshow-", dir="/tmp")
+    proc = None
+    cdp = None
+    try:
+        env = os.environ.copy()
+        env["TMPDIR"] = "/tmp"
+        proc = subprocess.Popen(
+            [
+                chrome,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--remote-debugging-port=0",
+                f"--user-data-dir={tmpdir}",
+                "--host-resolver-rules=MAP * ~NOTFOUND",
+                f"--window-size={VIEW_W},900",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+        port_file = os.path.join(tmpdir, "DevToolsActivePort")
+        for _ in range(100):
+            if os.path.isfile(port_file) and os.path.getsize(port_file) > 0:
+                break
+            if proc.poll() is not None:
+                raise RuntimeError(f"Chrome headless exited early: {proc.returncode}")
+            time.sleep(0.1)
+        with open(port_file, encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip()]
+        port, ws_path = int(lines[0]), lines[1]
+        cdp = _CDPClient(port, ws_path)
+        tid = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        sid = cdp.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        cdp.call("Page.enable", {}, sid)
+        cdp.call("Network.enable", {}, sid)
+        cdp.call("Network.setBlockedURLs", {"urls": ["http://*", "https://*"]}, sid)
+        cdp.call("Emulation.setDeviceMetricsOverride", {
+            "width": VIEW_W, "height": 900, "deviceScaleFactor": 2, "mobile": False,
+        }, sid)
+        cdp.call("Emulation.setEmulatedMedia", {
+            "features": [{"name": "prefers-color-scheme", "value": "light"}],
+        }, sid)
+        cdp.call("Page.navigate", {"url": url}, sid)
+        cdp.wait_event("Page.loadEventFired", sid, timeout=60.0)
+        sel = f"figure[id='{fid}']" if not fid.startswith("figure-") else ""
+        js = (
+            f"(() => {{"
+            f"const s = document.createElement('style'); s.textContent = {json.dumps(_SHOT_CSS)};"
+            f"document.head.appendChild(s);"
+            f"return ({_ISOLATE_JS})({json.dumps([sel, idx, VIEW_W - 40])});"
+            f"}})()"
+        )
+        res = cdp.call("Runtime.evaluate", {"expression": js, "returnByValue": True}, sid)
+        rect = (res.get("result") or {}).get("value")
+        if not rect:
+            raise SystemExit(f"页面里找不到 {fid}")
+        time.sleep(0.3)
+        shot = cdp.call("Page.captureScreenshot", {
+            "format": "png",
+            "captureBeyondViewport": True,
+            "clip": {
+                "x": rect["x"], "y": rect["y"],
+                "width": rect["width"], "height": rect["height"],
+                "scale": 1,
+            },
+        }, sid)
+        return base64.b64decode(shot["data"])
+    finally:
+        if cdp is not None:
+            cdp.close()
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def _shot_figure(html_path: str, fid: str, idx: int) -> bytes:
-    from playwright.sync_api import sync_playwright
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return _shot_figure_cdp(html_path, fid, idx)
     url = "file://" + os.path.abspath(html_path)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, args=["--disable-gpu", "--no-first-run"])
@@ -241,21 +483,7 @@ def _shot_figure(html_path: str, fid: str, idx: int) -> bytes:
             # 把这个 figure 单独拎出来放进一个白底、定宽的容器（页面原来的版式 —— 侧栏、加宽图的负边距、
             # 动画格子 —— 会把元素截歪），样式表原样保留
             sel = f"figure[id='{fid}']" if not fid.startswith("figure-") else ""
-            ok = page.evaluate("""([sel, idx, w]) => {
-                const f = sel ? document.querySelector(sel) : document.querySelectorAll('figure')[idx];
-                if (!f) return false;
-                const box = document.createElement('div');
-                box.id = '__lshow';
-                box.style.cssText = `width:${w}px;padding:20px;background:#fff;box-sizing:border-box`;
-                const c = f.cloneNode(true);
-                c.style.cssText += ';margin:0;width:auto;max-width:none;transform:none;position:static;background:#fff';
-                box.appendChild(c);
-                document.body.innerHTML = '';
-                document.body.style.cssText = 'margin:0;padding:0;background:#fff';
-                document.body.className = document.body.className;
-                document.body.appendChild(box);
-                return true;
-            }""", [sel, idx, VIEW_W - 40])
+            ok = page.evaluate(_ISOLATE_JS, [sel, idx, VIEW_W - 40])
             if not ok:
                 raise SystemExit(f"页面里找不到 {fid}")
             page.wait_for_timeout(300)

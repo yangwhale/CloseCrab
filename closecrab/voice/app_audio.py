@@ -76,6 +76,8 @@ KINDS = ("voice", "reply")
 
 #: clip id / fid 只许字母数字下划线连字符（跟 `_REPLY_AUDIO_FID_RE`、sidecar `_FID_RE` 同一条），顺带防路径穿越。
 REF_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")
+#: 房间名（单级目录名）：允许中文等 Unicode，禁路径分隔符、控制字符及点开头。
+ROOM_RE = re.compile(r"^[^/\\\x00-\x1f\x7f.][^/\\\x00-\x1f\x7f]{0,63}$")
 
 VOICE_ROOT = os.path.expanduser("~/.closecrab/app-voice")
 KEEP_MAX = 2000
@@ -111,7 +113,7 @@ def configure(room: str) -> None:
 
 def _voice_dir(room: Optional[str] = None, root: Optional[str] = None) -> Optional[str]:
     room = room or _room_name
-    if not room or not REF_RE.match(room):
+    if not room or not ROOM_RE.match(room):
         return None
     return os.path.join(root or VOICE_ROOT, room)
 

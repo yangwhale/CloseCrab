@@ -71,8 +71,10 @@ KINDS = ("image", "file")
 VARIANTS = ("thumb", "full")
 ACK_STATUSES = ("ok", "too_big", "bad_sender", "failed")
 
-#: att id / cid / 房间名：跟 `app_audio.REF_RE` 同一条。
+#: att id / cid：跟 `app_audio.REF_RE` 同一条。
 REF_RE = re.compile(r"^[0-9a-zA-Z_-]{1,64}$")
+#: 房间名（落盘为单级目录名）：允许中文等 Unicode，禁路径分隔符、控制字符及点开头防穿越。
+ROOM_RE = re.compile(r"^[^/\\\x00-\x1f\x7f.][^/\\\x00-\x1f\x7f]{0,63}$")
 
 FILES_ROOT = os.path.expanduser("~/.closecrab/app-files")
 KEEP_DAYS = 30
@@ -119,7 +121,7 @@ except Exception:  # noqa: BLE001
 def configure(room: str, *, start_pruner: bool = True) -> None:
     """LiveKit 通道连上房间时调：附件存到哪个房间的目录（跟影子同一个房间名），顺手裁一次。"""
     global _room_name, _pruner
-    _room_name = room if (room and REF_RE.match(room)) else None
+    _room_name = room if (room and ROOM_RE.match(room)) else None
     if not start_pruner or _room_name is None:
         return
     with _lock:
@@ -145,7 +147,7 @@ def room_name() -> Optional[str]:
     try:
         from . import app_chat_shadow
         s = app_chat_shadow.get()
-        if s is not None and REF_RE.match(s.room or ""):
+        if s is not None and ROOM_RE.match(s.room or ""):
             return s.room
     except Exception:  # noqa: BLE001
         pass
@@ -181,7 +183,7 @@ def sanitize_name(name: str, fallback: str = "file") -> str:
 
 def _room_dir(room: Optional[str] = None, root: Optional[str] = None) -> Optional[str]:
     room = room or room_name()
-    if not room or not REF_RE.match(room):
+    if not room or not ROOM_RE.match(room):
         return None
     return os.path.join(root or FILES_ROOT, room)
 

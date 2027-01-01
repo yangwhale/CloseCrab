@@ -318,3 +318,12 @@ def test_contract_doc_has_cc_audio():
     doc = open("docs/livekit-cross-end-contract.md", encoding="utf-8").read()
     assert "`cc.audio`" in doc
     assert "kind" in doc and "expired" in doc
+
+
+def test_unicode_room_name_allowed_and_traversal_rejected(store):
+    A.configure("中文房间")
+    dst = A.save_voice(CLIP, _src(store))
+    assert dst and os.path.dirname(dst) == os.path.join(str(store / "voice"), "中文房间")
+    assert A.find_voice(CLIP) == dst
+    for bad in ("../etc", "..", ".hidden", "a/b", "a\\b", "x\ny", "长" * 65):
+        assert A._voice_dir(bad) is None

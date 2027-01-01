@@ -105,7 +105,17 @@ def test_video(tool, tmp_path):
     assert parsed.files[0].att_id == aid and parsed.files[0].ok
 
 
-@pytest.mark.skipif(importlib.util.find_spec("playwright") is None, reason="没装 playwright")
+def _has_screenshot_backend() -> bool:
+    if importlib.util.find_spec("playwright") is not None:
+        return True
+    try:
+        _tool()._find_chrome()
+        return True
+    except SystemExit:
+        return False
+
+
+@pytest.mark.skipif(not _has_screenshot_backend(), reason="没装 playwright 且找不到本机 Chrome")
 def test_figure_screenshot_offline(tool, tmp_path):
     out, _ = tool.show(_book(tmp_path), "fig-a")
     path = re.search(r">([^<]+\.png)</send-file>", out).group(1)
@@ -117,6 +127,40 @@ def test_figure_screenshot_offline(tool, tmp_path):
     d = _card(out)["data"]
     assert d["title"] == "图 1 · 一、先算账" and d["caption"] == "先看蓝块。"
     assert _urls(out) == [d["src"]]
+
+
+def test_soup_falls_back_to_html_parser(tool, tmp_path, monkeypatch):
+    import bs4
+    real_bs = bs4.BeautifulSoup
+    seen = []
+
+    class FakeBS(real_bs):
+        def __new__(cls, markup, parser, *a, **kw):
+            seen.append(parser)
+            if parser == "lxml":
+                raise bs4.FeatureNotFound("lxml unavailable")
+            return real_bs(markup, parser, *a, **kw)
+
+    monkeypatch.setattr(bs4, "BeautifulSoup", FakeBS)
+    els = tool._elements(tool._soup(_book(tmp_path)))
+    assert seen == ["lxml", "html.parser"]
+    assert [e["id"] for e in els] == ["fig-a", "tbl-1", "anim-b"]
+
+
+def test_shot_figure_falls_back_to_cdp_when_playwright_missing(tool, tmp_path, monkeypatch):
+    import builtins
+    real_import = builtins.__import__
+
+    def no_pw(name, *a, **kw):
+        if name == "playwright" or name.startswith("playwright."):
+            raise ImportError("no playwright")
+        return real_import(name, *a, **kw)
+
+    called = []
+    monkeypatch.setattr(builtins, "__import__", no_pw)
+    monkeypatch.setattr(tool, "_shot_figure_cdp", lambda p, f, i: (called.append((p, f, i)) or b"\x89PNGfake"))
+    assert tool._shot_figure(_book(tmp_path), "fig-a", 0) == b"\x89PNGfake"
+    assert len(called) == 1 and called[0][1:] == ("fig-a", 0)
 
 
 def _book2(tmp_path) -> str:

@@ -782,3 +782,17 @@ def test_contract_doc_registers_new_interfaces():
     for name in ("cc.file.up", "cc.file.ack", "cc.post", "cc.file.get", "cc.line.atts", "`cc.file`", "ccf-",
                  "<send-file>", "atts"):
         assert name in doc, name
+
+
+def test_unicode_room_name_allowed_and_traversal_rejected(store):
+    AF.configure("中文房间", start_pruner=False)
+    assert AF.room_name() == "中文房间"
+    p = store / "hello.png"
+    p.write_bytes(_jpeg(300, 200))
+    m = AF.import_file(str(p), src="bot")
+    found = AF.find_meta(m["id"]) if m else None
+    assert found is not None and "/中文房间/" in AF.model_path(found)
+    for bad in ("../etc", "..", ".hidden", "a/b", "a\\b", "x\ny", "长" * 65):
+        assert AF._room_dir(bad) is None
+        AF.configure(bad, start_pruner=False)
+        assert AF._room_name is None
