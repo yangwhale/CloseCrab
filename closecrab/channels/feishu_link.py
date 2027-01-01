@@ -14,11 +14,11 @@
 
 """`feishu_link` 开关：只切掉「真正连飞书」的那一小块（Chris 12-30）。
 
-飞书通道对象（`FeishuChannel`）同时扛着主事件循环、BotCore 会话、LiveKit / App 语音、
+主通道对象（`HostChannel`，原名 `FeishuChannel`，见 channels/host.py）同时扛着主事件循环、BotCore 会话、LiveKit / App 语音、
 卡片、通知分发。关掉飞书时这些都要照常跑，只切两样：
 
-1. **收**：不建 `lark_ws.Client`、不起 `feishu-ws` 线程（`FeishuChannel.run`）。
-2. **发**：`FeishuChannel._client` 换成本模块的 `FeishuLinkOffClient`。它不持有真 lark client，
+1. **收**：不建 `lark_ws.Client`、不起 `feishu-ws` 线程（`HostChannel.run`）。
+2. **发**：`HostChannel._client` 换成本模块的 `FeishuLinkOffClient`。它不持有真 lark client，
    **根本没有网络能力**；任何 `client.im.v1.<资源>.<方法>(req)` / `client.request(req)` 都在这里结束：
    - 写（create / reply / patch / update / delete / 上传 file・image / reaction …）→
      「成功但跳过」：`success()` 为真，`data.message_id` 等是占位串，调用方当发成功了往下走。

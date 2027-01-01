@@ -585,7 +585,7 @@ def _make_ask_tool(bot: str):
         if not task:
             return "任务内容是空的，没法转交。"
         # sender 写 `<bot>-voice` 而不是 bot 自己：一来 bot 收到自己发的消息很怪，
-        # 二来这个后缀是飞书端切语音模式的唯一判据（feishu.py 搜 _VOICE_SENDER_SUFFIX）。
+        # 二来这个后缀是飞书端切语音模式的唯一判据（CloseCrab channels/host.py 搜 _VOICE_SENDER_SUFFIX）。
         env = dict(os.environ, BOT_NAME=f"{bot}-voice")
         try:
             proc = await asyncio.create_subprocess_exec(

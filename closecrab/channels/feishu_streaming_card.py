@@ -9,7 +9,7 @@
 SDK。第二阶段需要：
 1. ClaudeCodeWorker / OpenClawWorker 暴露 on_text_chunk(delta, full) 回调
 2. BotCore.handle_message 把 msg.metadata['on_text_chunk'] 透传给 worker.send
-3. FeishuChannel 在 _handle_message_async 创建 StreamingCardBuffer 实例 + flush
+3. HostChannel（主通道）在 _handle_message_async 创建 StreamingCardBuffer 实例 + flush
    回调（调用 _async_patch_card 真正刷新飞书卡片）
 
 为什么先做 PoC 模块：完整链路改 4 个文件 + 联调 PatchCard QPS 限制需要 1-2 天，

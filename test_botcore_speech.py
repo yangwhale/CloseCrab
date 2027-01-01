@@ -362,7 +362,7 @@ def test_finish_reply_mirrors_only_when_not_on_player():
 # ── 5. 飞书不再调 Voice Client 的说话入口 ──────────────────────────────
 
 def test_feishu_does_not_call_voice_client_speak():
-    src = open("closecrab/channels/feishu.py", encoding="utf-8").read()
+    src = open("closecrab/channels/host.py", encoding="utf-8").read()
     code = re.sub(r'"""(?:.|\n)*?"""', "", src)
     code = "\n".join(line.split("#", 1)[0] for line in code.splitlines())
     for bad in (".say(", ".say_route(", "hint_allowed(", "stream_speak_text", "has_listener("):
@@ -390,9 +390,9 @@ def test_keep_tagged_paragraphs():
 
 
 def test_feishu_display_helpers_are_the_same_functions():
-    from closecrab.channels.feishu import FeishuChannel
-    assert FeishuChannel._extract_voice_summary is S.extract_voice_summary
-    assert FeishuChannel._extract_voice_file is S.extract_voice_file
+    from closecrab.channels.host import HostChannel
+    assert HostChannel._extract_voice_summary is S.extract_voice_summary
+    assert HostChannel._extract_voice_file is S.extract_voice_file
 
 
 def test_voice_client_live_listeners(monkeypatch):

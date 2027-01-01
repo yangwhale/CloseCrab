@@ -197,7 +197,7 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 按住说话的转写 `ccv-<clip id>`（side user，source voice，`voice_ref` ＝ clip id）。
 
 **inbox 回合对所有通道对等显示（2026-12-10）。** bot 之间的 Firestore inbox 现在仍由主通道收
-（飞书 `_on_inbox_message_impl`、Discord `_on_inbox_message`），但每一处「往主通道显示」的地方都同时调
+（主通道 host `_on_inbox_message_impl`、Discord `_on_inbox_message`），但每一处「往主通道显示」的地方都同时调
 `BotCore.broadcast_external(kind, text, source, …)`，由 BotCore 扇给会话挂着的其他通道
 （`Channel.show_external`；LiveKit 覆盖它、把 origin 带进影子）：收到的指令 → `incoming`，
 最终回复 → `reply`（播放器收下的由 `ccr-` 推，不重复；**2027-01-01 起别的 bot 派来的那一轮不再进播放器**，回复总是这样发一行 `ccm-`），进度 / 回执 → `notice`。
@@ -208,9 +208,14 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 `RoomOptions(text_input=False)` 关掉了，由 bot 进程里的 **LiveKit 通道**
 （`closecrab/channels/livekit.py`，挂在 `livekit_out` 那条房间连接上）接收，交给 BotCore，
 落到**主人的会话**（头部 `[from: CloseCrab App]`）。BotCore 先同步给其他通道显示
-（飞书私聊里一行 `📱 CloseCrab：…`），飞书在时由飞书照它自己的私聊流程跑这一轮
-（回复卡片、语音双推，跟 12-09 之前逐字一样）。
-2026-12-09 起不再借飞书：主通道不是飞书（或主人还没跟 bot 私聊过）时 BotCore 自己跑，回复经 `lk.transcription` 回到 App。
+（飞书私聊里一行 `📱 CloseCrab：…`），主通道 host 在时由它照私聊流程跑这一轮（`host_turn`；
+回复卡片、语音双推，跟 12-09 之前逐字一样）。
+2026-12-09 起不再借飞书：主通道不是 host（或主人还没跟 bot 私聊过）时 BotCore 自己跑，回复经 `lk.transcription` 回到 App。
+
+> **主通道改名（2027-01-01）**：所有 bot 共用的那套主处理流程原名 feishu（`channels/feishu.py` / `FeishuChannel`），
+> 现名 **host**（`channels/host.py` / `HostChannel`，中文「主通道」）。`active_channel: feishu` 和旧配置段
+> `channels.feishu` 仍兼容（`channels.host` 优先，见 `utils/host_config.py`）；真正连飞书那部分仍由 `feishu_link` 开关管。
+> 本文里「飞书私聊 / 飞书卡片 / 飞书回显」说的是飞书这个平台本身，不是主通道。
 
 - 只收 token 服务给人签的 identity `voice_assistant_user_<小写 UUID>`
   （`livekit-frontend` 的 `app/api/token/route.ts`）。**那边改规则这边 `_APP_IDENTITY_RE`

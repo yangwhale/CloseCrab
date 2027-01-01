@@ -286,7 +286,7 @@ def test_session_owner_logic():
 
 
 def test_inject_synthetic_text_has_source_param():
-    src = open("closecrab/channels/feishu.py", encoding="utf-8").read()
+    src = open("closecrab/channels/host.py", encoding="utf-8").read()
     m = re.search(r"async def inject_synthetic_text\(self, open_id: str, chat_id: str, text: str,\s*"
                   r"source: str = \"zello-stt\", voice: bool = False(?:, app_line: str = \"\")?\):", src)
     assert m, "inject_synthetic_text 要带 source 参数，默认 zello-stt（Zello 调用方不改）"

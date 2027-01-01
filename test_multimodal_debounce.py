@@ -5,7 +5,7 @@ import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from closecrab.channels.feishu import FeishuChannel
+from closecrab.channels.host import HostChannel
 from closecrab.utils.inbound_debouncer import InboundDebouncer
 
 
@@ -43,7 +43,7 @@ class MockP2Data:
 
 
 def test_should_debounce_multimodal_types():
-    channel = FeishuChannel.__new__(FeishuChannel)
+    channel = HostChannel.__new__(HostChannel)
     
     # Text
     t_msg = MockP2Data("m1", "c1", "u1", "text", json.dumps({"text": "hello"}))
@@ -85,7 +85,7 @@ def test_should_debounce_multimodal_types():
 def test_multimodal_aggregation_debouncer_flow():
     async def run():
         flushes = []
-        channel = FeishuChannel.__new__(FeishuChannel)
+        channel = HostChannel.__new__(HostChannel)
         channel._app_id = "test_app"
         
         d = InboundDebouncer(
@@ -131,7 +131,7 @@ def test_multimodal_aggregation_debouncer_flow():
 
 def test_parse_single_message_content():
     async def run():
-        channel = FeishuChannel.__new__(FeishuChannel)
+        channel = HostChannel.__new__(HostChannel)
         from closecrab.core.bot import BotCore
         core = MagicMock(_worker_type="dsh", _backbone_model="gemini-3-pro")
         core.supports_native_audio = BotCore.supports_native_audio.__get__(core)

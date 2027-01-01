@@ -74,13 +74,16 @@ def has_table(text: str) -> bool:
 def build_message(text: str, *, card: bool = False, plain: bool = False) -> tuple[str, str]:
     """→ `(msg_type, content)`。纯文本消息里飞书不渲染 markdown，含表格就走 bot 回复同款卡片。"""
     if (card or has_table(text)) and not plain:
-        from ..channels.feishu import FeishuChannel
-        return "interactive", json.dumps(FeishuChannel._build_reply_card(text), ensure_ascii=False)
+        from ..channels.host import HostChannel
+        return "interactive", json.dumps(HostChannel._build_reply_card(text), ensure_ascii=False)
     return "text", json.dumps({"text": text}, ensure_ascii=False)
 
 
 def default_target(cfg: dict) -> str:
-    """没给 --to 时发给谁：`channels.feishu.voice_mode_users[0]`（跟脚本原来一样）。没有返回空串。"""
+    """没给 --to 时发给谁：主通道配置段的 `voice_mode_users[0]`（跟脚本原来一样）。没有返回空串。
+
+    `cfg` 是主通道那一段（`channels.host`，没有就是旧的 `channels.feishu`，见 utils/host_config.py）。
+    """
     users = (cfg or {}).get("voice_mode_users") or []
     return users[0] if users else ""
 

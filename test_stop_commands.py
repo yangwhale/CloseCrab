@@ -123,9 +123,9 @@ class FakeInbox:
 
 
 def _feishu(core):
-    from closecrab.channels.feishu import FeishuChannel
+    from closecrab.channels.host import HostChannel
 
-    ch = FeishuChannel.__new__(FeishuChannel)
+    ch = HostChannel.__new__(HostChannel)
     ch._core = core
     ch._bot_name = "jarvis"
     ch._inbox = FakeInbox()

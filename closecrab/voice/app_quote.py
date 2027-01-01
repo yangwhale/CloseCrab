@@ -25,7 +25,7 @@
     echo_line        飞书回显的第二行「「引用 Jarvis：…」」（R16）
     is_control_body  用户自己的正文是不是急停词 / 播放口令 / 文本命令（R11：这种情况引用整个不带）
 
-格式跟飞书引用回复（`feishu.py` 里 `[引用消息]\\n> …\\n\\n正文`）同一个套路，所有 worker 都认识。
+格式跟飞书引用回复（`host.py` 里 `[引用消息]\\n> …\\n\\n正文`）同一个套路，所有 worker 都认识。
 """
 
 from __future__ import annotations
@@ -264,9 +264,9 @@ def is_control_body(text: str) -> bool:
         if first in _BOTCORE_COMMANDS:
             return True
         try:
-            from ..channels.feishu import _TEXT_COMMANDS
+            from ..channels.host import _TEXT_COMMANDS
             return first in _TEXT_COMMANDS
         except Exception:  # noqa: BLE001
-            log.debug("读不到飞书文本命令表，按 / 开头判", exc_info=True)
+            log.debug("读不到主通道文本命令表，按 / 开头判", exc_info=True)
             return len(first) > 1 and "/" not in first[1:]
     return False

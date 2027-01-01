@@ -6,7 +6,7 @@ Usage:
 
 Examples:
     get-bot-secret.py jarvis channels.discord.token
-    get-bot-secret.py hulk channels.feishu.app_id
+    get-bot-secret.py hulk channels.host.app_id      # 主通道；没迁移的老 bot 是 channels.feishu.app_id
     get-bot-secret.py jarvis email.user
 
 Output: prints the value to stdout (no trailing newline for shell capture).

@@ -44,7 +44,10 @@ def _get_feishu_token(db=None):
         sys.exit(1)
 
     cfg = doc.to_dict()
-    feishu_cfg = (cfg.get("channels") or {}).get("feishu") or {}
+    # 主通道配置：channels.host（2027-01-01 起的新名）优先，没有再读旧的 channels.feishu。
+    # 不 import closecrab（skill 可能单独部署），规则跟 closecrab/utils/host_config.py 一致
+    _chs = cfg.get("channels") or {}
+    feishu_cfg = _chs.get("host") if isinstance(_chs.get("host"), dict) and _chs.get("host") else (_chs.get("feishu") or {})
     app_id = feishu_cfg.get("app_id")
     app_secret = feishu_cfg.get("app_secret")
 

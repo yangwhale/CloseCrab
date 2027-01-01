@@ -18,7 +18,7 @@ Firestore database: configured via FIRESTORE_PROJECT / FIRESTORE_DATABASE
 Collection: bots/{bot_name}
 
 Document structure:
-    active_channel: str         # "discord" | "feishu" | "lark" | "dingtalk"
+    active_channel: str         # "discord" | "host" | "feishu"（host 旧名）| "lark" | "dingtalk" | "web"
     model: str
     claude_bin: str
     work_dir: str
@@ -31,7 +31,11 @@ Document structure:
             token: str
             auto_respond_channels: list[str]
             log_channel_id: str
-        feishu:
+        host:                   # 主通道（原名 feishu，2027-01-01 改名）
+            app_id: str
+            app_secret: str
+            allowed_open_ids, voice_mode_users, auto_respond_chats, log_chat_id ...
+        feishu:                 # 旧名。没有 channels.host 时读这一段（见 utils/host_config.py）
             app_id: str
             app_secret: str
         lark:
@@ -55,6 +59,7 @@ import shutil
 from google.cloud import firestore
 
 from ..constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
+from .host_config import HOST_CHANNEL_TYPE, host_config_section, is_host_channel
 
 log = logging.getLogger(__name__)
 
@@ -89,13 +94,27 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
     data = doc.to_dict() or {}
     active_channel = data.get("active_channel", "discord")
     channels = data.get("channels", {})
-    channel_cfg = channels.get(active_channel, {})
+    # 主通道：active_channel 认 "host" 和旧名 "feishu"，走同一条路；配置段 channels.host 优先、
+    # 没有再读 channels.feishu（整段选一处，回写也写这一段）。内部 channel 标记仍是 "feishu"，
+    # 见 utils/host_config.HOST_CHANNEL_TYPE。
+    host_section = None
+    channel = active_channel
+    if is_host_channel(active_channel):
+        host_section = host_config_section(channels)
+        channel = HOST_CHANNEL_TYPE
+        channel_cfg = channels.get(host_section, {})
+    else:
+        channel_cfg = channels.get(active_channel, {})
 
     # Build config dict compatible with existing _resolve_config
     cfg = {
         "name": bot_name,
         "description": data.get("description", ""),
-        "channel": active_channel,
+        "channel": channel,
+        # 原样的 active_channel（"host" / "feishu" / …），只给日志和排障看
+        "active_channel": active_channel,
+        # 主通道配置读自哪一段："host" / "feishu"；非主通道为 None。HostChannel 回写用它
+        "host_section": host_section,
         "model": data.get("model", "claude-opus-4-7@default"),
         "claude_bin": _resolve_claude_bin(data.get("claude_bin", "")),
         "work_dir": data.get("work_dir", "~/"),
@@ -130,7 +149,7 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
         cfg["token"] = channel_cfg.get("token", "")
         cfg["auto_respond_channels"] = channel_cfg.get("auto_respond_channels", [])
         cfg["log_channel_id"] = channel_cfg.get("log_channel_id", "")
-    elif active_channel == "feishu":
+    elif is_host_channel(active_channel):
         cfg["app_id"] = channel_cfg.get("app_id", "")
         cfg["app_secret"] = channel_cfg.get("app_secret", "")
         cfg["allowed_open_ids"] = channel_cfg.get("allowed_open_ids", [])
@@ -154,5 +173,9 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
         cfg["web_host"] = channel_cfg.get("host", "127.0.0.1")
         cfg["web_port"] = channel_cfg.get("port", 8800)
 
-    log.info(f"Loaded config for '{bot_name}' from Firestore (channel={active_channel})")
+    if host_section:
+        log.info(f"Loaded config for '{bot_name}' from Firestore "
+                 f"(active_channel={active_channel}, host section=channels.{host_section})")
+    else:
+        log.info(f"Loaded config for '{bot_name}' from Firestore (channel={active_channel})")
     return cfg

@@ -23,15 +23,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from closecrab.channels.feishu import FeishuChannel, _TaskState  # noqa: E402
+from closecrab.channels.host import HostChannel, _TaskState  # noqa: E402
 
 
 # ---------------------------------------------------------------------
-# 公共 fixture: 造一个不连 Firestore / lark 的 FeishuChannel 实例
+# 公共 fixture: 造一个不连 Firestore / lark 的 HostChannel 实例
 # ---------------------------------------------------------------------
-def make_channel() -> FeishuChannel:
+def make_channel() -> HostChannel:
     """直接 __new__ 跳过 __init__, 手工填 attributes (避开 lark.Client 初始化)."""
-    ch = FeishuChannel.__new__(FeishuChannel)
+    ch = HostChannel.__new__(HostChannel)
     # 必备 attributes (按 _on_inbox_message + handlers 访问的字段)
     ch._bot_name = "jarvis"
     ch._inbox = MagicMock()  # 同步 API, 我们关心 mark_done 是否被调
@@ -265,14 +265,14 @@ async def run_all() -> int:
     # 重跑乱序 scenario, 拿 _build_task_aggregation_markdown 的输入参数验证
     res_oo2 = await scenario_happy_path(out_of_order=True)
     # 取 task 对象从 registry, 用真 _build_task_aggregation_markdown 渲染
-    from closecrab.channels.feishu import FeishuChannel
+    from closecrab.channels.host import HostChannel
     ch = res_oo2["channel"]
     task = ch._task_registry.get("abcd1234")
     if task is None:
         _check("T9. task 应该在 registry 里", False, "registry 没找到 abcd1234")
         fail += 1
     else:
-        md = FeishuChannel._build_task_aggregation_markdown(
+        md = HostChannel._build_task_aggregation_markdown(
             ch, task, done_text="测试结论", done_label="done",
         )
         # 5 个 label 应该按 1, 2, 3, 4, 5 顺序出现

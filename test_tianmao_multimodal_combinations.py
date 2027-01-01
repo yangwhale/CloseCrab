@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-from closecrab.channels.feishu import FeishuChannel
+from closecrab.channels.host import HostChannel
 from closecrab.utils.inbound_debouncer import InboundDebouncer
 
 
@@ -47,7 +47,7 @@ class MockP2Data:
 
 async def run_combination_test(name, messages_with_delays, expected_flushes_count, expected_content_checks):
     print(f"\n================ Running Test: {name} ================")
-    channel = FeishuChannel.__new__(FeishuChannel)
+    channel = HostChannel.__new__(HostChannel)
     channel._app_id = "test_app"
     channel._bot_open_id = "bot_tianmao"
     channel._core = MagicMock(_worker_type="dsh")

@@ -31,7 +31,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.channels import feishu as F  # noqa: E402
+from closecrab.channels import host as F  # noqa: E402
 from closecrab.channels import livekit as L  # noqa: E402
 from closecrab.channels.base import Channel  # noqa: E402
 from closecrab.core.auth import Auth  # noqa: E402
@@ -162,16 +162,16 @@ class FakeInbox:
         self.sent.append((to, text))
 
 
-class InboxFeishu(F.FeishuChannel):
+class InboxFeishu(F.HostChannel):
     def __init__(self, core, loop):
         self.out = []
-        orig = F.FeishuChannel._load_voice_mode_users
-        F.FeishuChannel._load_voice_mode_users = lambda self: set()
+        orig = F.HostChannel._load_voice_mode_users
+        F.HostChannel._load_voice_mode_users = lambda self: set()
         try:
             super().__init__(app_id="a", app_secret="b", core=core, allowed_open_ids={OWNER},
                              state_dir=tempfile.mkdtemp(), stt_engine=FakeSTT(), bot_name="jarvis")
         finally:
-            F.FeishuChannel._load_voice_mode_users = orig
+            F.HostChannel._load_voice_mode_users = orig
         self._user_chats = {OWNER: CHAT}
         self._ready, self._bot_open_id, self._loop = True, "ou_bot", loop
         self._inbox = FakeInbox()

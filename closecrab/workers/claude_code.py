@@ -1348,7 +1348,7 @@ class ClaudeCodeWorker(Worker):
         u["total_context_tokens"] = total_ctx
         u["context_window"] = 1_000_000  # Opus 4.6 / 4.7 + Sonnet 4.6 on Vertex AI
         u["usage_pct"] = round(total_ctx / 1_000_000 * 100, 1) if total_ctx else 0
-        # 飞书卡片显示用这个 (feishu.py:4638 优先 session_model fallback backbone_model).
+        # 飞书卡片显示用这个 (host.py 里搜 session_model: 优先 session_model fallback backbone_model).
         # 真实 model 来自 stream-JSON assistant message; 第一个 assistant turn
         # 完成前为 None, channel 层会 fallback backbone_model.
         if self._actual_model:

@@ -69,9 +69,9 @@ class _Reached(Exception):
 
 
 def _feishu(core):
-    from closecrab.channels.feishu import FeishuChannel
+    from closecrab.channels.host import HostChannel
 
-    ch = FeishuChannel.__new__(FeishuChannel)
+    ch = HostChannel.__new__(HostChannel)
     ch._core = core
     ch._bot_name = "jarvis"
     ch._app_id = "app"
@@ -110,7 +110,7 @@ def _feishu(core):
             obj._trap_fired = True
             obj.reached.append(obj._cur_text)
             raise _Reached()
-    ch.__class__ = type("TrapFeishu", (FeishuChannel,), {"_log_buffer": _LogTrap()})
+    ch.__class__ = type("TrapFeishu", (HostChannel,), {"_log_buffer": _LogTrap()})
     return ch
 
 
@@ -120,7 +120,7 @@ def _inject(ch, text, voice=False):
     ch._trap_fired = False
     ch._build_error_card = lambda **kw: None
     ch._reply_card = lambda *a, **kw: None
-    lg = logging.getLogger("closecrab.channels.feishu")
+    lg = logging.getLogger("closecrab.channels.host")
     old = lg.disabled
     lg.disabled = True   # 陷阱那一下会被总 except 记一条 error，别刷屏
     try:
@@ -215,7 +215,7 @@ def test_stop_then_command():
 
 def test_team_msg_header_not_stripped():
     """bot 间 team 消息不剥头：带头的「停」照旧不触发（这条路原来就不该急停）。"""
-    from closecrab.channels import feishu as fs
+    from closecrab.channels import host as fs
     ok, _ = fs._extract_stop_and_rest(APP_TEXT + "停")
     assert ok is False
 

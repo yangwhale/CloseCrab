@@ -8,9 +8,11 @@
 
 写四份（全在 `(default)` 库）：
 
-- `bots/<名字>`：worker_type=agy、`active_channel: feishu`（跟其他 bot 同一套共用流程，`feishu_link: off` 不连飞书；
-  飞书凭据只是占位）、`channels.livekit.enabled=true`、TTS 音色、听写引擎。
-  **不拷任何凭据**，也没有 feishu / discord 段；`feishu_link: off` 兜底。
+- `bots/<名字>`：worker_type=agy、`active_channel: host`＋`channels.host`（主通道，跟其他 bot 同一套共用流程，
+  `feishu_link: off` 不连飞书；飞书凭据只是占位）、`channels.livekit.enabled=true`、TTS 音色、听写引擎。
+  **不拷任何凭据**，也没有 discord 段；`feishu_link: off` 兜底。
+  主通道原名 feishu（2027-01-01 改名）：按旧名种过的本地 bot（`active_channel: feishu`＋`channels.feishu`）
+  会被改成 host，`channels.feishu` 整段复制到 `channels.host`（旧段不删，运行中改过的语音模式名单等原样带过去）。
 - `config/livekit`：url / api_key / allowed_rooms（api_secret 不在这里，走环境变量）。
 - `config/global`：bot 真会读的几项（TTS 默认音色、Vertex 项目）。
 - `rooms/<名字>`：房间名单（线上在独立库 `livekit`，本地放进 `(default)`，集合名不冲突）。
@@ -70,13 +72,13 @@ def bot_doc(name: str, *, display_name: str, model: str, voice: str) -> dict:
         "local": True,
         "worker_type": "agy",
         "model": model,
-        # 跟其他 bot 一样以「飞书」那套共用处理流程为主通道（Chris 2027-01-01 17:50：别人啥样它就啥样）。
+        # 跟其他 bot 一样走主通道（host，原名 feishu）那套共用处理流程（Chris 2027-01-01 17:50：别人啥样它就啥样）。
         # feishu_link=off ⇒ 不连飞书、飞书出站全跳过；App 进来的消息经 host_turn 走同一条处理路径，
         # 打字也按 voice_mode_users 回语音。app_id / app_secret 只是占位，本地从不调飞书。
-        "active_channel": "feishu",
+        "active_channel": "host",
         "channels": {
             "livekit": {"enabled": True},
-            "feishu": {
+            "host": {
                 "app_id": "cli_local_placeholder",
                 "app_secret": "local-placeholder",
                 "allowed_open_ids": [LOCAL_OWNER],
@@ -105,6 +107,15 @@ def seed(db, *, name: str, room: str, display_name: str, model: str, voice: str,
     ref = db.collection("bots").document(name)
     snap = ref.get()
     want = bot_doc(name, display_name=display_name, model=model, voice=voice)
+    if snap.exists:
+        # 按旧名种过的本地 bot：先把 channels.feishu 整段复制到 channels.host（旧段不删），
+        # 再补缺 —— 否则 _fill_missing 会塞一段占位的 host，把运行中改过的语音模式名单等盖掉
+        cur = snap.to_dict() or {}
+        chs = cur.get("channels") or {}
+        if cur.get("local") and isinstance(chs.get("feishu"), dict) and chs["feishu"] and not chs.get("host"):
+            ref.update({"channels.host": chs["feishu"]})
+            done.append(f"bots/{name}: channels.feishu → channels.host（复制，旧段保留）")
+            snap = ref.get()
     if not snap.exists:
         ref.set(want)
         done.append(f"bots/{name}: 新建")
@@ -115,12 +126,13 @@ def seed(db, *, name: str, room: str, display_name: str, model: str, voice: str,
             done.append(f"bots/{name}: 补字段 {sorted(missing)}")
         else:
             done.append(f"bots/{name}: 已齐")
-    # 老的本地 bot（主通道曾是 headless livekit）迁到飞书共用流程：_fill_missing 不改已有字段，这里显式改一次
+    # 老的本地 bot 迁到主通道：主通道曾是 headless livekit，或按旧名写的 feishu。
+    # _fill_missing 不改已有字段，这里显式改一次
     cur = (ref.get().to_dict() or {})
-    if cur.get("local") and cur.get("active_channel") == "livekit":
-        ref.update({"active_channel": "feishu"})
-        done.append(f"bots/{name}: active_channel livekit → feishu")
-    # 主人会话（飞书通道从 bot 状态目录读 user_chats.json）
+    if cur.get("local") and cur.get("active_channel") in ("livekit", "feishu"):
+        ref.update({"active_channel": "host"})
+        done.append(f"bots/{name}: active_channel {cur.get('active_channel')} → host")
+    # 主人会话（主通道从 bot 状态目录读 user_chats.json）
     import json, os
     state = Path(os.path.expanduser(f"~/.claude/closecrab/{name}"))
     state.mkdir(parents=True, exist_ok=True)

@@ -352,7 +352,7 @@ def test_snapshot_carries_labels():
 # ── 飞书按钮卡（Chris 2026-10-06：「app 上选标签回复，飞书上也加一个」）──────────
 
 def test_feishu_ask_options_card():
-    from closecrab.channels.feishu import FeishuChannel
+    from closecrab.channels.host import HostChannel
     sent = []
 
     class Core:
@@ -374,7 +374,7 @@ def test_feishu_ask_options_card():
 
     fake = types.SimpleNamespace(_core=Core(), _last_interactive_card={}, _open_ask_cards={},
                                  _async_send_card_with_id=send, _async_update_card=update)
-    asyncio.run(FeishuChannel._send_ask_options_card(fake, "oc_1", "ou_x"))
+    asyncio.run(HostChannel._send_ask_options_card(fake, "oc_1", "ou_x"))
     assert len(sent) == 1
     chat, card = sent[0]
     assert chat == "oc_1" and "先修哪个" in card["header"]["title"]["content"]
@@ -383,14 +383,14 @@ def test_feishu_ask_options_card():
     assert btns[0]["value"]["a"] == "ask_answer" and btns[0]["value"]["q"] == "先修启动时麦克风闪烁"
     assert fake._last_interactive_card["ou_x"] is card
     # 取一次就没了：再调不发
-    asyncio.run(FeishuChannel._send_ask_options_card(fake, "oc_1", "ou_x"))
+    asyncio.run(HostChannel._send_ask_options_card(fake, "oc_1", "ou_x"))
     assert len(sent) == 1
     # 用户从别处回答了（app / 打字）⇒ 卡片收起按钮、标「已回复」
-    asyncio.run(FeishuChannel._close_ask_card(fake, "ou_x", "[channel: text]\n[from: CloseCrab App]\n没问题，请继续"))
+    asyncio.run(HostChannel._close_ask_card(fake, "ou_x", "[channel: text]\n[from: CloseCrab App]\n没问题，请继续"))
     assert len(updated) == 1 and updated[0][0] == "om_1"
     done = updated[0][1]
     assert not [e for e in done["elements"] if e["tag"] == "action"]
     assert done["elements"][-1]["elements"][0]["content"] == "✅ 已回复：没问题，请继续"
     assert done["header"]["template"] == "green" and "ou_x" not in fake._open_ask_cards
-    asyncio.run(FeishuChannel._close_ask_card(fake, "ou_x", "再说一句"))
+    asyncio.run(HostChannel._close_ask_card(fake, "ou_x", "再说一句"))
     assert len(updated) == 1                       # 已经收过了，不再改

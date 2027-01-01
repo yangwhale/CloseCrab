@@ -522,7 +522,7 @@ def test_counts_as_user_return():
 
 def test_user_message_hooks_are_wired():
     """两个入口都要调：飞书（含 App 注入、inbox 真人、点选项）在交互回复拦截之前；副通道在 BotCore。"""
-    src = open("closecrab/channels/feishu.py", encoding="utf-8").read()
+    src = open("closecrab/channels/host.py", encoding="utf-8").read()
     i_hook = src.find("get_client().user_message(raw_content")
     i_pending = src.find("# 交互式工具回复拦截")
     assert 0 < i_hook < i_pending, "点选项（交互式回复）也算人回来了：钩子要在拦截之前"
