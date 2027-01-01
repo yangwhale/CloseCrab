@@ -762,9 +762,11 @@ App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得�
 1. **登记**（服务端，Chris 在 cc-tw 上）：`python3 scripts/native-devices.py add --note "Chris iPhone"` → 得到设备 id；
    `python3 scripts/native-devices.py show-secret <设备 id>` 打印三行：`device:` / `secret:` / `pair:`，
    其中 `pair:` 是配对链接 `closecrab://pair?device=<设备 id>&secret=<64 位 hex>`。**密钥不经飞书 / 聊天记录传**，只在终端显示。
-2. **装进 App**：设置里「配对设备」——支持①粘贴 / 点开 `closecrab://pair?...` 链接（Mac 点链接、iPhone 可扫终端二维码，
-   例如 `qrencode -t ansiutf8 '<pair 链接>'`），②手动填设备 id ＋ 密钥两个框。落盘前校验：设备 id 匹配 `^[A-Za-z0-9_-]{1,64}$`，
-   密钥匹配 `^[0-9a-f]{64}$`。
+2. **装进 App**（2027-01-01 22:00 起）：**iPhone 只用 App 设置里的「扫码配对」**——App 自己调摄像头扫
+   `pair:` 那一串的二维码（终端里 `qrencode -t ansiutf8 '<pair 链接>'`），只在扫码器内部解析；
+   **不再经系统相机 / URL scheme 跳转接收密钥**（自定义 scheme 任何 App 都能登记，有被截走的风险），
+   App 收到 `closecrab://pair...` 链接一律不存密钥、提示改用扫码。Mac 用手填设备 id ＋ 密钥两个框（在本机跑 show-secret）。
+   落盘前校验：设备 id 匹配 `^[A-Za-z0-9_-]{1,64}$`，密钥匹配 `^[0-9a-f]{64}$`。
 3. **存储**：密钥存 Keychain，`kSecAttrAccessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`（**ThisDeviceOnly**：
    不进 iCloud 钥匙串、不随备份迁到别的设备 —— 一台设备一把的前提）；`kSecAttrSynchronizable` 不设 / 设 false。
    设备 id 不是秘密，可放 UserDefaults（也可一起放 Keychain）。现有那把共享密钥的 Keychain 项目前是 `AfterFirstUnlock`，
