@@ -239,6 +239,7 @@ def echo_line(q: Optional[dict]) -> str:
 # ── R11：急停词 / 命令只看用户自己的正文 ────────────────────────────────────
 
 _EXIT_WORDS = {"exit", "quit", "bye", "退出", "结束"}
+_BOTCORE_COMMANDS = {"/cardsync", "/lecture", "/lstatus", "/lon", "/loff"}
 
 
 def is_control_body(text: str) -> bool:
@@ -260,6 +261,8 @@ def is_control_body(text: str) -> bool:
         log.warning("急停 / 播放口令判定失败，当普通正文", exc_info=True)
     first = t.split()[0].lower()
     if first.startswith("/"):
+        if first in _BOTCORE_COMMANDS:
+            return True
         try:
             from ..channels.feishu import _TEXT_COMMANDS
             return first in _TEXT_COMMANDS

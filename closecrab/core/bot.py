@@ -904,6 +904,17 @@ class BotCore:
         on_progress = msg.metadata.get("on_progress")
         on_tui_step = msg.metadata.get("on_tui_step")
 
+        def _finish_fast_app_line() -> None:
+            _al = str(msg.metadata.get("app_line") or "")
+            if not _al:
+                return
+            try:
+                from closecrab.core import app_queue as _aq
+                if _aq.state(_al) == _aq.QUEUED and _aq.start(_al):
+                    _aq.finish(_al)
+            except Exception:  # noqa: BLE001
+                pass
+
         # 播放控制口令（暂停/继续/重播/前进/后退）直通播放器，不进模型。
         # 必须在拿 per-user lock **之前**：bot 干长活时 lock 被占着，口令要立刻生效。
         # web 是对外 channel（没有语音），bot 间派活（team）也不是人在发口令，都不拦。
@@ -912,11 +923,12 @@ class BotCore:
             from closecrab.core.playback_commands import try_handle as _try_playback_cmd
             _pb_reply = _try_playback_cmd(msg.content)
             if _pb_reply is not None:
+                _finish_fast_app_line()
                 log.info("[handle_message] 播放口令直通: %s (%.0fms)",
                          _pb_reply.action, (_t.monotonic() - _hm_t0) * 1000)
                 return _pb_reply
 
-        # `/cardsync on|off|status`：讲课投屏分段的开关（飞书 / App 都从这里进来），不进模型、不出声。
+        # `/cardsync on|off|status` 与 `/lecture`（及 `/lon` `/loff` `/lstatus`）：飞书 / App 都从这里进来，不进模型、不出声。
         if msg.channel_type != "web" and not msg.metadata.get("is_team_task"):
             try:
                 _cs = await self._try_card_sync_command(msg.content)
@@ -924,6 +936,7 @@ class BotCore:
                 log.warning("/cardsync 处理失败", exc_info=True)
                 _cs = None
             if _cs is not None:
+                _finish_fast_app_line()
                 from closecrab.core.playback_commands import ControlReply
                 return ControlReply(_cs, action="cardsync", ok=True)
             try:
@@ -932,6 +945,7 @@ class BotCore:
                 log.warning("/lecture 处理失败", exc_info=True)
                 _lm = None
             if _lm is not None:
+                _finish_fast_app_line()
                 from closecrab.core.playback_commands import ControlReply
                 return ControlReply(_lm, action="lecture", ok=True)
         try:
@@ -2198,21 +2212,36 @@ class BotCore:
             log.debug("同步 lecture_media 到 bot_profile 失败", exc_info=True)
         return saved
 
+    _LECTURE_SHORT_ALIASES = {
+        "/lstatus": "status",
+        "/lon": "on",
+        "/loff": "off",
+    }
+
     async def _try_lecture_command(self, content: str) -> Optional[str]:
-        """`/lecture media|voice|on|off|status`（飞书 / App 都从 `handle_message` 进来）。不是这条命令返回 None。"""
+        """`/lecture media|voice|on|off|status` 及短别名 `/lon` `/loff` `/lstatus`（飞书 / App 都从 `handle_message` 进来）。不是这条命令返回 None。"""
         from .step_format import split_channel_header
         _, body = split_channel_header(content or "")
         parts = body.strip().split()
-        if not parts or parts[0].lower() != "/lecture":
+        if not parts:
             return None
-        arg = parts[1].lower() if len(parts) > 1 else "status"
+        cmd = parts[0].lower()
+        usage = "用法：/lecture media | voice | status（快捷：/lon | /loff | /lstatus）"
+        if cmd in self._LECTURE_SHORT_ALIASES:
+            if len(parts) > 1:
+                return usage
+            arg = self._LECTURE_SHORT_ALIASES[cmd]
+        elif cmd == "/lecture":
+            arg = parts[1].lower() if len(parts) > 1 else "status"
+        else:
+            return None
         saved = True
         if arg in ("media", "on", "多媒体", "开", "1", "true"):
             saved = await self.set_lecture_media(True)
         elif arg in ("voice", "plain", "off", "普通", "纯语音", "关", "0", "false"):
             saved = await self.set_lecture_media(False)
         elif arg not in ("status", "状态"):
-            return "用法：/lecture media | voice | status"
+            return usage
         else:
             await self.refresh_card_sync(force=True)
         lm_flag = "on" if self.lecture_media_enabled() else "off"

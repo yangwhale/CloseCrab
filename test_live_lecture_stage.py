@@ -426,7 +426,151 @@ def test_lecture_command_and_orthogonality_with_cardsync(store, monkeypatch):  #
         assert "ui_card_sync=on" in r4 and "lecture_media=off" in r4
         assert "用法" in await core._try_lecture_command("/lecture bogus")
 
+        # 短斜杠别名（#556）：/lon、/loff、/lstatus（大小写不敏感、忽略首尾空格、多余参数回用法）
+        r_lon = await core._try_lecture_command("  /LON  ")
+        assert "多媒体讲课模式" in r_lon and "lecture_media=on" in r_lon and core.lecture_media_enabled() is True
+        r_lstatus = await core._try_lecture_command("/lstatus")
+        assert "多媒体讲课模式" in r_lstatus and "lecture_media=on" in r_lstatus
+        r_loff = await core._try_lecture_command(" /LoFf ")
+        assert "纯语音" in r_loff and "lecture_media=off" in r_loff and core.lecture_media_enabled() is False
+        r_lstatus2 = await core._try_lecture_command("/LSTATUS")
+        assert "纯语音" in r_lstatus2 and "lecture_media=off" in r_lstatus2
+        assert "用法" in await core._try_lecture_command("/lon extra")
+        assert "用法" in await core._try_lecture_command("/lstatus bogus")
+        for short in ("/lon", "/loff", "/lstatus", "/lecture status", "/cardsync status"):
+            assert app_quote.is_control_body(short) is True, short
+
     asyncio.run(go())
+
+
+def test_feishu_control_reply_mirrors_to_app_without_tts(monkeypatch, tmp_path):
+    """#555 实机现网回归：CloseCrab App 经 Feishu host_turn / inject_synthetic_text 发送
+    `/lecture status`、`/lstatus`、`/loff`、`/lon`、`/cardsync status`、播放口令，无论 `feishu_link=off`
+    还是正常飞书，App 侧均收到 `ccm-` 文字回执气泡（写影子＋实时推），且绝不触发 TTS；
+    飞书主人私聊直接发的 `/lstatus` 亦同步镜像回执到 App。
+    """
+    from closecrab.channels import feishu as F
+    from closecrab.channels import livekit as L
+    from closecrab.core import app_queue as AQ
+    from closecrab.core.auth import Auth
+    from closecrab.core.bot import BotCore
+    from closecrab.core.session import SessionManager
+    from _livekit_harness import FakeSTT, FakeVoiceClient, install_voice_client
+
+    OWNER, CHAT = "ou_owner_ctrl", "oc_dm_ctrl"
+
+    def _run_case(*, feishu_link: bool):
+        AQ.reset()
+        published: list[tuple[str, str, str]] = []
+        monkeypatch.setattr(
+            L, "_publish_line",
+            lambda line, sid, source="", **kw: published.append((line, sid, source)),
+        )
+        monkeypatch.setattr(P, "sync_lecture_media", lambda *a, **kw: None)
+
+        core = BotCore(auth=Auth(), session_mgr=SessionManager(state_dir=str(tmp_path / f"sess_{feishu_link}")),
+                       bot_name="hulk", state_dir=str(tmp_path / f"state_{feishu_link}"))
+        core._db = _FakeBotsDB({"ui_card_sync": True, "lecture_media": True})
+
+        feishu_sent: list[tuple[str, str]] = []
+        orig_load_vm = F.FeishuChannel._load_voice_mode_users
+        F.FeishuChannel._load_voice_mode_users = lambda self: set()
+        try:
+            fch = F.FeishuChannel(
+                app_id="a", app_secret="b", core=core, allowed_open_ids={OWNER},
+                state_dir=str(tmp_path / f"f_{feishu_link}"), stt_engine=FakeSTT(),
+                feishu_link=feishu_link,
+            )
+        finally:
+            F.FeishuChannel._load_voice_mode_users = orig_load_vm
+
+        fch._user_chats = {OWNER: CHAT}
+        fch._ready, fch._bot_open_id = True, "ou_bot"
+        fch._save_user_chats = lambda: None
+
+        async def _noop(*a, **kw):
+            return None
+
+        fch._close_ask_card = _noop
+        fch._send_ask_options_card = _noop
+        fch._check_self_restart = _noop
+        if feishu_link:
+            async def _rec_send(target, text, *a, **kw):
+                feishu_sent.append((target, text))
+            fch._send_long = _rec_send
+            fch._async_send_card_with_id = _noop
+            fch._finalize_progress_card = _noop
+
+        lk = L.LiveKitChannel(core, stt=FakeSTT())
+        vc = FakeVoiceClient()
+        restore_vc = install_voice_client(vc)
+        try:
+            async def _go():
+                await core.on_channel_ready(fch)
+                core.attach_channel(lk)
+
+                # 1) inject_synthetic_text（模拟 LiveKitChannel → host_turn → Feishu）：
+                #    依次测试 /lecture status、/lecture off、/lstatus、/lon、/loff、/cardsync status
+                cases = [
+                    ("/lecture status", "lecture_media=on", "cca-st1"),
+                    ("/lecture off", "lecture_media=off", "cca-off1"),
+                    ("/lstatus", "lecture_media=off", "cca-lst1"),
+                    ("/lon", "lecture_media=on", "cca-lon1"),
+                    ("/loff", "lecture_media=off", "cca-loff1"),
+                    ("/cardsync status", "ui_card_sync=on", "cca-cs1"),
+                ]
+                for cmd, expect, seg in cases:
+                    AQ.enqueue(seg)
+                    published.clear()
+                    body = f"[channel: text]\n[当前时间: 2027-01-01 03:04 HKT]\n[from: CloseCrab App]\n{cmd}"
+                    await fch.inject_synthetic_text(OWNER, CHAT, body, source="closecrab-app", app_line=seg)
+                    assert len(published) == 1, (feishu_link, cmd, published)
+                    line, sid, src = published[0]
+                    assert sid.startswith("ccm-") and expect in line and src == "closecrab-app"
+                    assert AQ.state(seg) == AQ.DONE            # 快速 ControlReply 不留在 QUEUED
+                assert vc.said == []                           # 绝不触发 TTS！
+                if feishu_link:
+                    assert len(feishu_sent) == len(cases)
+
+                # 1b) App 按住说话（voice=True, source="closecrab-app-voice"）说播放口令「暂停」→
+                #     即便处于语音模式，ControlReply 也只回 ccm- 文字气泡、绝不触发 TTS！
+                AQ.enqueue("ccv-pb1")
+                published.clear()
+                vbody = "[channel: voice]\n[当前时间: 2027-01-01 03:04 HKT]\n[from: CloseCrab App · 按住说话]\n暂停"
+                await fch.inject_synthetic_text(OWNER, CHAT, vbody, source="closecrab-app-voice",
+                                                voice=True, app_line="ccv-pb1")
+                assert len(published) == 1 and published[0][1].startswith("ccm-")
+                assert published[0][2] == "closecrab-app-voice" and published[0][0]
+                assert AQ.state("ccv-pb1") == AQ.DONE
+                assert vc.said == []                           # 语音模式下也绝不进 TTS！
+
+                # 2) 飞书主人私聊真消息（om_real）发 /lstatus → 同样镜像回执到 App 且不触发 TTS
+                from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
+                published.clear()
+                ev = P2ImMessageReceiveV1({
+                    "schema": "2.0",
+                    "header": {"event_type": "im.message.receive_v1", "token": "", "app_id": "a", "tenant_key": ""},
+                    "event": {
+                        "sender": {"sender_id": {"open_id": OWNER}, "sender_type": "user", "tenant_key": ""},
+                        "message": {"message_id": "om_ctrl_1", "chat_id": CHAT, "chat_type": "p2p",
+                                    "message_type": "text", "content": json.dumps({"text": "/lstatus"}),
+                                    "mentions": []},
+                    },
+                })
+                await fch._handle_message_async(ev)
+                await asyncio.sleep(0.02)
+                # 第 1 条是 mirror_user_message (ccu-)，第 2 条是 ControlReply 回执 (ccm-)
+                ccm = [p for p in published if p[1].startswith("ccm-")]
+                assert len(ccm) == 1 and "lecture_media=off" in ccm[0][0] and ccm[0][2] == "feishu"
+                assert vc.said == []
+
+            asyncio.run(_go())
+        finally:
+            restore_vc()
+            AQ.reset()
+
+    _run_case(feishu_link=False)
+    _run_case(feishu_link=True)
 
 
 def test_lecture_media_off_directive_and_hard_guard_preserve_other_cards(store, tmp_path):  # noqa: F811
@@ -1027,5 +1171,6 @@ def test_contract_doc_covers_p0_interfaces():
     for token in ("lecture_media", "cc.lecture_media", '"lecture_mode"', '"live_stage"',
                   "Participant Attributes", "消息 `attributes`", "VoiceAgent/CloseCrab/CCAttachViews.swift",
                   'scope', 'queue', 'row.ui["stage"]', 'cc.stage_idx', "table_cut", "ui_trimmed",
-                  "只停当前段", "cc.playback.pause", "不得用它覆盖本地已有的完整卡片"):
+                  "只停当前段", "cc.playback.pause", "不得用它覆盖本地已有的完整卡片",
+                  "/lon", "/loff", "/lstatus"):
         assert token in doc, token

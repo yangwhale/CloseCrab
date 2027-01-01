@@ -735,6 +735,9 @@ class FeishuChannel(Channel):
         # 真人经 inbox 发来、转成合成飞书事件的那些 message_id（见 _on_inbox_message_impl）：
         # 走到镜像点时只同步回复到 App、不再同步原话（原话在 inbox 入口已经扇出过）。
         self._inbox_synth_ids: set[str] = set()
+        # CloseCrab App 经 host_turn → inject_synthetic_text 注入的合成 message_id → 原始 source
+        # （供 is_control_reply 这种不走播放器的文字回执按原路扇回 App，绝不进 TTS）。
+        self._app_synth_sources: dict[str, str] = {}
 
         # V22: 全局 last inbox activity 时间. 任何 inbox 消息 (kickoff/progress/
         # done/老 fallback receipt) 来都更新. _global_watchdog_ticker 看这个.
@@ -1828,6 +1831,13 @@ class FeishuChannel(Channel):
             if not hasattr(self, "_injected_app_lines"):
                 self._injected_app_lines = {}
             self._injected_app_lines[synthetic_id] = app_line
+        if str(source or "").startswith("closecrab-app") or app_line:
+            if not hasattr(self, "_app_synth_sources"):
+                self._app_synth_sources = {}
+            if len(self._app_synth_sources) > 200:
+                for _k in list(self._app_synth_sources)[: len(self._app_synth_sources) - 100]:
+                    self._app_synth_sources.pop(_k, None)
+            self._app_synth_sources[synthetic_id] = str(source or "closecrab-app")
         fake_data = {
             "schema": "2.0",
             "header": {
@@ -3512,6 +3522,8 @@ class FeishuChannel(Channel):
             if is_control_reply(result):
                 # 播放口令：只发文字，不进 TTS（见 _handle_message_async 同名分支）
                 await self._send_long(chat_id, str(result))
+                if open_id == self._core.session_key() and chat_id == self._owner_chat(open_id):
+                    await self._fanout("reply", str(result), origin="feishu", user_key=open_id)
                 self._kick_voice_progress(result, open_id, chat_id)
             elif result:
                 raw_result = result
@@ -4304,6 +4316,10 @@ class FeishuChannel(Channel):
             _app_line = (getattr(self, "_injected_app_lines", None) or {}).pop(str(message_id or ""), "")
             if _app_line:
                 metadata["app_line"] = _app_line
+            _app_synth_src = (getattr(self, "_app_synth_sources", None) or {}).pop(str(message_id or ""), "")
+            _app_synth = (chat_type == "p2p" and not is_team_msg
+                          and (bool(_app_synth_src) or bool(_app_line)
+                               or str(message_id or "").startswith("closecrab-app-")))
 
             msg = UnifiedMessage(
                 channel_type="feishu",
@@ -4416,6 +4432,18 @@ class FeishuChannel(Channel):
                     _progress_card_id[0], log_context="playback-cmd",
                 )
                 await reply_fn(str(result))
+                # ControlReply 绝不进 TTS / 播放器（不会发 ccr-），必须把文字回执显式同步到 App
+                # （特别是从 App 注入或 feishu_link=off 时，否则 App 侧完全无回音）。
+                if _mirror or _inbox_synth or _app_synth:
+                    _ctrl_origin = (
+                        _app_synth_src if _app_synth_src
+                        else ("closecrab-app-voice" if (_app_synth and _injected_voice)
+                              else ("closecrab-app" if _app_synth
+                                    else ("inbox" if _inbox_synth else "feishu")))
+                    )
+                    await self._fanout(
+                        "reply", str(result), origin=_ctrl_origin, user_key=user_key,
+                    )
                 self._kick_voice_progress(result, user_key, chat_id)
                 return
 
