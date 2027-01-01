@@ -17,6 +17,8 @@
 #
 # 前提：本机服务账号在两个 secret（默认 livekit-api-secret / livekit-native-secret）上有
 # roles/secretmanager.secretAccessor；VM 的 access scope 含 cloud-platform。
+# 按设备签发（2027-01-01）另用第三个 secret livekit-native-devices（设备表），同样要给本机服务账号
+# 开 secretAccessor；它还没建 / 没授权时签票服务只走旧的共享密钥路径，不影响安装。见 README「按设备签发」。
 # 装之前先预检一遍能读到，读不到直接退出、什么都不改。
 #
 # 选项：
@@ -33,6 +35,8 @@
 #   --no-turn            不加 turn: 段（已有的不删）
 #   --restart-sfu        SFU 的 unit/配置有变化时顺手重启它（会排空约 90 秒，房间里的人会断一下）。
 #                        不给就只装好、提示你自己挑时间重启
+#   --legacy on|off      签票服务的旧共享密钥路径（不带 X-CC-Device 的请求）。缺省沿用 token.env 里的值，
+#                        没有就是 on。所有 App 都配对设备、日志里 legacy 归零后再 off
 #   --no-native          不装签票服务
 #   --no-sfu             不动 SFU（只装签票服务；分步上线时用）
 set -euo pipefail
@@ -41,7 +45,7 @@ LIVEKIT_VERSION="1.13.6"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NATIVE_SRC="$(cd "$HERE/../native-token" && pwd)"
 
-API_KEY=""; PROJECT=""; NODE_IP=""; ROOMS=""; RESTART_SFU=0; WITH_NATIVE=1; WITH_SFU=1
+API_KEY=""; PROJECT=""; NODE_IP=""; ROOMS=""; LEGACY=""; RESTART_SFU=0; WITH_NATIVE=1; WITH_SFU=1
 NATIVE_URL="wss://live.higcp.com/native/lk"
 TURN_DOMAIN="turn.higcp.com"; TURN_PORT=5349; WITH_TURN=1
 while [[ $# -gt 0 ]]; do
@@ -57,7 +61,8 @@ while [[ $# -gt 0 ]]; do
         --restart-sfu) RESTART_SFU=1; shift ;;
         --no-native) WITH_NATIVE=0; shift ;;
         --no-sfu) WITH_SFU=0; shift ;;
-        -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
+        --legacy) LEGACY="$2"; shift 2 ;;
+        -h|--help) sed -n '2,48p' "$0"; exit 0 ;;
         *) echo "未知参数 $1" >&2; exit 2 ;;
     esac
 done
@@ -107,6 +112,8 @@ SECRETS_PROJECT=$PROJECT
 LIVEKIT_API_KEY=$API_KEY
 LIVEKIT_API_SECRET_NAME=$(getkv "$CONF" LIVEKIT_API_SECRET_NAME | grep . || echo livekit-api-secret)
 CC_NATIVE_SECRET_NAME=$(getkv "$CONF" CC_NATIVE_SECRET_NAME | grep . || echo livekit-native-secret)
+CC_NATIVE_DEVICES_NAME=$(getkv "$CONF" CC_NATIVE_DEVICES_NAME | grep . || echo livekit-native-devices)
+NATIVE_GROUP=ccnative
 EOF
 put "$t" "$CONF" 644 && say "写了 $CONF"; rm -f "$t"
 
@@ -194,6 +201,9 @@ if ((WITH_NATIVE)); then
     install -d -m 700 -o root -g root /etc/cc-native-token
     ENV=/etc/cc-native-token/token.env
     [[ -n "$ROOMS" ]] || ROOMS="$(getkv "$ENV" ALLOWED_ROOMS)"
+    [[ -n "$LEGACY" ]] || LEGACY="$(getkv "$ENV" CC_NATIVE_LEGACY)"
+    LEGACY="${LEGACY:-on}"
+    [[ "$LEGACY" == on || "$LEGACY" == off ]] || { echo "--legacy 只能是 on / off" >&2; exit 2; }
     if grep -qE '^(LIVEKIT_API_SECRET|CC_NATIVE_SECRET|LIVEKIT_API_KEY)=' "$ENV" 2>/dev/null; then
         backup "$ENV"
     fi
@@ -206,6 +216,8 @@ LIVEKIT_ADMIN_URL=http://127.0.0.1:7880
 ALLOWED_ROOMS=$ROOMS
 LISTEN=127.0.0.1:3001
 FIRESTORE_PROJECT=$PROJECT
+# 旧共享密钥路径（不带 X-CC-Device）。off = 只认按设备签发。改它用 install.sh --legacy on|off
+CC_NATIVE_LEGACY=$LEGACY
 EOF
     put "$t" "$ENV" 644 && { native_changed=1; say "写了 $ENV（不含密钥）"; }; rm -f "$t"
     put "$NATIVE_SRC/token_server.py" /opt/cc-native-token/token_server.py 644 && native_changed=1

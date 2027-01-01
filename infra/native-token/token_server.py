@@ -23,6 +23,24 @@ Next.js 看到没有 ``X-CC-Entry: native`` 就当成 IAP 那条路、直接放�
 而不是放行：本服务只听 127.0.0.1，但「哪天有人把它换到别的入口后面」
 不该让它变成一个免签发 token 的接口。
 
+## 按设备签发（2027-01-01）
+
+每台设备（iPhone / Mac / 以后同事的设备）一把自己的密钥，能单独停用、单独轮换，日志看得出是哪台：
+
+- 请求多带 ``X-CC-Device: <设备 id>``，签名串变成 ``"<scope>:<ts>:<设备 id>"``，用**该设备的密钥**算
+  HMAC-SHA256（密钥串的 UTF-8 字节直接当 key，跟旧路径一样）。设备 id 签进去了，抓到的请求改不成别的设备。
+- 设备表是一个 JSON 文件（``CC_NATIVE_DEVICES_FILE``；线上由 lk-render-secrets 从 Secret Manager 的
+  ``livekit-native-devices`` 渲染到 /run），格式见 ``parse_devices``。**不重启重读**：收到 SIGHUP 立刻重读，
+  另外每 30 秒看一眼文件 mtime。线上 ``systemctl reload cc-native-token`` = 先从 Secret Manager 重新渲染、再 HUP。
+  重读失败（文件坏了 / 没了）沿用上一份并打 ERROR / WARNING。
+- 停用（``enabled: false``）或删掉的设备，新请求立刻 403；已签出的 LiveKit token 照旧有效到过期（``TOKEN_TTL``，15 分钟），
+  已连上的会话不会断 —— 要立刻踢用 ``token_server.py kick <设备 id>``（见 ``kick_device``）。
+- 设备可带 ``rooms`` 白名单（缺省 / ``["*"]`` = 全部房间）：``/api/token`` 不在白名单回 403，``/api/rooms`` 只列白名单里的。
+- 签出的 token 里带参与者属性 ``cc.device_id``（identity 格式**不变**，bot 侧不用改）。注意 App 有
+  ``canUpdateOwnMetadata``，能改自己的属性，所以**权威记录是本服务的日志**（``token issued … device=…``），属性只是方便。
+- **旧路径照旧**：不带 ``X-CC-Device`` 的请求继续用 ``CC_NATIVE_SECRET`` 验，签出的 token 跟以前一模一样。
+  每次用到打一条 WARNING（``legacy native auth``），看它什么时候归零；``CC_NATIVE_LEGACY=off`` 关掉旧路径。
+
 ## 本地一键版（``CLOSECRAB_LOCAL_MODE=1``，``scripts/local-stack.sh`` 起）
 
 同一份代码跑在用户自己的电脑上，指向本机 SFU 和 Firestore 模拟器。差别只有这几条：
@@ -34,6 +52,8 @@ Next.js 看到没有 ``X-CC-Entry: native`` 就当成 IAP 那条路、直接放�
   **HMAC 验签照旧**，native secret 是 ``local-stack.sh`` 随机生成、写在只有本人能读的文件里；
 - 校验 ``Host`` 头只能是回环地址 —— 挡 DNS rebinding（恶意网页把自己的域名解析到 127.0.0.1
   再来读本服务）；
+- 设备表缺省不启用（``local-stack.sh`` 不设 ``CC_NATIVE_DEVICES_FILE``），只走共享密钥那条旧路径，
+  旧路径在本地模式下不打 WARNING；想在本机试按设备签发，自己设这个变量指向一个设备表文件即可；
 - 多一个不鉴权的发现接口 ``GET /api/local/info``，只回名字、房间、信令地址这些不敏感的东西，
   App 靠它判断「本机有没有一套在跑」。
 
@@ -54,6 +74,9 @@ import json
 import logging
 import math
 import os
+import re
+import signal
+import sys
 import threading
 import time
 import urllib.request
@@ -81,6 +104,14 @@ LOCAL_ROOM = os.environ.get("LOCAL_ROOM", "").strip() or LOCAL_NAME
 LOCAL_SECRET_FILE = os.environ.get("LOCAL_SECRET_FILE", "").strip()
 FIRESTORE_EMULATOR_HOST = os.environ.get("FIRESTORE_EMULATOR_HOST", "").strip()
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+# 按设备签发（见文件头）。设备表文件不设 = 不启用，带 X-CC-Device 的请求回 503。
+DEVICES_FILE = os.environ.get("CC_NATIVE_DEVICES_FILE", "").strip()
+# 旧路径（不带 X-CC-Device、用 CC_NATIVE_SECRET 验）的开关，缺省开着。off / 0 / false / no 关掉。
+LEGACY_ENABLED = os.environ.get("CC_NATIVE_LEGACY", "on").strip().lower() not in ("off", "0", "false", "no")
+DEVICE_ATTR = "cc.device_id"
+DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+DEVICES_POLL_SECONDS = 30
 
 SKEW_SECONDS = 300
 TOKEN_TTL = 15 * 60
@@ -315,9 +346,10 @@ def room_config_from_body(body) -> dict:
     return cfg
 
 
-def participant_token(identity: str, name: str, room: str, room_config: dict) -> str:
+def participant_token(identity: str, name: str, room: str, room_config: dict,
+                      attributes: dict | None = None) -> str:
     # 字段顺序照 livekit-server-sdk 的输出排，方便肉眼逐项比对。
-    return sign_jwt({
+    claims = {
         "name": name,
         "video": {
             "room": room,
@@ -334,37 +366,199 @@ def participant_token(identity: str, name: str, room: str, room_config: dict) ->
         "exp": int(time.time()) + TOKEN_TTL,
         "nbf": 0,
         "sub": identity,
-    })
+    }
+    # 只有按设备签发的票才带；旧路径的票跟以前逐字段一样。
+    if attributes:
+        claims["attributes"] = attributes
+    return sign_jwt(claims)
 
 
-def check_native_auth(headers, scope: str):
-    """None = 通过；否则 (status, message)。文案与 native-auth.ts 一致，App 会原样显示。"""
-    # 本地模式没有 Caddy 打这个头（App 直连 127.0.0.1），只靠下面的 HMAC。
-    if not LOCAL_MODE and headers.get("X-CC-Entry") != "native":
-        return 403, "只接受 native 入口（X-CC-Entry: native）"
-    if not NATIVE_SECRETS:
-        return 503, "CC_NATIVE_SECRET 未配置，native 入口关闭"
+# ── 设备表（按设备签发，见文件头）────────────────────────────────────────────
+#
+# 文件 / Secret Manager 里的格式（scripts/native-devices.py 写，lk-render-secrets 渲染时也校验一遍）：
+#
+#   {"version": 1,
+#    "devices": {
+#      "d_7f3k9q": {"secrets": ["<64 位 hex，新>", "<旧，轮换期才有>"],
+#                   "enabled": true,
+#                   "rooms": ["jarvis"],          # 可缺；缺省或含 "*" = 全部房间
+#                   "note": "Chris iPhone", "created": "2027-01-01T12:00:00Z", ...}}}
+#
+# 解析后：{设备 id: {"secrets": [...], "enabled": bool, "rooms": None | [..]}}。
+# enabled 缺省当 false（宁可拒，不可放）；secrets 为空的设备也当停用。
+
+_devices_lock = threading.Lock()
+_devices: dict | None = None        # None = 没有设备表（没配 / 一次都没读成功）
+_devices_mtime: float | None = None
+_devices_reload = threading.Event()
+
+
+def parse_devices(obj) -> dict:
+    """设备表 JSON（已 loads）→ 内部结构。格式不对抛 ValueError（消息里不带密钥）。"""
+    if not isinstance(obj, dict) or not isinstance(obj.get("devices"), dict):
+        raise ValueError("设备表顶层要是 {\"devices\": {...}}")
+    out = {}
+    for dev_id, d in obj["devices"].items():
+        if not isinstance(dev_id, str) or not DEVICE_ID_RE.match(dev_id):
+            raise ValueError(f"设备 id 不合法：{dev_id!r}（只能 [A-Za-z0-9_-]，1–64 位）")
+        if not isinstance(d, dict):
+            raise ValueError(f"设备 {dev_id} 的内容不是对象")
+        secrets_ = d.get("secrets")
+        if not isinstance(secrets_, list) or not all(isinstance(x, str) and x.strip() for x in secrets_):
+            raise ValueError(f"设备 {dev_id} 的 secrets 要是非空字符串的列表")
+        rooms = d.get("rooms")
+        if rooms is not None:
+            if not isinstance(rooms, list) or not all(isinstance(r, str) and r for r in rooms):
+                raise ValueError(f"设备 {dev_id} 的 rooms 要是字符串列表")
+            if "*" in rooms:
+                rooms = None
+        out[dev_id] = {
+            "secrets": [x.strip() for x in secrets_],
+            "enabled": d.get("enabled") is True and bool(secrets_),
+            "rooms": None if rooms is None else list(rooms),
+        }
+    return out
+
+
+def load_devices_file(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return parse_devices(json.load(f))
+
+
+def reload_devices(reason: str = "") -> bool:
+    """重读设备表文件。成功返回 True；文件没了 / 坏了沿用上一份（打日志）返回 False。"""
+    global _devices, _devices_mtime
+    if not DEVICES_FILE:
+        return False
+    try:
+        mtime = os.stat(DEVICES_FILE).st_mtime
+        table = load_devices_file(DEVICES_FILE)
+    except FileNotFoundError:
+        with _devices_lock:
+            had = _devices is not None
+        if had:
+            log.warning("设备表 %s 不见了，沿用上一份（%s）", DEVICES_FILE, reason or "重读")
+        else:
+            log.warning("设备表 %s 不存在，按设备签发暂不可用（带 X-CC-Device 的请求回 503）", DEVICES_FILE)
+        return False
+    except (OSError, ValueError) as e:
+        log.error("设备表 %s 读不了，沿用上一份：%s", DEVICES_FILE, e)
+        return False
+    with _devices_lock:
+        _devices, _devices_mtime = table, mtime
+    on = sum(1 for d in table.values() if d["enabled"])
+    log.info("设备表已加载（%s）：%d 台，启用 %d 台：%s", reason or "启动", len(table), on,
+             ",".join(f"{k}{'' if v['enabled'] else '(停用)'}" for k, v in sorted(table.items())) or "（空）")
+    return True
+
+
+def _devices_watcher() -> None:
+    """SIGHUP 立刻重读；平时每 30 秒看一眼 mtime，变了就重读。"""
+    while True:
+        forced = _devices_reload.wait(DEVICES_POLL_SECONDS)
+        _devices_reload.clear()
+        if forced:
+            reload_devices("SIGHUP")
+            continue
+        try:
+            mtime = os.stat(DEVICES_FILE).st_mtime
+        except OSError:
+            continue
+        with _devices_lock:
+            changed = mtime != _devices_mtime
+        if changed:
+            reload_devices("文件有变化")
+
+
+def current_devices() -> dict | None:
+    with _devices_lock:
+        return _devices
+
+
+def _check_ts(headers):
     ts, sig = headers.get("X-CC-Ts"), headers.get("X-CC-Sig")
     if not ts or not sig:
-        return 401, "缺少 X-CC-Ts / X-CC-Sig"
+        return (401, "缺少 X-CC-Ts / X-CC-Sig"), None, None
     try:
         ts_num = float(ts)
     except ValueError:
         ts_num = math.nan
     if not math.isfinite(ts_num):
-        return 401, "X-CC-Ts 不是数字"
+        return (401, "X-CC-Ts 不是数字"), None, None
     if abs(time.time() - ts_num) > SKEW_SECONDS:
-        return 401, "时间戳超出 ±300 秒，检查设备时钟"
-    # 大小写敏感，跟 timingSafeEqual 一样（App 发的是小写十六进制）。
-    # 每把都算一遍、不提前退出，耗时不随「命中第几把」变化。
-    ok = False
-    for secret in NATIVE_SECRETS:
-        expected = hmac.new(secret.encode(), f"{scope}:{ts}".encode(), hashlib.sha256).hexdigest()
-        if len(sig) == len(expected) and hmac.compare_digest(sig.encode(), expected.encode()):
-            ok = True
-    if not ok:
-        return 403, "签名不匹配"
-    return None
+        return (401, "时间戳超出 ±300 秒，检查设备时钟"), None, None
+    return None, ts, sig
+
+
+def _match_key(secrets_: list, message: str, sig: str) -> int:
+    """命中第几把（0 起），都不中返回 -1。大小写敏感（App 发小写 hex）；
+    每把都算一遍、不提前退出，耗时不随「命中第几把」变化。"""
+    hit = -1
+    for i, secret in enumerate(secrets_):
+        expected = hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+        if len(sig) == len(expected) and hmac.compare_digest(sig.encode(), expected.encode()) and hit < 0:
+            hit = i
+    return hit
+
+
+def authenticate(headers, scope: str):
+    """验签。返回 (err, who)：err 为 None 表示通过，否则 (status, message)（App 会原样显示）。
+
+    who = {"device": 设备 id 或 None（旧路径）, "key": 命中第几把, "rooms": None | [房间]}。
+    """
+    # 本地模式没有 Caddy 打这个头（App 直连 127.0.0.1），只靠下面的 HMAC。
+    if not LOCAL_MODE and headers.get("X-CC-Entry") != "native":
+        return (403, "只接受 native 入口（X-CC-Entry: native）"), None
+    device = headers.get("X-CC-Device")
+    if device is None:
+        return _authenticate_legacy(headers, scope)
+
+    device = device.strip()
+    if not DEVICE_ID_RE.match(device):
+        return (400, "X-CC-Device 格式不对（只能 [A-Za-z0-9_-]，1–64 位）"), None
+    table = current_devices()
+    if table is None:
+        return (503, "设备表未配置，按设备取票暂不可用"), None
+    err, ts, sig = _check_ts(headers)
+    if err:
+        return err, None
+    entry = table.get(device)
+    if entry is None:
+        log.warning("设备取票被拒 device=%s scope=%s：未登记", device, scope)
+        return (403, f"设备未登记：{device}，请重新配对"), None
+    key = _match_key(entry["secrets"], f"{scope}:{ts}:{device}", sig)
+    if key < 0:
+        log.warning("设备取票被拒 device=%s scope=%s：签名不匹配", device, scope)
+        return (403, "签名不匹配"), None
+    # 先验签再说「已停用」：只有拿着密钥的人才知道这台设备被停了
+    if not entry["enabled"]:
+        log.warning("设备取票被拒 device=%s scope=%s：已停用", device, scope)
+        return (403, f"设备已停用：{device}，请重新配对"), None
+    return None, {"device": device, "key": key, "rooms": entry["rooms"]}
+
+
+def _authenticate_legacy(headers, scope: str):
+    if not LEGACY_ENABLED:
+        return (403, "旧的共享密钥取票已停用：请在 App 里配对设备（X-CC-Device）"), None
+    if not NATIVE_SECRETS:
+        return (503, "CC_NATIVE_SECRET 未配置，native 入口关闭"), None
+    err, ts, sig = _check_ts(headers)
+    if err:
+        return err, None
+    key = _match_key(NATIVE_SECRETS, f"{scope}:{ts}", sig)
+    if key < 0:
+        return (403, "签名不匹配"), None
+    return None, {"device": None, "key": key, "rooms": None}
+
+
+def check_native_auth(headers, scope: str):
+    """None = 通过；否则 (status, message)。保留给只关心过没过的调用方。"""
+    return authenticate(headers, scope)[0]
+
+
+def device_room_ok(who: dict, room: str) -> bool:
+    rooms = (who or {}).get("rooms")
+    return rooms is None or room in rooms
 
 
 def _twirp(method: str, payload: dict, video: dict, service: str = "RoomService") -> dict:  # noqa: E501
@@ -432,6 +626,19 @@ class Handler(BaseHTTPRequestHandler):
     def _read_body(self) -> bytes:
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(min(n, MAX_BODY)) if n > 0 else b""
+
+    def _client(self) -> str:
+        return self.headers.get("X-Forwarded-For", self.client_address[0])
+
+    def _auth(self, scope: str):
+        """验签 + 旧路径的 WARNING。返回 (err, who)。"""
+        err, who = authenticate(self.headers, scope)
+        if not err and who["device"] is None:
+            # 本地一键版只有这一条路，不算「该迁没迁」，不刷 WARNING。
+            (log.debug if LOCAL_MODE else log.warning)(
+                "legacy native auth（无 X-CC-Device，共享密钥）path=%s scope=%s from=%s —— "
+                "App 全部配对设备后设 CC_NATIVE_LEGACY=off", self.path.split("?")[0], scope, self._client())
+        return err, who
 
     def _host_ok(self) -> bool:
         """本地模式：Host 头只能是回环地址（挡 DNS rebinding）。线上不查（前面有 Caddy）。"""
@@ -502,17 +709,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, "native 入口必须带 ?room=")
 
         # 签名按房间名签，所以在白名单之后验（同 route.ts）
-        err = check_native_auth(self.headers, room)
+        err, who = self._auth(room)
         if err:
             return self._send(*err)
+        if not device_room_ok(who, room):
+            log.warning("设备取票被拒 device=%s room=%s：不在该设备的房间白名单", who["device"], room)
+            return self._send(403, f"该设备无权进入房间：{room}")
 
         if not LIVEKIT_NATIVE_URL:
             return self._send(500, "LIVEKIT_NATIVE_URL is not defined but the request came from the native entry")
 
         # identity 必须用 UUID：同房间同 identity 只能有一个连接，撞了就是互踢。
         identity = f"voice_assistant_user_{uuid.uuid4()}"
-        token = participant_token(identity, "user", room, room_config)
-        log.info("token issued room=%s identity=%s", room, identity)
+        device = who["device"]
+        token = participant_token(identity, "user", room, room_config,
+                                  {DEVICE_ATTR: device} if device else None)
+        log.info("token issued room=%s identity=%s device=%s key=%d from=%s",
+                 room, identity, device or "legacy", who["key"], self._client())
         return self._send(200, json_body={
             "serverUrl": LIVEKIT_NATIVE_URL,
             "roomName": room,
@@ -546,27 +759,73 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── /api/rooms ────────────────────────────────────────────────
     def _rooms(self):
-        err = check_native_auth(self.headers, "rooms")
+        err, who = self._auth("rooms")
         if err:
             return self._send(*err)
         allowed = allowed_rooms()
         if not allowed:
             return self._send(500, json_body={"error": "ALLOWED_ROOMS 未配置"})
+        # 设备有房间白名单就只列白名单里的（名单为空也照常回空列表，不算 500）
+        allowed = [r for r in allowed if device_room_ok(who, r)]
         live = live_rooms(allowed)
         rooms = [room_entry(name, live, room_profile(name)) for name in allowed]
         return self._send(200, json_body={"rooms": rooms, "at": int(time.time() * 1000)})
 
 
+def kick_device(device: str, dry_run: bool = False) -> list:
+    """把某台设备当前在房间里的参与者全部踢掉（RoomService.RemoveParticipant）。返回 [(房间, identity)]。
+
+    按参与者属性 ``cc.device_id`` 认人（只有按设备签发的票才带）。App 理论上能改掉自己的属性，
+    所以踢完还要看签票日志里这台设备最近签的 identity 是不是都不在了；漏网的用 LiveKit 控制台 /
+    ``lk room participants remove`` 按 identity 补踢。要走本机管理口（ADMIN_URL），所以只能在签票服务那台机器上跑。
+    """
+    hits = []
+    for r in _twirp("ListRooms", {}, {"roomList": True}).get("rooms", []):
+        name = r["name"]
+        ps = _twirp("ListParticipants", {"room": name}, {"roomAdmin": True, "room": name}).get("participants", [])
+        for p in ps:
+            if (p.get("attributes") or {}).get(DEVICE_ATTR) == device:
+                hits.append((name, p.get("identity", "")))
+    for room, ident in hits:
+        if not dry_run:
+            _twirp("RemoveParticipant", {"room": room, "identity": ident}, {"roomAdmin": True, "room": room})
+        log.warning("%s device=%s room=%s identity=%s", "（演练）会踢" if dry_run else "已踢", device, room, ident)
+    return hits
+
+
+def _kick_main(argv: list) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    dry = "--dry-run" in argv
+    args = [a for a in argv if a != "--dry-run"]
+    if len(args) != 1 or not DEVICE_ID_RE.match(args[0]):
+        print("用法：token_server.py kick <设备 id> [--dry-run]", file=sys.stderr)
+        return 2
+    hits = kick_device(args[0], dry_run=dry)
+    print(f"{'会踢' if dry else '踢了'} {len(hits)} 个参与者" + "".join(f"\n  {r} {i}" for r, i in hits))
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["kick"]:
+        raise SystemExit(_kick_main(sys.argv[2:]))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     _refresh_rooms_once()
     threading.Thread(target=_rooms_refresher, daemon=True, name="rooms-refresher").start()
+    if DEVICES_FILE:
+        reload_devices("启动")
+        signal.signal(signal.SIGHUP, lambda *_: _devices_reload.set())
+        threading.Thread(target=_devices_watcher, daemon=True, name="devices-watcher").start()
     host, port = LISTEN.rsplit(":", 1)
     if LOCAL_MODE and host.strip("[]") not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit(f"本地模式只准监听回环地址，LISTEN={LISTEN} 拒绝启动")
-    log.info("listening on %s rooms=%s serverUrl=%s admin=%s native_secret=%s",
+    log.info("listening on %s rooms=%s serverUrl=%s admin=%s native_secret=%s legacy=%s devices=%s",
              LISTEN, allowed_rooms(), LIVEKIT_NATIVE_URL, ADMIN_URL,
-             f"{len(NATIVE_SECRETS)} key(s)" if NATIVE_SECRETS else "MISSING")
+             f"{len(NATIVE_SECRETS)} key(s)" if NATIVE_SECRETS else "MISSING",
+             "on" if LEGACY_ENABLED else "off",
+             (f"{len(current_devices() or {})} 台" if current_devices() is not None else "未加载")
+             if DEVICES_FILE else "未启用")
+    if not LEGACY_ENABLED and current_devices() is None:
+        log.error("旧路径已关（CC_NATIVE_LEGACY=off）而设备表没加载：所有 App 取票都会失败")
     ThreadingHTTPServer((host.strip("[]"), int(port)), Handler).serve_forever()
 
 

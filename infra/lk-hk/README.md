@@ -134,6 +134,7 @@ App ──TLS──► turn.<域名>:443 ──► 全局外部代理型 NLB（G
 |---|---|---|---|
 | `livekit-server` | `lk-render-secrets sfu` | `/run/livekit/keys.yaml` | `config.yaml` 里 `key_file:` 指向它（livekit-server 要求它 others 位为 0） |
 | `cc-native-token` | `lk-render-secrets native` | `/run/cc-native-token/secrets.env` | 第二个 `EnvironmentFile`，systemd 以 root 读完再降权到 `ccnative` |
+| `cc-native-token` | 同上（`reload` 时 `lk-render-secrets devices`） | `/run/cc-native-token/devices.json`（**root:ccnative 0640**） | 服务自己读设备表，SIGHUP / mtime 变化时重读，见下「按设备签发」 |
 
 - **不敏感项放本机静态文件，不进 Secret Manager。** `/etc/livekit/render.conf`（root 0644）：
   项目、API key、两个 secret 名；`/etc/cc-native-token/token.env`（0644）：信令地址、兜底房间名单、监听地址。
@@ -152,11 +153,50 @@ App ──TLS──► turn.<域名>:443 ──► 全局外部代理型 NLB（G
   本机这份用 `sudo infra/lk-hk/install.sh --api-key <新 key> --restart-sfu` 改。
   只换 secret 不用动本机：在 Secret Manager 加新版本，重启两个服务就读到 `latest`。
 
+### 按设备签发（2027-01-01 起）
+
+App 取票从「所有设备共用一把 `livekit-native-secret`」改成每台设备一把自己的密钥，能单独停用 / 轮换，日志看得出是哪台。
+协议（App 要怎么改）见 `docs/livekit-cross-end-contract.md` §5i；代码在 `infra/native-token/token_server.py` 文件头。
+
+- **设备表**：第三个 secret `livekit-native-devices`（`render.conf` 的 `CC_NATIVE_DEVICES_NAME` 可改名），JSON。
+  由 cc-tw 上的 `scripts/native-devices.py` 维护（每次改动加一个新版本，旧版本保留，可 `rollback <版本号>`）。
+- **渲染**：`lk-render-secrets native` 顺带把它渲染成 `/run/cc-native-token/devices.json`（**root:ccnative 0640**，服务自己读）；
+  secret 不存在 / 没授权（403/404）⇒ 不写这个文件，签票服务只走旧共享密钥路径（带 `X-CC-Device` 的请求回 503）。
+- **不重启生效**：`sudo systemctl reload cc-native-token` = `ExecReload` 先重渲设备表、再 SIGHUP，服务立刻重读，不断连。
+  服务另外每 30 秒看一眼文件 mtime。重渲失败 ⇒ reload 报失败，服务沿用内存里那份；文件坏了 / 没了 ⇒ 同样沿用上一份（打日志）。
+  ⚠️ 所以**停用设备要用 `disable`（写新版本）**，别靠删掉整个 secret —— 删了服务会沿用旧表。
+- **停用的效果**：新请求立刻 403；**已签出的 LiveKit token 照旧有效到过期（`TOKEN_TTL` = 15 分钟），已连上的会话不会断**
+  （token 只在进房时校验）。要立刻踢：
+  ```
+  sudo sh -c 'set -a; . /etc/cc-native-token/token.env; . /run/cc-native-token/secrets.env; set +a;
+              exec python3 /opt/cc-native-token/token_server.py kick <设备 id> [--dry-run]'
+  ```
+  按参与者属性 `cc.device_id` 找人、调本机管理口 `RemoveParticipant`（Twirp 不对公网开，所以只能在本机跑）。
+  App 理论上能改自己的属性，踢完再对一下签票日志里这台设备最近签的 identity。
+  注意被踢的 App 会自己重连 —— 重连要重新取票，设备已停用就进不来了。
+- **日志**：每次签票 `token issued room=… identity=… device=<id>|legacy key=<第几把>`；被拒 `设备取票被拒 device=… ：原因`；
+  旧路径每次用到一条 WARNING `legacy native auth …`。看迁移进度：
+  `journalctl -u cc-native-token --since -7d | grep -c 'legacy native auth'`
+- **关旧路径**：所有 App 都配对、上面那条连续几天为 0 ⇒ `sudo infra/lk-hk/install.sh --legacy off`（写 `token.env` 的
+  `CC_NATIVE_LEGACY=off` 并重启签票服务）；回滚 `--legacy on`。关之后 `livekit-native-secret` 的版本先 disable 不 destroy。
+- **权限**（Chris 手动开，安装脚本不碰 IAM）：
+  ```
+  # 签票服务那台机器的服务账号：读设备表
+  gcloud secrets add-iam-policy-binding livekit-native-devices --project <项目> \
+    --member serviceAccount:<LiveKit 专机服务账号> --role roles/secretmanager.secretAccessor
+  # 跑 native-devices.py 的身份（cc-tw 上的人 / 服务账号）：读 ＋ 加版本
+  gcloud secrets add-iam-policy-binding livekit-native-devices --project <项目> \
+    --member <user:… 或 serviceAccount:…> --role roles/secretmanager.secretAccessor
+  gcloud secrets add-iam-policy-binding livekit-native-devices --project <项目> \
+    --member <同上> --role roles/secretmanager.secretVersionAdder
+  ```
+  bot 的服务账号**不需要**这个 secret（bot 不验 App 的签名）。
+
 ### 新机器复用
 
-1. 给这台机器的服务账号在两个 secret 上开读权限：
+1. 给这台机器的服务账号在三个 secret 上开读权限（设备表那个还没建可以先不开，见上「按设备签发」）：
    ```
-   for s in livekit-api-secret livekit-native-secret; do
+   for s in livekit-api-secret livekit-native-secret livekit-native-devices; do
      gcloud secrets add-iam-policy-binding $s --project <项目> \
        --member serviceAccount:<服务账号> --role roles/secretmanager.secretAccessor
    done

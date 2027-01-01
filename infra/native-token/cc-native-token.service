@@ -16,7 +16,14 @@ EnvironmentFile=/etc/cc-native-token/token.env
 # 真正的「缺了就不起」由渲染脚本的退出码保证（它失败 ExecStart 根本不会跑）。
 ExecStartPre=+/usr/local/sbin/lk-render-secrets native /run/cc-native-token/secrets.env
 EnvironmentFile=-/run/cc-native-token/secrets.env
+# 设备表（按设备签发）：同一个 ExecStartPre 渲染到这里，root:ccnative 0640，服务自己读、能不重启重读。
+# secret 还没建时没有这个文件，服务只走旧的共享密钥路径。
+Environment=CC_NATIVE_DEVICES_FILE=/run/cc-native-token/devices.json
 ExecStart=/usr/bin/python3 /opt/cc-native-token/token_server.py
+# systemctl reload cc-native-token：从 Secret Manager 重渲设备表，再 SIGHUP 让服务立刻重读（不断连、约 1 秒）。
+# 渲染失败 reload 就报失败、不发 HUP，服务沿用内存里那份设备表。
+ExecReload=+/usr/local/sbin/lk-render-secrets devices /run/cc-native-token/devices.json
+ExecReload=/bin/kill -HUP $MAINPID
 # 停止后 /run/cc-native-token 整个删掉
 RuntimeDirectory=cc-native-token
 RuntimeDirectoryMode=0700

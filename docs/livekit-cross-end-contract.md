@@ -712,6 +712,73 @@ App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得�
 完整对接说明（含 Mac 沙箱读文件的做法）见 [`docs/local-mac-stack.md`](local-mac-stack.md)「给 App 的接口」。
 客户端：⏳ 待接（Mac 版 App，tommy）。
 
+## 5i. 取票：按设备签发（签票服务 `infra/native-token/token_server.py`，2027-01-01）
+
+**取票接口**（线上 `https://live.higcp.com/native/api/...`，本地一键版见 §5h）：
+
+| 接口 | scope（签名串第一段） | 返回 |
+|---|---|---|
+| `POST /api/token?room=<房间>`，body `{}` | 房间名 | `{serverUrl, roomName, participantName, participantToken}` |
+| `GET /api/rooms` | 字面量 `rooms` | `{rooms:[…], at}`（每项见 §5f） |
+
+**以前**：所有设备共用一把密钥，`X-CC-Ts` ＋ `X-CC-Sig = hex(HMAC-SHA256(共享密钥, "<scope>:<ts>"))`。服务端分不出是哪台设备，也没法单独吊销。
+**现在**：每台设备一把自己的密钥，多发一个头、签名串带上设备 id。**旧签法过渡期照常可用**（服务端日志每次记一条 legacy），
+所有设备换完之后服务端会关掉它。
+
+### 请求头（新签法）
+
+| 头 | 值 |
+|---|---|
+| `X-CC-Device` | 设备 id，`[A-Za-z0-9_-]{1,64}`，如 `d_3fa9c2e1` |
+| `X-CC-Ts` | Unix 秒（整数字符串），跟服务端差 ±300 秒以内 |
+| `X-CC-Sig` | `hex(HMAC-SHA256(key = 设备密钥串的 UTF-8 字节, msg = "<scope>:<ts>:<设备 id>"))`，**小写**十六进制 |
+
+- 密钥是 64 位十六进制字符串，**直接拿这个字符串的 UTF-8 字节当 HMAC key**（不要先 hex 解码成 32 字节）—— 跟旧签法一样。
+- 例：房间 `jarvis`、ts `1767225600`、设备 `d_3fa9c2e1` ⇒ msg = `jarvis:1767225600:d_3fa9c2e1`；取房间列表时 msg = `rooms:1767225600:d_3fa9c2e1`。
+- `X-CC-Entry` 由线上 Caddy 打，App 不用管。
+
+### 错误码（App 要区分处理，文案是中文可直接显示）
+
+| 状态 | 含义 | App 该怎么做 |
+|---|---|---|
+| 401 | 缺头 / 时间戳不是数字 / 超出 ±300 秒 | 提示检查设备时钟 |
+| 403 `签名不匹配` | 密钥不对 | 提示重新配对，**不要自动重试** |
+| 403 `设备未登记：…` / `设备已停用：…` | 设备被删 / 被停用 | 明确提示「这台设备已停用，请重新配对」，**不要自动重试** |
+| 403 `该设备无权进入房间：…` | 该设备有房间白名单，这个房间不在里面 | 提示无权限（`/api/rooms` 本来就只列它能进的房间） |
+| 403 `旧的共享密钥取票已停用…` | 服务端关了旧签法，而 App 还在用 | 引导去配对设备 |
+| 400 `X-CC-Device 格式不对` | 设备 id 里有非法字符 | 配对时就该校验掉 |
+| 503 `设备表未配置…` | 服务端还没上设备表 | 过渡期可退回旧签法重试一次 |
+
+### 签出的 token
+
+- identity 仍是 `voice_assistant_user_<小写 UUID>`，跟以前一样（bot 侧只认这个形状，没改）。
+- 多一个参与者属性 `cc.device_id = <设备 id>`（JWT 顶层 `attributes`）。App 不要覆盖这个键（App 有 `canUpdateOwnMetadata`，技术上能改，
+  所以服务端以自己的签票日志为准）。旧签法签出的票不带它。
+- 有效期 15 分钟（`TOKEN_TTL`），只在进房时校验：**设备被停用后，已连着的会话不断**，下次进房 / 断线重连时取票才 403。
+  服务端要立刻踢人另有管理命令（`token_server.py kick <设备 id>`，见 `infra/lk-hk/README.md`「按设备签发」）。
+
+### 密钥从哪来、怎么存（App 端 —— iPhone 和 Mac 两端都要做）
+
+1. **登记**（服务端，Chris 在 cc-tw 上）：`python3 scripts/native-devices.py add --note "Chris iPhone"` → 得到设备 id；
+   `python3 scripts/native-devices.py show-secret <设备 id>` 打印三行：`device:` / `secret:` / `pair:`，
+   其中 `pair:` 是配对链接 `closecrab://pair?device=<设备 id>&secret=<64 位 hex>`。**密钥不经飞书 / 聊天记录传**，只在终端显示。
+2. **装进 App**：设置里「配对设备」——支持①粘贴 / 点开 `closecrab://pair?...` 链接（Mac 点链接、iPhone 可扫终端二维码，
+   例如 `qrencode -t ansiutf8 '<pair 链接>'`），②手动填设备 id ＋ 密钥两个框。落盘前校验：设备 id 匹配 `^[A-Za-z0-9_-]{1,64}$`，
+   密钥匹配 `^[0-9a-f]{64}$`。
+3. **存储**：密钥存 Keychain，`kSecAttrAccessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`（**ThisDeviceOnly**：
+   不进 iCloud 钥匙串、不随备份迁到别的设备 —— 一台设备一把的前提）；`kSecAttrSynchronizable` 不设 / 设 false。
+   设备 id 不是秘密，可放 UserDefaults（也可一起放 Keychain）。现有那把共享密钥的 Keychain 项目前是 `AfterFirstUnlock`，
+   过渡期保留不动，配对成功后可以删掉。
+4. **签名**（`CCEndpoint.signedHeaders`）：有设备 id ＋ 密钥 ⇒ 发 `X-CC-Device`，签 `"<scope>:<ts>:<设备 id>"`；
+   没配对 ⇒ 照旧签（过渡期兼容，服务端关旧路径后会回 403「旧的共享密钥取票已停用」）。`/api/token` 和 `/api/rooms` 两处都改。
+5. **错误处理**：按上面错误码表；403 停用 / 未登记 / 签名不匹配时停在「请重新配对」，别循环重试（Cloud Armor 按 IP 限速每分钟 300 次）。
+6. **轮换**：服务端 `rotate <设备 id>` 后新旧两把都认；App 重新配对（用 `show-secret` 出的新链接覆盖 Keychain 里那把）即可，
+   App 端不用知道有两把。服务端在日志里看到这台设备 `key=0`（新那把）后再删旧的。
+7. **本地一键版（§5h）不变**：本机套件不启用设备表，继续用 `secretFile` 里的共享密钥、旧签法；别给本地模式发 `X-CC-Device`
+   （会回 503「设备表未配置」）。
+
+客户端：⏳ 待接（tommy，iPhone ＋ Mac）。
+
 ## 怎么选：RPC / 属性 / 数据消息
 
 | | 用它当 | 判据 |
