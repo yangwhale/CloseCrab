@@ -52,6 +52,11 @@ def _load_bot_config(bot_name: str) -> dict:
     return cfg
 
 
+def gbrain_index_enabled(gbrain_cfg) -> bool:
+    """GBrain 索引要不要注入 system prompt：只有显式 `enabled: true` 才注入，缺省 / 其他值一律不注入。"""
+    return isinstance(gbrain_cfg, dict) and gbrain_cfg.get("enabled") is True
+
+
 def auth_summary(channel_type: str, cfg: dict) -> str:
     """启动日志里的白名单摘要：按当前主通道报对的那份名单，Discord 那份另列。
 
@@ -798,9 +803,11 @@ def main():
                 log.warning(f"  Failed to read MEMORY.md: {e}")
 
     # Phase E: inject GBrain index for ALL worker types (always-in-context)
-    # Per-bot opt-out via Firestore bots/{name}.gbrain_index.enabled=false
+    # 要显式 opt-in：Firestore bots/{name}.gbrain_index.enabled 必须是 true（2027-01-02 起缺省关）。
+    # GBrain 装的是私人记忆的副本，以前缺省开，没写这个字段的 bot（包括对外网页 bot）
+    # 会把它注入 system prompt，外部用户能套出来。
     gbrain_cfg = cfg.get("gbrain_index") or {}
-    if gbrain_cfg.get("enabled", True):
+    if gbrain_index_enabled(gbrain_cfg):
         import asyncio as _asyncio_for_gbrain
         from closecrab.utils.gbrain_index import fetch_gbrain_index
         try:

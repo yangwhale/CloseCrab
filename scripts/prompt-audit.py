@@ -157,7 +157,7 @@ def size_gbrain_index(bot_name: str = "default") -> dict:
         db = firestore_client()
         cfg = (db.collection("bots").document(bot_name).get().to_dict() or {})
         gi = cfg.get("gbrain_index") or {}
-        if not gi.get("enabled"):
+        if gi.get("enabled") is not True:
             return {"est_tokens": 0,
                     "note": f"gbrain_index.enabled=False（{gi.get('_archived', '未启用')}）—— 不注入"}
     except Exception as e:
