@@ -3085,13 +3085,14 @@ def is_paused_for_user() -> bool:
         if playback.hold_next_pending() or (playback._player is not None and playback.is_paused()):  # noqa: SLF001
             return True
     except Exception:
-        pass
+        log.debug("读播放器暂停状态失败，按没暂停算", exc_info=True)
     cur = _current_reply_fid
     if cur:
         try:
             from . import livekit_out
             return livekit_out.local_paused(cur)
         except Exception:
+            log.debug("读 App 本地播暂停状态失败，按没暂停算", exc_info=True)
             return False
     return False
 
@@ -3352,14 +3353,12 @@ def hint_allowed() -> tuple[bool, str]:
        复制一份到飞书那边迟早会分叉，而分叉的表现是
        「有时候挡得住有时候挡不住」，最难查。
     """
+    # 暂停先判：暂停着时 `_reply_in_flight` 也是真的（那段卡在 wait_playout 里等继续），
+    # 先判它日志会说「正在播」，其实没出声。两种都不放行，只是原因写对。
+    if is_paused_for_user():
+        return False, "用户暂停着"
     if _reply_in_flight:
         return False, "正式输出正在播（播放器）"
-    try:
-        from . import playback
-        if playback.hold_next_pending():
-            return False, "用户暂停着"
-    except Exception:
-        pass
     if _broadcast_reply_in_flight:
         return False, "正式输出正在播（LiveKit broadcast）"
     if _has_pending_reply():
@@ -3502,19 +3501,29 @@ async def wait_voice_idle(timeout: float = 180.0, *, poll: float = 0.25) -> floa
     并且要**连续两次采样都满足** —— 队列 `get()` 出来到 `_current_speak_task`
     赋值之间有一个窗口，只看一次会正好从那个缝里穿过去。
 
+    **用户暂停着也算闲**（2027-01-01）：暂停 ＝ 整个队列停住，`_play_job` 卡在
+    `wait_playout` 里等用户按继续 / 跳过 / 发新消息，`_current_speak_task` 一直非空。
+    那一刻没有声音，等多久都不会自己播完 —— 小爱同学 03:20 被 App 打断暂停后没人按继续，
+    06:01 自重启就白等满了上限。
+
     超时就返回，**不会永远挡着退出** —— 宁可切掉尾巴也不能让进程卡死。
+    上限 180s 只在真的在出声时才会碰到（暂停已经不算），够一条长回复念完。
     """
     import time as _t
 
     started = _t.monotonic()
     clean = 0
     while _t.monotonic() - started < timeout:
+        if is_paused_for_user():
+            log.info("等语音播完：用户暂停着，没有在出声，不等了")
+            break
         q = _speak_queue
         queued = q.qsize() if q is not None else 0
         speaking = _current_speak_task is not None
         try:
             prog = get_playback_progress()
         except Exception:
+            log.debug("读播放进度失败，按没在播算", exc_info=True)
             prog = None
         playing = bool(prog and prog[2])       # prog = (played, total, active, fid)
 
