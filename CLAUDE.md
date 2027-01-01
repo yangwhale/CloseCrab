@@ -89,6 +89,10 @@ scripts/stack-check.sh [--gateway URL]      # 全栈巡检：6 个仓库 + 在�
 scripts/dsh-setup.sh [--check]               # 建 dsh worker 用的 cordis profile（幂等）
                                              # 部署指南（含 LiteLLM 网关要求）见 docs/dsh-worker-deploy.md
 
+# 依赖 / CI（锁文件升级流程见 requirements/README.md；CI 各步与本地复现见 docs/ci.md）
+PYTHON=/tmp/<venv>/bin/python scripts/lock-deps.sh [--check]   # 从临时 venv 重新生成 / 核对锁文件，别在线上 bot 的系统 python 里升包
+                                             # push / PR 自动跑 .github/workflows/ci.yml：pytest · ruff（ruff.toml）· precommit-scan ＋ gitleaks
+
 # 可观测性 / 备份
 python3 scripts/memory-audit.py --action-only         # 记忆体检（周一 cron）
 python3 scripts/prompt-audit.py --bot <bot>           # cold-start token 账 + 环比

@@ -1,0 +1,7 @@
+# 开发 / CI 用的工具（不进生产：deploy.sh 不装这个文件）。
+# 手工维护、精确钉版本；升级时改这里并在本地跑一遍 `python3 -m pytest -q` 和 `ruff check .`。
+# 用法见 docs/ci.md。
+pytest==9.0.3
+pytest-asyncio==1.3.0
+pytest-timeout==2.4.0
+ruff==0.17.3

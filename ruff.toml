@@ -1,0 +1,15 @@
+# ruff 配置 —— 保守起步：只开「一定是错」的规则，不管风格。
+# CI（.github/workflows/ci.yml 的 lint job）和本地都跑 `ruff check .`。
+# 不开 `ruff format`，也不要整仓 `ruff check --fix`：多人 / 多个助手并行改代码时，
+# 大面积格式化会把所有人的分支都弄冲突。要加规则，先看 `ruff check --select <新规则> --statistics .`
+# 的条数，能一次修干净再加进来。
+target-version = "py312"   # 跟生产一致（Ubuntu 24.04 自带 python3 3.12）
+
+[lint]
+select = [
+    "E9",    # 语法错误 / 读不了的文件
+    "F63",   # 恒真恒假的比较（`is` 比字面量、`assert (x, y)` 之类）
+    "F7",    # 语句位置不对（循环外的 break / continue、函数外的 return / yield）
+    "F82",   # 未定义的名字（F821 / F822 / F823）
+]
+# F401（没用到的 import）暂不开：条数多、且不少是有意的副作用 import。

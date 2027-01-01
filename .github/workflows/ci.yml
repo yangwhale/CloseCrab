@@ -1,0 +1,102 @@
+# CloseCrab CI：测试 / ruff / 泄露扫描。说明和本地复现见 docs/ci.md。
+#
+# 约定：
+# - 不用任何仓库 secret（GITHUB_TOKEN 是 Actions 自动发的临时令牌，只读）。
+# - 权限最小化：顶层 contents: read；只有 gitleaks 额外要 pull-requests: read（读 PR 的提交列表）。
+# - 第三方 action 一律钉 commit SHA（注释里是对应的版本号），升级时连 SHA 一起换。
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12" # 跟生产一致：Ubuntu 24.04 自带 python3 3.12
+
+      - name: System packages
+        # ffmpeg/ffprobe：音频相关测试要；libopus0：Discord 语音编码；libportaudio2：sounddevice 导入时要
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg libopus0 libportaudio2
+
+      - name: Python dependencies (same lock files as deploy.sh --voice)
+        run: |
+          python3 -m pip install -q --upgrade pip
+          python3 -m pip install -q -r requirements/base.lock
+          # --no-deps 跟 deploy.sh 一致：voice.lock 故意跟 livekit-agents 的硬钉不一致，理由见 requirements/voice.in
+          python3 -m pip install -q --no-deps -r requirements/voice.lock
+          python3 -m pip install -q -r requirements/dev.txt
+
+      - name: pytest
+        env:
+          PYTEST_ADDOPTS: "--timeout=300"
+        run: python3 -m pytest -q
+
+  lint:
+    name: ruff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff (version pinned in requirements/dev.txt)
+        run: python3 -m pip install -q "$(grep -E '^ruff==' requirements/dev.txt)"
+
+      - name: ruff check (rules in ruff.toml)
+        run: ruff check --output-format=github .
+
+  secrets:
+    name: leak scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # gitleaks 要扫本次 push / PR 涉及的提交
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: precommit-scan (generic rules only)
+        # CI 里没有私有词表（也绝不该有），脚本会提示「只跑通用规则」后照常扫：
+        # 有阻断型命中退 1，只有告警退 0。
+        run: python3 scripts/precommit-scan.py --all-files
+
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # Actions 自动发的只读令牌，不是存进仓库的 secret
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          # 公开仓库的 artifact 谁都能下，扫描报告里有命中片段，不上传
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          # 个人账号的仓库不需要 GITLEAKS_LICENSE；规则放行见仓库根 .gitleaks.toml

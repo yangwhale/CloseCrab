@@ -9,6 +9,15 @@
 # Usage:
 #   scripts/lock-deps.sh           # regenerate base.lock + voice.lock
 #   scripts/lock-deps.sh --check   # verify lock matches current install (CI)
+#   PYTHON=/tmp/venv/bin/python scripts/lock-deps.sh
+#                                  # introspect a throwaway venv instead of the
+#                                  # system python3 (upgrade without touching
+#                                  # the live bots' site-packages; see
+#                                  # requirements/README.md)
+#
+# A `# lock-exclude: <pkg>` line in a *.in file keeps <pkg> (and anything only
+# reachable through it) out of the generated lock. voice.in uses it for
+# antlr4-python3-runtime — see the comment there.
 #
 # Workflow when upgrading a dependency:
 #   1. Edit requirements/base.in (or voice.in)
@@ -22,6 +31,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$SCRIPT_DIR"
+
+PYTHON="${PYTHON:-python3}"
 
 CHECK_MODE=false
 if [[ "${1:-}" == "--check" ]]; then
@@ -43,10 +54,14 @@ regenerate_lock() {
         extra_list=$(grep -vE '^\s*(#|$)' "$extra_in" | awk '{print $1}')
     fi
 
+    local excludes
+    excludes=$(cat "$in_file" ${extra_in:+"$extra_in"} 2>/dev/null \
+        | sed -nE 's/^[[:space:]]*#[[:space:]]*lock-exclude:[[:space:]]*([^[:space:]]+).*/\1/p')
+
     local tmp
     tmp=$(mktemp)
 
-    TOPS="$top_list" EXTRAS="$extra_list" python3 <<'PY' > "$tmp"
+    TOPS="$top_list" EXTRAS="$extra_list" EXCLUDES="$excludes" "$PYTHON" <<'PY' > "$tmp"
 import importlib.metadata as md
 import os
 import sys
@@ -54,9 +69,11 @@ import sys
 def norm(n):
     return n.lower().replace("_", "-").strip()
 
+EXCLUDES = {norm(n) for n in os.environ.get("EXCLUDES", "").split() if n}
+
 def walk(name, seen):
     n = norm(name)
-    if n in seen:
+    if n in seen or n in EXCLUDES:
         return
     seen.add(n)
     try:
@@ -121,13 +138,17 @@ EOF
     } > "${lock_file}.new"
 
     if $CHECK_MODE; then
-        if diff -q "$lock_file" "${lock_file}.new" >/dev/null 2>&1; then
+        # Compare sorted package lines only: the header carries a date stamp that is
+        # rewritten on every run, so a byte diff would report drift every day.
+        if diff -q <(grep -vE '^[[:space:]]*(#|$)' "$lock_file" | sort) \
+                   <(grep -vE '^[[:space:]]*(#|$)' "${lock_file}.new" | sort) >/dev/null 2>&1; then
             echo "  ✓ $lock_file matches current install"
             rm -f "${lock_file}.new"
             return 0
         else
             echo "  ✗ $lock_file DRIFTED from current install:"
-            diff "$lock_file" "${lock_file}.new" || true
+            diff <(grep -vE '^[[:space:]]*(#|$)' "$lock_file" | sort) \
+                 <(grep -vE '^[[:space:]]*(#|$)' "${lock_file}.new" | sort) || true
             rm -f "${lock_file}.new"
             return 1
         fi
@@ -145,7 +166,7 @@ EOF
     if [[ "$count" -eq 0 ]]; then
         rm -f "${lock_file}.new" "$tmp"
         echo "  ERROR: closure for $in_file is EMPTY — nothing written." >&2
-        echo "         The listed packages aren't installed in $(command -v python3)." >&2
+        echo "         The listed packages aren't installed in $(command -v "$PYTHON")." >&2
         echo "         Install them first, then re-run. An empty lock is not a" >&2
         echo "         valid lock: 'pip install -r' on it exits 0 and installs nothing." >&2
         return 1
