@@ -1,0 +1,8 @@
+# CloseCrab 测试依赖（只有跑 tests/ 才要，bot 运行时不需要，deploy.sh 不装）。
+#
+# 装法：pip install --user -r requirements/test.lock
+# 跑法与标记见 docs/testing.md。改了这里跑 scripts/lock-deps.sh 重新生成 test.lock。
+
+pytest
+pytest-asyncio   # 少数 async 用例挂 @pytest.mark.asyncio（pytest.ini 里 asyncio_mode = strict）
+pytest-timeout   # pytest.ini 的 timeout = 120：单个用例卡住就判失败，整轮不挂死

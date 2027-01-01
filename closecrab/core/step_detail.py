@@ -11,7 +11,7 @@ Chris 2026-12-15 07:26：「你看这个显示的是不是有截断？」—— 
 - 返回前**脱敏**（token / key= / password / Bearer / 私钥块 / 常见云厂商密钥格式）—— 记的时候就脱，
   内存里根本不存原文。
 
-纯逻辑，不碰 IO，能直接单测（`test_step_detail.py`）。
+纯逻辑，不碰 IO，能直接单测（`tests/test_step_detail.py`）。
 """
 from __future__ import annotations
 

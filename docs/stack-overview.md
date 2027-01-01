@@ -115,7 +115,7 @@
 
 | 仓库 | 命令 | ⚠️ |
 |---|---|---|
-| CloseCrab | `scripts/closecrab-smoke-test.sh <bot> --json --actions` | |
+| CloseCrab | 单测 `python3 -m pytest -q`（仓库根，快速子集加 `-m "not slow"`）；部署后体检 `scripts/closecrab-smoke-test.sh <bot> --json --actions` | 测试都在 `tests/`，标记和 xfail 清单见 [`docs/testing.md`](testing.md) |
 | livekit-gemini-agent | `./run-tests.sh` | **不要用 pytest** —— 测试函数叫 `t_*`，pytest 报 `collected 0 items` 然后退出码 0，看着全绿其实一个都没跑 |
 | liveavatar-gateway | `pytest tests/ -q` ＋ `python smoke.py` | 冒烟不碰 GPU、不连 LiveKit |
 | agent-starter-swift | Docker 里 `swiftc` 离线编译 ＋ 纯逻辑回归 | 见仓库内说明 |

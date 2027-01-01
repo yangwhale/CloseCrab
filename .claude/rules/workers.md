@@ -48,7 +48,7 @@ Claude Code 自动读取 `~/.claude.json` 中的 `mcpServers`，无需代码干�
 ### 两轮之间 CLI 自己开的一轮（2026-12-14 实测）
 后台任务跑完，CLI 依次发 `system/task_notification` → `system/init` → 主 agent 的话 → `result`，**没有 user 回显**。
 这一轮还没出 `result` 时 send() 发了新消息，流里先到的 `result` 是**通知那一轮的** —— `_bg_turn_open()` 认这个，
-把它交给后台出口、接着等这条消息自己的那一轮（`test_between_turns_result.py`）。
+把它交给后台出口、接着等这条消息自己的那一轮（`tests/test_between_turns_result.py`）。
 SendMessage 恢复子 agent：`task_started` 的 `task_id` 不变、`tool_use_id` 是 **SendMessage 的**，恢复后子 agent 的
 `parent_tool_use_id` 仍是**原来那个 Agent 调用** —— 归属对法见 `turn_steps.note_task_started`。
 
@@ -56,7 +56,7 @@ SendMessage 恢复子 agent：`task_started` 的 `task_id` 不变、`tool_use_id
 `interrupt()` 发的 control_request 默认带 `spare_background_tasks: true`（CLI 未公开的内部字段，
 只对这一次请求生效，旧 CLI 忽略）：只停当前轮，run_in_background 的子 agent 继续跑、跑完照常走上面那条
 「两轮之间」的路。不带的话子 agent 被 `killed`，**而且被杀的子 agent 无法用 SendMessage 续跑**。
-要连后台一起停用 `interrupt(spare_background=False)`（`test_claude_interrupt_spare_bg.py`）。
+要连后台一起停用 `interrupt(spare_background=False)`（`tests/test_claude_interrupt_spare_bg.py`）。
 
 ## GeminiACPWorker（gemini_acp.py）
 
@@ -115,7 +115,7 @@ ACP 上只有 `tool_call name=invoke_subagent`（`rawInput` 带 Role / Prompt / 
 `acp_subagent.py` 把它翻成 Claude worker 那套（`Agent` tool_use ＋ `task_started` ＋ 带 `parent_tool_use_id`
 的任务行），这一轮正常结束时补 `task_notification completed`（被取消的不补，BotCore 标「不知道」）。
 挂在 `GeminiACPWorker` 上，jetski / agy 都继承。⚠️ 别再按 title 含 `subagent` 就 `return` —— 原来就是这样
-把派活那一行整个吞掉的（`test_acp_subagent.py`）。
+把派活那一行整个吞掉的（`tests/test_acp_subagent.py`）。
 
 **提前放行打开时（`JETSKI_ASYNC_SUBAGENTS` 里的 bot）**，上面「一起收尾」换成逐个更新（`jetski_subagents.py`，2026-12-30）：
 - 子 agent 按后台算（这一轮结束后仍是 `running`），每秒增量读一次会话记录

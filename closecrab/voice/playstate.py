@@ -401,7 +401,7 @@ def command_for(intent: str, fid: str | None, snap: dict,
     ⭐ 逐条照抄 App 的 `CCPlaySync.command` ＋ `CCPlaySync.rpc`（agent-starter-swift `CCPlaySync.swift`）。
     飞书卡片、语音口令换算出来的跟 App 按同一颗键发出来的**一字不差**，再交给同一个执行入口
     （`BotVoiceClient.rpc`）——「用同样的 API 调同样的接口」（Chris 12-15 11:50）。改一边要改另一边，
-    `test_voice_playback_entrypoints.py` 钉着这张对照表。
+    `tests/test_voice_playback_entrypoints.py` 钉着这张对照表。
 
     `fid` ＝ 点的是哪段（飞书卡片就是卡片那段；None ＝ 一颗键，不点名）。`seconds` 只给 forward / rewind 用。
     """

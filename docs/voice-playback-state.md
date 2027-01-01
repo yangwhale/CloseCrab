@@ -79,7 +79,7 @@ Chris 11:50：「飞书那几个按钮跟 App 不同步……最好把飞书那�
 | 老接口 `control()` / sidecar 的 `pause_stream` 等 | 翻成同一条 RPC | 同上 |
 
 - `intent` 的换算规则在 `playstate.command_for`，**逐条照抄 App 的 `CCPlaySync.command` ＋ `rpc`**：飞书上点 ⏸ 和 App 上点 ⏸
-  发出来的是同一条 `cc.playback.pause {fid}`。`test_voice_playback_entrypoints.py` 有一张对照表钉着，改 App 那边要一起改。
+  发出来的是同一条 `cc.playback.pause {fid}`。`tests/test_voice_playback_entrypoints.py` 有一张对照表钉着，改 App 那边要一起改。
 - `rpc` 里是原来散在 RPC handler、`control`、飞书分支里的判断（点名 fid 的暂停 / 继续、跳过、重播排队、按秒挪），只此一份。
 - ±10 秒一律走 `playback.seek_seconds`（App 的 `{sec}` 同一条）。原来飞书 / 口令把秒数先按总长换成比例，还在合成、总长未知时
   直接失败 —— App 能挪、飞书不能。
@@ -236,10 +236,10 @@ Chris 的场景：Mac 和手机都是新 App、都有文件 → `local`，两台
 
 ## 测试
 
-- 服务端 `test_voice_playback_entrypoints.py`（12-15 11:50 补）：意图换算跟 App 的对照表；飞书 ⏸ → 版本号涨、广播、App 拉到同一版、
+- 服务端 `tests/test_voice_playback_entrypoints.py`（12-15 11:50 补）：意图换算跟 App 的对照表；飞书 ⏸ → 版本号涨、广播、App 拉到同一版、
   发的是 App 那条 RPC；飞书重播旧段跟 App 重播结果逐项相同；口令同理；两次暂停不记 hold；合成中 ⏩ 能挪；卡片跟着 App 的暂停 / 继续
   变图标、一张卡片一个任务、patch 有节流；grep 守门（飞书 / 口令 / RPC handler 不绕开 `rpc`）。故意改坏 8 处，全部抓到。
-- 服务端 `test_voice_playback_state.py`：纯状态机（钟可注入）、`choose_mode` 真值表、接真的 consumer / `_play_job` / `UnifiedPlayer`
+- 服务端 `tests/test_voice_playback_state.py`：纯状态机（钟可注入）、`choose_mode` 真值表、接真的 consumer / `_play_job` / `UnifiedPlayer`
   跑 Chris 的场景（Mac 重播旧段 → 状态换成它 → local / live；Mac 暂停 → 状态停、钟停、不往下轮）、重播时当前段让路后队列接着走、
   local 段按钟放完、RPC。
 - App `Tests/CCPlaySyncTests.swift`（docker）：解析、版本号、位置、校时（两台钟差 51 秒、往返差 8 倍算出的位置差 < 0.1 秒）、
@@ -271,4 +271,4 @@ iPhone 发起的只有 13:26:49–51 的两次 ±10 秒（RPC 带 remoteSeek）�
 **服务端顺带改的**：
 - `BotVoiceClient.rpc` 每一下留一行 `播放控制 cc.playback.X {…} from=<identity> → ok 状态 vA→vB`（原来分不出 Mac 和 iPhone）。
 - 任何设备按继续都清整段的「停着」账（原来只有飞书清；Mac 停、iPhone 继续后 `local_paused` 一直为真）。
-- `test_voice_playback_symmetry.py`：同一串操作全 Mac / 全 iPhone / 交替发，状态与广播逐步一样。
+- `tests/test_voice_playback_symmetry.py`：同一串操作全 Mac / 全 iPhone / 交替发，状态与广播逐步一样。

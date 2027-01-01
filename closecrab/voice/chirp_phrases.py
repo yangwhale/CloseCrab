@@ -185,7 +185,7 @@ _WORK_CN = [
 ]
 
 # Phrase → boost override. Every key must also appear in one of the groups
-# above (test_chirp_phrases.py checks this — keys that aren't in a group are
+# above (tests/test_chirp_phrases.py checks this — keys that aren't in a group are
 # silently ignored by default_phrases()).
 _PER_PHRASE_BOOST: dict[str, float] = {
     # CloseCrab — has been heard as "Cloudscribe" / "Close-y-Scribe"

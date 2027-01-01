@@ -98,7 +98,7 @@ RPC 回包 15 KiB 装不下音频。`kind=voice` 的 `ref` 是 clip id（影子�
 **这六个改状态的方法（pause / resume / stop / skip / replay / seek）服务端只有一个执行入口 `BotVoiceClient.rpc`**（2026-12-15，
 Chris 11:50「飞书那几个按钮做得跟 App 一样，用同样的 API 调同样的接口」）。飞书卡片按钮、语音 / 文字口令不会读状态，
 由 `BotVoiceClient.intent` 按 App 同一套规则（`playstate.command_for` ＝ App 的 `CCPlaySync.command`）换算成**同一条** RPC
-再进 `rpc`。改 App 那张换算表时，`playstate.command_for` 和 `test_voice_playback_entrypoints.py` 的对照表一起改。
+再进 `rpc`。改 App 那张换算表时，`playstate.command_for` 和 `tests/test_voice_playback_entrypoints.py` 的对照表一起改。
 
 `cc.reply.got` / `cc.reply.done`（回复语音本地按序播放，2026-12-14，设计见 `docs/voice-reply-pipeline.md`）：
 App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘回 `got`；服务端轮到这段时，房间里**每台** App 都回过 got

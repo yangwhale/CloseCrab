@@ -65,6 +65,10 @@ CloseCrab 将 Claude Code CLI 包装为多平台 AI Bot（Discord/飞书/钉钉�
 ./run.sh <bot_name>                          # 带自动重启的 wrapper
 ./deploy.sh [--cc-only|--bot|--npm|--voice]  # 完整 / 分步安装
 
+# 测试（全在 tests/；标记、xfail 清单见 docs/testing.md；依赖 pip install --user -r requirements/test.lock）
+python3 -m pytest -q                         # 全量，默认跳过 integration
+python3 -m pytest -q -m "not slow"           # 提交前快速子集
+
 # 配置管理
 python3 scripts/config-manage.py list|show <bot>|set-channel <bot> <ch>|set-worker-type <bot> <w>
 python3 scripts/config-manage.py set-feishu-link <bot> on|off   # off：不连飞书、飞书出站全跳过，其余照常；重启生效

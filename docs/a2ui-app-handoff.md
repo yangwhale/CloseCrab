@@ -351,7 +351,7 @@ attributes 例子：`{"lk.segment_id":"cck-19b6a1f0c2d-1a2b3c4d","cc.oseq":"1767
 
 1. bot 重启后（服务端改动要等统一重启），在 App 里对 bot 说「用 ask-form 问我一个多选题」/「出一张重启确认卡给我看看」。
 2. 服务端日志 `~/.claude/closecrab/<bot>/bot.log` 搜 `cc.ui` / `cc.ui.action`：每次推送和回传都有一行（含 sid、行 id、trev、结果）。
-3. 服务端单测：`python3 -m pytest -q test_a2ui_cards.py test_a2ui_livekit.py test_a2ui_scene_cards.py`（用官方 `a2ui-core` 当渲染器点按钮，验证的就是上面这套往返）。
+3. 服务端单测：`python3 -m pytest -q tests/test_a2ui_cards.py tests/test_a2ui_livekit.py tests/test_a2ui_scene_cards.py`（用官方 `a2ui-core` 当渲染器点按钮，验证的就是上面这套往返）。
 
 ## 10. 验收（第一批）
 

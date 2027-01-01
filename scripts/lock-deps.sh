@@ -7,7 +7,7 @@
 # would include hundreds of unrelated Ubuntu packages).
 #
 # Usage:
-#   scripts/lock-deps.sh           # regenerate base.lock + voice.lock
+#   scripts/lock-deps.sh           # regenerate base.lock + voice.lock + test.lock
 #   scripts/lock-deps.sh --check   # verify lock matches current install (CI)
 #   PYTHON=/tmp/venv/bin/python scripts/lock-deps.sh
 #                                  # introspect a throwaway venv instead of the
@@ -182,6 +182,11 @@ regenerate_lock requirements/base.in requirements/base.lock "base" || DRIFT=1
 
 if [[ -f requirements/voice.in ]]; then
     BASE_ONLY=1 regenerate_lock requirements/voice.in requirements/voice.lock "voice" requirements/base.in || DRIFT=1
+fi
+
+if [[ -f requirements/test.in ]]; then
+    # 测试依赖同样只记 base 之外多出来的那部分；deploy.sh 不装它，跑测试的人自己装
+    BASE_ONLY=1 regenerate_lock requirements/test.in requirements/test.lock "test" requirements/base.in || DRIFT=1
 fi
 
 if $CHECK_MODE && [[ $DRIFT -ne 0 ]]; then

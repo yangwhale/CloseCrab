@@ -60,7 +60,7 @@ SILERO_MIN_SPEECH_SECONDS = 0.2
 #: 外接麦录的两段（最高概率 0.35 / 0.61、检出 0.00 / 0.10 s）被拦，实际有话、转写也能出字。
 #: 这类录音响度够（20 ms 帧 RMS 高于 -35 dBFS 的累计 0.76–0.80 s），只是 Silero 打分偏低。
 #: 所以「Silero 说没人声，但响的帧累计够长、概率也不是零」就照样送转写 —— 真没人声时转写会返回空，
-#: 代价只是多一次调用。testdata/stt_silence 的四段反例这个量最多 0.34 s（敲击），留了余量。
+#: 代价只是多一次调用。tests/testdata/stt_silence 的四段反例这个量最多 0.34 s（敲击），留了余量。
 SILERO_RESCUE_LOUD_DBFS = -35.0
 SILERO_RESCUE_LOUD_SECONDS = 0.6
 SILERO_RESCUE_MIN_PMAX = 0.25
@@ -135,7 +135,7 @@ def _p95_frame_dbfs(x) -> float:
 
 #: 第一遍判无人声时再跑一遍，增益拉得更狠（2026-12-21 22:37，Chris：「他是轻声说话的」）：
 #: 117 那段轻声「那个 Tommy 活得好好的呢，你去派他干活」第一遍（拉到 -20 dBFS、+11 dB）检出 0 s，
-#: 拉到 -10 dBFS（+21 dB）检出 1.34 s。testdata 四段反例两遍都是 0 s。
+#: 拉到 -10 dBFS（+21 dB）检出 1.34 s。tests/testdata 四段反例两遍都是 0 s。
 SILERO_LOUD_TARGET_DBFS = -10.0
 SILERO_LOUD_MAX_GAIN_DB = 40.0
 

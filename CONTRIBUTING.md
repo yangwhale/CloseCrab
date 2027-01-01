@@ -15,7 +15,7 @@ Thank you for your interest in contributing to CloseCrab! This document provides
 1. Fork the repository
 2. Create a feature branch: `git checkout -b feature/my-feature`
 3. Make your changes
-4. Test your changes locally with `./run.sh`
+4. Run the test suite from the repo root: `python3 -m pytest -q` (quick subset: `-m "not slow"`; see [docs/testing.md](docs/testing.md)), then try your change locally with `./run.sh`
 5. Commit with clear messages: `git commit -m "feat: add new channel adapter"`
 6. Push and open a PR against `main`
 

@@ -160,14 +160,14 @@ Chris 已经永久授权 evolution 流程内的以下动作，不需要每轮再
 - `test-fast-path.py <bot> <Tool>` — grep bot.log 取四元组（control_request_time / response_time / gap_ms / exact_return_string），自动判 fast-path PASS/FAIL。Anti-pattern 2 防御。
 - `check-binary-alignment.py <bot> [--commit SHA]` — `ps lstart` vs git commit 时间，bot 落后则 FAIL 并打印 SIGHUP 重启命令。Anti-pattern 1 防御。
 - `test-cross-worker-invariant.py <return_string> [...]` — 一条命令 grep 4 worker 的 control_response 解析逻辑（claude_code 用 AST 解 `_approve_keywords`），验证 fast-path 返回值是否被所有 downstream worker 识别。Anti-pattern 3 防御。
-- `test-multi-q-routing.py [--json]` — **Round 6 新增**：mock unit test 验证 claude_code + kilo 的 AskUserQuestion 多问路由（per-Q 1:1 / broadcast / single-Q 三 case）。Anti-pattern 4 防御。**修改 multi-input fast-path 后必跑一次**，零中断风险（不需要 SIGHUP，不 dispatch live case）。
+- `tests/test_multi_q_routing.py [--json]`（原 `scripts/test-multi-q-routing.py`，2027-01 挪进 tests/，也随 pytest 全量跑）— **Round 6 新增**：mock unit test 验证 claude_code + kilo 的 AskUserQuestion 多问路由（per-Q 1:1 / broadcast / single-Q 三 case）。Anti-pattern 4 防御。**修改 multi-input fast-path 后必跑一次**，零中断风险（不需要 SIGHUP，不 dispatch live case）。
 
 Round 3+ 跑 case 之前一行命令组合验证:
 ```bash
 # 一条命令完成 R3+R6 四 anti-pattern 自检
 python3 ~/CloseCrab/scripts/check-binary-alignment.py bunny && \
   python3 ~/CloseCrab/scripts/test-cross-worker-invariant.py approved && \
-  python3 ~/CloseCrab/scripts/test-multi-q-routing.py && \
+  python3 ~/CloseCrab/tests/test_multi_q_routing.py && \
   echo "✅ binary aligned + invariant OK + multi-Q routing OK, 可以 dispatch case"
 # case 跑完
 python3 ~/CloseCrab/scripts/test-fast-path.py bunny ExitPlanMode
