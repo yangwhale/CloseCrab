@@ -163,7 +163,7 @@ scripts/firestore-backup-cron.sh                      # 周度：GCS export + �
   一句话理由：它装的是 MEMORY.md 的副本（同步脚本全量灌 memory 目录），
   而那批内容的索引本来就自动注入，要哪条直接 Read 更快 —— 近 7 天 query 0 次。
   省 8.5K cold start。架构文档仍在 docs/gbrain-integration.md
-- **Secrets**: 绝不硬编码 / 不进 git — Firestore 存 tokens，GKE 用 K8s Secret 挂载；LiveKit 两把密钥在 Secret Manager（见下方 `config/livekit` 行），bot 身份要有这两个 secret 上的 `roles/secretmanager.secretAccessor`；LiveKit 专机（lk-hk）也是本机服务账号直接读，见下方 `库 livekit` 行
+- **Secrets**: 绝不硬编码 / 不进 git — Firestore 存 tokens，GKE 用 K8s Secret 挂载；LiveKit 两把密钥在 Secret Manager（见下方 `config/livekit` 行），bot 身份只需要 `livekit-api-secret` 上的 `roles/secretmanager.secretAccessor`；`livekit-native-secret`（App 取票）只给 LiveKit 专机的服务账号，bot 用不到（2027-01-01 收回各 bot 的读权限）；LiveKit 专机（lk-hk）也是本机服务账号直接读，见下方 `库 livekit` 行
 
 ## Firestore 数据结构
 | Collection | 用途 |
