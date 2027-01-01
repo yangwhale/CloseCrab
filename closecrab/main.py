@@ -46,6 +46,29 @@ def _load_bot_config(bot_name: str) -> dict:
     return cfg
 
 
+def auth_summary(channel_type: str, cfg: dict) -> str:
+    """启动日志里的白名单摘要：按当前主通道报对的那份名单，Discord 那份另列。
+
+    主通道（host / lark）和钉钉的白名单在 `allowed_open_ids`，Discord 的在 `allowed_user_ids`；
+    以前一律打 `allowed_user_ids` 的人数，主通道 bot 上永远是 0，看着像没配白名单。
+    """
+    discord_n = len(cfg.get("allowed_user_ids") or ())
+    open_n = len(cfg.get("allowed_open_ids") or ())
+    if channel_type in ("feishu", "lark"):
+        parts = [f"host {open_n} open_ids"]
+    elif channel_type == "dingtalk":
+        parts = [f"dingtalk {open_n} staff_ids"]
+    elif channel_type == "web":
+        parts = ["web bearer token"]
+    else:
+        parts = [f"discord {discord_n} users"]
+    if channel_type != "discord" and discord_n:
+        parts.append(f"discord {discord_n} users")
+    if cfg.get("allow_all") is True:
+        parts.append("allow_all")
+    return "; ".join(parts)
+
+
 def _resolve_config(bot_name: str) -> dict:
     """解析最终配置，从 Firestore 读取。"""
     cfg = _load_bot_config(bot_name)
@@ -916,7 +939,7 @@ def main():
         team_info = f", team_role={role}, known_bots={cfg['known_team_bots']}"
     model_display = cfg['model'] or f"(default {worker_type})"
     log.info(f"Components assembled: bot={bot_name}, channel={channel_type}, "
-             f"auth={len(cfg['allowed_user_ids'])} users, worker={worker_type}, "
+             f"auth={auth_summary(channel_type, cfg)}, worker={worker_type}, "
              f"model={model_display}, stt={stt_engine_name}{team_info}")
 
     if worker_type == "jetski":
