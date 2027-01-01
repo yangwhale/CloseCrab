@@ -173,6 +173,8 @@ def load_bot_config_from_firestore(bot_name: str) -> dict | None:
         # web channel 自己起 HTTP server，没有平台凭据，只有监听地址
         cfg["web_host"] = channel_cfg.get("host", "127.0.0.1")
         cfg["web_port"] = channel_cfg.get("port", 8800)
+        # 鉴权令牌所在的**环境变量名**（不存令牌本身）；没配就读 CLOSECRAB_WEB_TOKEN。见 channels/web.py
+        cfg["web_auth_token_env"] = channel_cfg.get("auth_token_env", "")
 
     if host_section:
         log.info(f"Loaded config for '{bot_name}' from Firestore "

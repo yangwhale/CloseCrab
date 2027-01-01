@@ -117,6 +117,12 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
 
 ### 配置
 
-Firestore `bots/{name}.channels.web = {host, port}`，`active_channel = "web"`。
+Firestore `bots/{name}.channels.web = {host, port, auth_token_env?}`，`active_channel = "web"`。
+
+**鉴权（2027-01-01 起）**：`host` 不是回环地址（127.0.0.1 / ::1 / localhost）又没配令牌 ⇒ 拒绝启动（exit 1）。
+令牌 = `auth_token_env` 指的环境变量（Firestore 里只存变量名），没配就读 `CLOSECRAB_WEB_TOKEN`；
+配了令牌 ⇒ 所有请求（含静态页）要 `Authorization: Bearer <令牌>`，由反代注入。回环监听另查 `Host` 头
+只能是回环地址（挡 DNS rebinding）—— 反代要把 Host 改写成回环（nginx 默认就是，Caddy 默认**透传**原 Host，
+要 `header_up Host {upstream_hostport}`）。测试 `test_web_auth.py`。
 `config-manage.py create <bot> --channel web --web-port <p>`。
 风格指南在 `channels/web_static/style.md`，前端单文件 `web_static/index.html`。

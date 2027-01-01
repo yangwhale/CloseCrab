@@ -17,7 +17,15 @@
 与 Discord/飞书/钉钉的差别：
 - 没有平台长连接。自己起一个 aiohttp server，交互是**请求–响应**
 - 没有「群/频道」概念，会话由前端传的 session_id 决定
-- 不做鉴权，鉴权在反向代理那层（跟 XProf 那套一致）
+- 鉴权（2027-01-01 起，见 `check_listen_config` / `_guard`）：
+  - 监听非回环地址（不是 127.0.0.1 / ::1 / localhost）时**必须**配共享令牌，否则拒绝启动；
+  - 令牌来源：`bots/{name}.channels.web.auth_token_env`（存**环境变量名**，不存令牌本身），
+    没配就读环境变量 `CLOSECRAB_WEB_TOKEN`。配了令牌 ⇒ 每个请求都要带
+    `Authorization: Bearer <令牌>`（常量时间比较），否则 401；
+  - 监听回环地址时另查 `Host` 头只能是 127.0.0.1 / localhost / [::1]（可带端口），挡 DNS rebinding
+    （跟 infra/native-token/token_server.py 本地模式同一个做法）。前面挂反代的话，反代要把
+    Host 改写成回环地址（nginx 默认就是；Caddy 要 `header_up Host {upstream_hostport}`）。
+  - 没配令牌且只监听回环：照旧不鉴权（兼容现有 bot），靠「只有本机进得来」。
 
 对外接口：
     POST /api/chat      {session_id, text}   → {session_id, reply, latency_ms}
@@ -32,7 +40,10 @@
 """
 
 import asyncio
+import hmac
+import ipaddress
 import logging
+import os
 import re
 import time
 import uuid
@@ -87,6 +98,66 @@ def sanitize_outbound(text: str) -> tuple[str, list[str]]:
     return re.sub(r"\n{3,}", "\n\n", new).strip(), hits
 
 
+# ── 鉴权 ────────────────────────────────────────────────────────
+WEB_TOKEN_ENV = "CLOSECRAB_WEB_TOKEN"
+_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def is_loopback_host(host: str) -> bool:
+    """监听地址是不是回环（127.0.0.0/8、::1、localhost）。空串 / 0.0.0.0 / :: 都不算。"""
+    h = (host or "").strip().lower().strip("[]")
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def resolve_auth_token(token_env: str = "") -> str:
+    """取共享令牌：配了 `auth_token_env` 就读那个环境变量，否则读 `CLOSECRAB_WEB_TOKEN`。
+
+    配了变量名、变量却是空的 ⇒ 抛 ValueError：配了鉴权却悄悄变成不鉴权，比起不来更糟。
+    """
+    name = (token_env or "").strip()
+    if name:
+        tok = os.environ.get(name, "").strip()
+        if not tok:
+            raise ValueError(f"channels.web.auth_token_env={name!r}，但环境变量 {name} 是空的")
+        return tok
+    return os.environ.get(WEB_TOKEN_ENV, "").strip()
+
+
+def check_listen_config(host: str, token: str) -> None:
+    """非回环监听又没令牌 ⇒ 抛 ValueError（main.py 接住后 exit 1）。"""
+    if not is_loopback_host(host) and not token:
+        raise ValueError(
+            f"web channel 监听 {host!r} 不是回环地址，但没有配置鉴权令牌："
+            f"设 bots/<name>.channels.web.auth_token_env（环境变量名）或环境变量 {WEB_TOKEN_ENV}，"
+            f"或者把 host 改回 127.0.0.1")
+
+
+def host_header_ok(host_header: str) -> bool:
+    """Host 头（可带端口）是不是回环地址。挡 DNS rebinding：恶意网页把自己的域名解析到 127.0.0.1，
+    浏览器发来的 Host 仍是那个域名。"""
+    h = (host_header or "").strip().lower()
+    if not h:
+        return False
+    if h.startswith("["):
+        name = h.split("]", 1)[0] + "]"
+    else:
+        name = h.rsplit(":", 1)[0] if ":" in h else h
+    return name in _LOOPBACK_NAMES
+
+
+def bearer_ok(auth_header: str, token: str) -> bool:
+    """`Authorization: Bearer <token>`，常量时间比较。"""
+    a = (auth_header or "").strip()
+    if not token or a[:7].lower() != "bearer ":
+        return False
+    return hmac.compare_digest(a[7:].strip().encode("utf-8"), token.encode("utf-8"))
+
+
 def load_web_style() -> str:
     """web channel 的输出风格指南，注入 system prompt。"""
     p = _STATIC_DIR / "style.md"
@@ -104,11 +175,15 @@ class WebChannel(Channel):
         host: str = "127.0.0.1",
         port: int = 8800,
         state_dir: str | None = None,
+        auth_token: str = "",
     ):
         self._core = core
         self._bot_name = bot_name
         self._host = host
         self._port = int(port)
+        self._auth_token = (auth_token or "").strip()
+        self._check_host_header = is_loopback_host(host)
+        check_listen_config(host, self._auth_token)
         self._state_dir = state_dir
         self._restart_requested = False
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -125,8 +200,19 @@ class WebChannel(Channel):
     def restart_requested(self) -> bool:
         return self._restart_requested
 
-    async def start(self):
-        app = aioweb.Application(client_max_size=8 * 1024 * 1024)
+    @aioweb.middleware
+    async def _guard(self, req, handler):
+        """所有路由（含静态页）先过这里：回环监听查 Host 头，配了令牌查 Bearer。"""
+        if self._check_host_header and not host_header_ok(req.headers.get("Host", "")):
+            log.warning("web: 拒绝非回环 Host 头 %r（%s %s）", req.headers.get("Host", ""), req.method, req.path)
+            return aioweb.json_response({"error": "forbidden host"}, status=403)
+        if self._auth_token and not bearer_ok(req.headers.get("Authorization", ""), self._auth_token):
+            return aioweb.json_response(
+                {"error": "unauthorized"}, status=401, headers={"WWW-Authenticate": "Bearer"})
+        return await handler(req)
+
+    def build_app(self) -> aioweb.Application:
+        app = aioweb.Application(client_max_size=8 * 1024 * 1024, middlewares=[self._guard])
         app.router.add_post("/api/chat", self._h_chat)
         app.router.add_get("/api/history", self._h_history)
         app.router.add_get("/api/progress", self._h_progress)
@@ -134,11 +220,16 @@ class WebChannel(Channel):
         app.router.add_get("/", self._h_index)
         if _STATIC_DIR.is_dir():
             app.router.add_static("/static/", _STATIC_DIR)
+        return app
 
+    async def start(self):
+        app = self.build_app()
         self._runner = aioweb.AppRunner(app, access_log=None)
         await self._runner.setup()
         await aioweb.TCPSite(self._runner, self._host, self._port).start()
-        log.info("WebChannel listening on http://%s:%d", self._host, self._port)
+        log.info("WebChannel listening on http://%s:%d (auth=%s, host-header-check=%s)",
+                 self._host, self._port, "bearer" if self._auth_token else "none",
+                 self._check_host_header)
 
     async def stop(self):
         if self._runner:

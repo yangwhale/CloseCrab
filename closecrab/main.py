@@ -122,6 +122,7 @@ def _resolve_config(bot_name: str) -> dict:
         # web channel 专属
         "web_host": cfg.get("web_host", "127.0.0.1"),
         "web_port": int(cfg.get("web_port", 8800)),
+        "web_auth_token_env": cfg.get("web_auth_token_env", ""),
         "claude_proxy_url": cfg.get("claude_proxy_url"),
         # LiveKit voice IO 配置 (仅飞书 channel 用): {url, api_key, frontend_url, enabled}；api_secret 在 Secret Manager
         "livekit": cfg.get("livekit") or {},
@@ -866,14 +867,22 @@ def main():
             state_dir=cfg["state_dir"],
         )
     elif channel_type == "web":
-        from .channels.web import WebChannel
+        from .channels.web import WebChannel, check_listen_config, resolve_auth_token
 
+        web_host = cfg.get("web_host", "127.0.0.1")
+        try:
+            web_token = resolve_auth_token(cfg.get("web_auth_token_env", ""))
+            check_listen_config(web_host, web_token)
+        except ValueError as e:
+            log.error(f"web channel 拒绝启动: {e}")
+            sys.exit(1)
         channel = WebChannel(
             core=core,
             bot_name=bot_name,
-            host=cfg.get("web_host", "127.0.0.1"),
+            host=web_host,
             port=cfg.get("web_port", 8800),
             state_dir=cfg["state_dir"],
+            auth_token=web_token,
         )
     elif channel_type == "livekit":
         # 2027-01-01 取消：只开 App 的 bot 也走主通道（active_channel=host ＋ feishu_link=off），
