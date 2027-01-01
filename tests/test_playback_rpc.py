@@ -9,6 +9,7 @@ Chris 2026-09-17：「你就想办法把那个控制开关搬过来就行」。
    直接把 `_register_playback_rpc` 的源码抠出来 exec，喂一个假 room 和假 playback。
    被测的是 handler 里的判断，那部分没有外部依赖。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import io
 import json
@@ -42,7 +43,7 @@ def _done():
     assert not bad, "失败：\n" + "\n".join(bad)
 
 
-SRC = "closecrab/voice/livekit_out.py"
+SRC = "closecrab.voice.livekit_out"
 src = RPC_PREFIX = _m = None
 
 
@@ -50,7 +51,7 @@ src = RPC_PREFIX = _m = None
 def _load_source():
     """把 `_RPC_PREFIX` 和 `_register_playback_rpc` 从源码里抠出来（导入时不做，找不到算用例失败）。"""
     global src, RPC_PREFIX, _m
-    src = io.open(SRC, encoding="utf-8").read()
+    src = source_of(SRC)
     m = re.search(r"^_RPC_PREFIX = (.+)$", src, re.M)
     assert m, "_RPC_PREFIX 不见了"
     RPC_PREFIX = eval(m.group(1).strip())

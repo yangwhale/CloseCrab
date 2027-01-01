@@ -13,6 +13,7 @@
 
 跑法：`python3 -m pytest -q test_bot_profile.py`。不起 LiveKit、不连 Firestore。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import importlib.util
 import json
@@ -207,7 +208,7 @@ def test_register_without_extra_and_update(monkeypatch):
 
 
 def test_livekit_out_start_passes_profile():
-    src = pathlib.Path("closecrab/voice/livekit_out.py").read_text()
+    src = source_of("closecrab.voice.livekit_out")
     assert "bot_profile.init(bot_name, cfg[\"room\"])" in src
     assert "extra=bot_profile.registry_fields()" in src
     assert "bot_profile.register(room)" in src

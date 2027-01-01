@@ -14,6 +14,7 @@
 
 跑法：`python3 -m pytest -q test_feishu_link.py`。不连 Firestore、不调飞书。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import importlib.util
 import sys
@@ -271,9 +272,9 @@ def test_notify_script_off_still_hands_off_to_running_bot(monkeypatch, capsys):
 # ── 6. 接线 ──────────────────────────────────────────────────────────────
 
 def test_wiring():
-    cs = open("closecrab/utils/config_store.py", encoding="utf-8").read()
+    cs = source_of("closecrab.utils.config_store")
     assert '"feishu_link": data.get("feishu_link")' in cs
-    mn = open("closecrab/main.py", encoding="utf-8").read()
+    mn = source_of("closecrab.main")
     assert '"feishu_link": cfg.get("feishu_link")' in mn
     assert 'feishu_link=_parse_feishu_link(cfg.get("feishu_link"))' in mn
     cm = open("scripts/config-manage.py", encoding="utf-8").read()

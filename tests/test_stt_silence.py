@@ -21,6 +21,7 @@
 跑法：`python3 -m pytest -q test_stt_silence.py`（要 ffmpeg、onnxruntime ＋ livekit-plugins-silero 的模型文件；
 不调任何转写模型）。缺 Silero 的机器上第 1 组跳过。
 """
+from _src import source_of  # noqa: E402
 import array
 import glob
 import math
@@ -234,7 +235,7 @@ def test_normalize():
 # ── 5/6. 源码钉子 ─────────────────────────────────────────────────────
 
 def test_gemini_prompt_and_none_text():
-    src = open("closecrab/utils/stt.py", encoding="utf-8").read()
+    src = source_of("closecrab.utils.stt")
     assert "如果音频里没有清晰的人声" in src and "只输出空字符串，不要编造任何内容" in src
     seg = src[src.index("def _transcribe_gemini"):src.index("def _transcribe_funasr")]
     assert "normalize_transcript(response.text)" in seg
@@ -242,12 +243,12 @@ def test_gemini_prompt_and_none_text():
 
 
 def test_feishu_voice_message_uses_checked():
-    src = open("closecrab/channels/host.py", encoding="utf-8").read()
+    src = source_of("closecrab.channels.host")
     seg = src[src.index("async def _process_audio"):src.index("def _archive_voice_corpus")]
     assert "self._stt.transcribe_checked" in seg and 'if status == "no_voice":' in seg
     assert "if voice_text is None:" in src and "没听到声音" in src
     # App 按住说话：2026-12-09 起 LiveKit 通道直接调共用 STT（不再借飞书的 transcribe_audio_file）
-    lsrc = open("closecrab/channels/livekit.py", encoding="utf-8").read()
+    lsrc = source_of("closecrab.channels.livekit")
     seg2 = lsrc[lsrc.index("async def _transcribe"):lsrc.index("async def _voice_to_bot")]
     assert "self._stt.transcribe_checked" in seg2
 
@@ -318,7 +319,7 @@ def test_chirp3_long_audio_raises(tmp_path, monkeypatch):
 
 
 def test_chirp3_source_pins():
-    src = open("closecrab/utils/stt.py", encoding="utf-8").read()
+    src = source_of("closecrab.utils.stt")
     seg = src[src.index("def _transcribe_chirp3"):src.index("def _transcribe_gemini")]
     assert 'model="chirp_3"' in seg and '"cmn-Hans-CN"' in seg
     assert 'os.environ.get("CHIRP3_LOCATION", "us")' in seg      # asia-southeast1 已 403
@@ -334,7 +335,7 @@ def test_chirp_adaptation_loads_builtin_phrases():
 
 def test_gemini_prompt_has_no_concrete_term_examples():
     """静音被编成的几段话全围着「Claude Code」转 —— 提示词里不许再举具体术语。"""
-    src = open("closecrab/utils/stt.py", encoding="utf-8").read()
+    src = source_of("closecrab.utils.stt")
     seg = src[src.index("prompt = ("):src.index("audio_part = ")]
     prompt_lines = [ln for ln in seg.splitlines() if ln.strip().startswith('"')]
     joined = "".join(prompt_lines)

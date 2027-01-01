@@ -5,6 +5,7 @@
 十分钟，同一条 task 就再报一次。10:41 报 7205ecb3，10:59 一条给别人的 cron
 回执刷新了时钟，11:10 又报同一条，内容一字不差。
 """
+from _src import source_of  # noqa: E402
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -99,6 +100,5 @@ def test_global_fire_timestamp_no_longer_read():
     只查**属性访问**（`self._last_watchdog_fired_at`）；注释里提它是有意保留的
     病历，不该被判违规。
     """
-    with open(F.__file__.replace(".pyc", ".py"), encoding="utf-8") as f:
-        body = f.read()
+    body = source_of("closecrab.channels.host")
     assert "self._last_watchdog_fired_at" not in body

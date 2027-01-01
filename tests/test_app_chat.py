@@ -20,6 +20,7 @@ bot 进程里以 `<bot>-speaker` 进房的那条连接收下（livekit_out），
 跑法：`python3 -m pytest -q test_app_chat.py` 或 `python3 test_app_chat.py`。
 不起 LiveKit、不连飞书：见 `_livekit_harness.py`。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import logging
 import re
@@ -237,11 +238,11 @@ def test_registered_on_lk_chat_via_livekit_out():
         M._room_handlers[:] = saved
     finally:
         env.close()
-    src = open("closecrab/voice/livekit_out.py", encoding="utf-8").read()
+    src = source_of("closecrab.voice.livekit_out")
     assert "    _register_playback_rpc(room)\n" in src and "    _run_room_handlers(room)\n" in src
     assert src.index("_register_playback_rpc(room)\n    #") < src.index("    _run_room_handlers(room)\n")
     # 房间连接只有 livekit_out 一条：通道里不许自己 connect
-    lsrc = open("closecrab/channels/livekit.py", encoding="utf-8").read()
+    lsrc = source_of("closecrab.channels.livekit")
     assert "rtc.Room(" not in lsrc and ".connect(" not in lsrc
 
 
@@ -263,14 +264,14 @@ def test_on_chat_stream_spawns_reader_task():
 
 
 def test_main_wires_livekit_channel():
-    src = open("closecrab/main.py", encoding="utf-8").read()
+    src = source_of("closecrab.main")
     assert "set_chat_bridge" not in src and "_feishu_chat_target" not in src
     assert "from .channels.livekit import LiveKitChannel" in src
     assert "core.attach_channel(_lk_channel)" in src and "_lk_channel.attach()" in src
     # 要在语音 client 连房间之前挂好
     assert src.index("_lk_channel.attach()") < src.index("init_client(bot_name")
     # 不再借飞书：通道代码里不 import 飞书
-    lsrc = open("closecrab/channels/livekit.py", encoding="utf-8").read()
+    lsrc = source_of("closecrab.channels.livekit")
     assert "feishu" not in re.sub(r'""".*?"""|#[^\n]*', "", lsrc, flags=re.S).lower()
 
 
@@ -286,7 +287,7 @@ def test_session_owner_logic():
 
 
 def test_inject_synthetic_text_has_source_param():
-    src = open("closecrab/channels/host.py", encoding="utf-8").read()
+    src = source_of("closecrab.channels.host")
     m = re.search(r"async def inject_synthetic_text\(self, open_id: str, chat_id: str, text: str,\s*"
                   r"source: str = \"zello-stt\", voice: bool = False(?:, app_line: str = \"\")?\):", src)
     assert m, "inject_synthetic_text 要带 source 参数，默认 zello-stt（Zello 调用方不改）"

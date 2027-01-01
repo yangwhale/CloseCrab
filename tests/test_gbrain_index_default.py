@@ -2,6 +2,7 @@
 
 以前缺省当作开，没设字段的 bot（包括对外网页 bot）会把私人记忆副本注入 system prompt。
 """
+from _src import source_of  # noqa: E402
 import pytest
 
 from closecrab.main import gbrain_index_enabled
@@ -18,6 +19,6 @@ def test_on_when_explicit_true():
 
 
 def test_main_gates_injection_on_helper():
-    src = open("closecrab/main.py", encoding="utf-8").read()
+    src = source_of("closecrab.main")
     assert "if gbrain_index_enabled(gbrain_cfg):" in src
     assert 'gbrain_cfg.get("enabled", True)' not in src

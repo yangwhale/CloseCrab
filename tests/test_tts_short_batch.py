@@ -19,6 +19,7 @@ App 点播放 `cc.audio` 回 `expired`，气泡写「音频已过期」—— �
 
 跑法：`python3 -m pytest -q test_tts_short_batch.py`。不连 Gemini、不起 LiveKit。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import json
 import os
@@ -166,8 +167,8 @@ def test_qwen3_backend_gone():
     assert D._resolve_tts_backend("qwen3") == "gemini"
     assert D._resolve_tts_backend("cloud_tts") == "cloud_tts"
     assert not hasattr(D, "_qwen3_tts_stream")
-    for p in ("closecrab/voice/discord_voice_sidecar.py", "closecrab/voice/zello_voice_sidecar.py"):
-        src = open(p, encoding="utf-8").read()
+    for p in ("closecrab.voice.discord_voice_sidecar", "closecrab.voice.zello_voice_sidecar"):
+        src = source_of(p)
         assert "QWEN3_TTS" not in src and ":8091" not in src and "_qwen3_tts_stream" not in src, p
 
 

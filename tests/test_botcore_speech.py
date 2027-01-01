@@ -16,6 +16,7 @@
 
 跑法：`python3 -m pytest -q test_botcore_speech.py` 或 `python3 test_botcore_speech.py`。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import re
 import sys
@@ -362,7 +363,7 @@ def test_finish_reply_mirrors_only_when_not_on_player():
 # ── 5. 飞书不再调 Voice Client 的说话入口 ──────────────────────────────
 
 def test_feishu_does_not_call_voice_client_speak():
-    src = open("closecrab/channels/host.py", encoding="utf-8").read()
+    src = source_of("closecrab.channels.host")
     code = re.sub(r'"""(?:.|\n)*?"""', "", src)
     code = "\n".join(line.split("#", 1)[0] for line in code.splitlines())
     for bad in (".say(", ".say_route(", "hint_allowed(", "stream_speak_text", "has_listener("):
@@ -376,7 +377,7 @@ def test_feishu_does_not_call_voice_client_speak():
 
 
 def test_botcore_is_the_one_calling_say():
-    src = open("closecrab/core/bot.py", encoding="utf-8").read()
+    src = source_of("closecrab.core.bot")
     assert "vc.say_route(text, fid=fid, turn_log=turn_log, display=display)" in src and "get_client().say(text, zello_fallback=False)" in src
 
 

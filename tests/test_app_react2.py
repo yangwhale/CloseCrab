@@ -13,6 +13,7 @@
 
 跑法：`python3 -m pytest -q test_app_react2.py`。不起 LiveKit、不起 worker。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import json
 import sys
@@ -95,7 +96,7 @@ def test_feishu_uses_same_table_and_valid_types():
     # 飞书官方表情列表（emojis-introduce）里没有这几个代号，表里不该再有
     for bad in ("X", "QUESTION", "AGREE", "NO_GOOD"):
         assert bad not in RX.FEISHU_TRIGGER
-    assert "_REACTION_TO_TEXT = {" not in open("closecrab/channels/host.py", encoding="utf-8").read()
+    assert "_REACTION_TO_TEXT = {" not in source_of("closecrab.channels.host")
 
 
 # ── 2. App 点表情 → 开一轮 ──────────────────────────────────────────────────
@@ -223,7 +224,7 @@ def test_botcore_dispatch_react_strips_and_calls_channels():
 def test_all_exits_strip_tag():
     from closecrab.voice.livekit_io import strip_voice_summary_and_file
     assert strip_voice_summary_and_file('念这句<react emoji="❤️"/>') == "念这句"
-    src = open("closecrab/core/bot.py", encoding="utf-8").read()
+    src = source_of("closecrab.core.bot")
     assert "result = self.dispatch_react(result, msg)" in src           # 主出口
     assert "text = _strip_react(text)" in src                           # 后台回复
     assert src.count("_strip_react(_strip_send_file(") == 2             # 语音开场白两处
@@ -283,7 +284,7 @@ def test_app_line_through_feishu_host_turn(room, shadow):  # noqa: F811
 
 
 def test_feishu_injected_app_line_lands_in_metadata():
-    src = open("closecrab/channels/host.py", encoding="utf-8").read()
+    src = source_of("closecrab.channels.host")
     assert 'self._injected_app_lines[synthetic_id] = app_line' in src
     assert 'metadata["message_id"] = str(message_id or "")' in src
     assert 'app_line=str(msg.metadata.get("app_line") or "")' in src

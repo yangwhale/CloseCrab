@@ -8,6 +8,7 @@ BotCore 在统一出口剥掉并置位；用户下一条消息进来时清掉。
 
 跑法：`python3 -m pytest -q test_ask_user.py`
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import re
 import sys
@@ -238,7 +239,7 @@ def test_bg_result_stripped_and_sets_wait(monkeypatch):
 
 
 def test_prompt_has_rule():
-    src = open("closecrab/main.py", encoding="utf-8").read()
+    src = source_of("closecrab.main")
     assert "`<ask-user/>` 举手标记" in src
     m = re.search(r'"\\n\\n## `<ask-user/>` 举手标记\\n"(.*?)\n    \)', src, re.S)
     # 预算原是 400（bb8b41b 时只有一句）。之后 75a7ca0 / 51a2d1e / 1f177b0 / 5824830 / 1691b00

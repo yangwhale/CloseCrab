@@ -11,6 +11,7 @@
 
 跑法：`python3 -m pytest -q test_app_audio.py`。不起 LiveKit。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import json
 import os
@@ -308,7 +309,7 @@ def test_failed_transcript_not_saved(store):
 
 
 def test_session_registers_audio_rpc_and_start_configures():
-    src = open("closecrab/voice/livekit_out.py", encoding="utf-8").read()
+    src = source_of("closecrab.voice.livekit_out")
     i = src.index("app_chat_shadow.register_history_rpc(room)")
     assert "app_audio.register_audio_rpc(room)" in src[i:i + 300]
     assert 'app_audio.configure(cfg["room"])' in src

@@ -1,4 +1,4 @@
-# CloseCrab CI：测试 / ruff / 泄露扫描。说明和本地复现见 docs/ci.md。
+# CloseCrab CI：测试 / ruff / 依赖分层 / 泄露扫描。说明和本地复现见 docs/ci.md。
 #
 # 约定：
 # - 不用任何仓库 secret（GITHUB_TOKEN 是 Actions 自动发的临时令牌，只读）。
@@ -69,6 +69,29 @@ jobs:
 
       - name: ruff check (rules in ruff.toml)
         run: ruff check --output-format=github .
+
+  arch:
+    name: arch deps (report only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # 先只报告、不挡合并：搬家（docs/architecture.md 第六节）第 6 批做完后生成分层基线，
+    # 再改成 `layers --baseline docs/architecture-baseline.txt --strict` 并去掉 continue-on-error。
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # 只用标准库（ast），不装依赖、不执行被分析的代码
+      - name: import check (every import, incl. lazy ones, resolves)
+        run: python3 scripts/arch-deps.py check-imports tests scripts skills infra
+
+      - name: layer check
+        run: python3 scripts/arch-deps.py layers
 
   secrets:
     name: leak scan

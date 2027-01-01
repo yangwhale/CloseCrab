@@ -18,6 +18,7 @@
 
 跑法：`python3 -m pytest -q test_app_voice.py`。不起 LiveKit、不连飞书、不调 STT（见 `_livekit_harness.py`）。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import os
 import re
@@ -282,10 +283,10 @@ def test_registered_on_cc_voice():
 
 
 def test_stt_wiring():
-    src = open("closecrab/channels/livekit.py", encoding="utf-8").read()
+    src = source_of("closecrab.channels.livekit")
     seg = src[src.index("async def _transcribe"):src.index("async def _voice_to_bot")]
     assert "self._stt.transcribe_checked" in seg and "archive_voice_corpus" in seg
-    fsrc = open("closecrab/channels/host.py", encoding="utf-8").read()
+    fsrc = source_of("closecrab.channels.host")
     assert "async def transcribe_audio_file" not in fsrc       # 不再借飞书的 STT
     # 飞书那边：voice=True 记 id；处理时强制语音、不套第二层头
     assert "self._voice_injected_ids.add(synthetic_id)" in fsrc

@@ -3,6 +3,7 @@
 
     python3 -m pytest -q test_auth_allowlist.py
 """
+from _src import source_of  # noqa: E402
 import sys
 import types
 
@@ -178,5 +179,5 @@ def test_empty_allowlist_silent_when_channel_does_not_use_it(caplog):
 
 
 def test_main_only_warns_for_discord_channel():
-    src = open("closecrab/main.py", encoding="utf-8").read()
+    src = source_of("closecrab.main")
     assert 'warn_if_empty=(channel_type == "discord")' in src

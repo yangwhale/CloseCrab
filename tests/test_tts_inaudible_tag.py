@@ -23,6 +23,7 @@ Gemini 官方文档、模型训练分布、和本仓库一堆历史台词里。
 
 跑法：`python3 -m pytest tests/test_tts_inaudible_tag.py`（只 import gemini_tts，不拖 discord）
 """
+from _src import source_of  # noqa: E402
 import io
 import re
 import sys
@@ -53,12 +54,12 @@ def _done():
 
 
 # ── 把 normalize_tts_tags 抠出来（不 import 整个模块，它拖 google-genai）──
-SRC_GT = "closecrab/voice/gemini_tts.py"
-SRC_DVS = "closecrab/voice/discord_voice_sidecar.py"
+SRC_GT = "closecrab.voice.gemini_tts"
+SRC_DVS = "closecrab.voice.discord_voice_sidecar"
 
 
 def _extract():
-    gsrc = io.open(SRC_GT, encoding="utf-8").read()
+    gsrc = source_of(SRC_GT)
     ns: dict = {"re": re}
     for _name in ("_RE_INAUDIBLE_TAG", "_AUDIBLE_REPLACEMENT"):
         _m = re.search(rf"^{_name} = (.+)$", gsrc, re.M)
@@ -110,7 +111,7 @@ def test_all_backend_paths_hooked():
                     r"\s*text = normalize_tts_tags\(text\)", gsrc, re.S) is not None,
           "gemini / cloud_tts 两条路靠它")
 
-    dsrc = io.open(SRC_DVS, encoding="utf-8").read()
+    dsrc = source_of(SRC_DVS)
     _m = re.search(r"async def _do_speak\(.*?\n(?=\S)", dsrc, re.S)
     check("找得到 _do_speak", _m is not None)
     if _m:
@@ -130,9 +131,9 @@ def test_nobody_emits_it():
     _failed.clear()
     gsrc, norm, REPL = _extract()
     print("\n── 不该再有人主动产出它 ──")
-    dsrc = io.open(SRC_DVS, encoding="utf-8").read()
+    dsrc = source_of(SRC_DVS)
 
-    msrc = io.open("closecrab/main.py", encoding="utf-8").read()
+    msrc = source_of("closecrab.main")
     # 语音指令里那份「常用标签」清单不能再把它列为可用
     _m = re.search(r"每 1-3 句切换情感标签.*?技术术语保留英文", msrc, re.S)
     check("找得到语音标签清单段", _m is not None)
@@ -146,7 +147,7 @@ def test_nobody_emits_it():
               [l for l in rec_lines if "whispers" in l])
         check("清单里留了一句明确的「不要用」", "不要用 `[whispers]`" in seg)
 
-    lsrc = io.open("closecrab/voice/livekit_io.py", encoding="utf-8").read()
+    lsrc = source_of("closecrab.voice.livekit_io")
     check("⭐ 广播开场白里没有硬编码的 [whispers]",
           "[whispers]" not in lsrc,
           [l for l in lsrc.split("\n") if "[whispers]" in l])

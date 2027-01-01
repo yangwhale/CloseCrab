@@ -14,6 +14,7 @@
 
 跑法：`python3 -m pytest -q test_reply_audio.py`。不起 LiveKit；编码那条要本机有 ffmpeg。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import math
 import os
@@ -240,7 +241,7 @@ def test_publish_noop_when_not_connected_or_bad_fid(monkeypatch):
 # ── 4. 接线 / 契约表 ────────────────────────────────────────────────────
 
 def test_sidecar_calls_publish_after_end():
-    src = open("closecrab/voice/discord_voice_sidecar.py", encoding="utf-8").read()
+    src = source_of("closecrab.voice.discord_voice_sidecar")
     i_end = src.index("playback.end()\n        if _tts_interrupted:")
     i_pub = src.index("livekit_out.publish_reply_audio(fid, _buf_path(fid))")
     assert i_pub > i_end

@@ -21,6 +21,7 @@ python3 -m pytest -q tests/test_stop_commands.py   # 单个文件
 | `tests/test_*.py` | 用例。新测试照这个命名放这里 |
 | `tests/conftest.py` | 全局桩：不许真调标题模型 / 理解复述模型，每个用例前清空播放状态；把 cwd 钉在仓库根 |
 | `tests/_livekit_harness.py` | App（LiveKit 通道）用例共用的假环境，不是测试文件 |
+| `tests/_src.py` | `source_of("closecrab.x.y")`：按**模块名**读源码给「源码里有 / 没有某段文字」的断言用；传包就把包下全部 `.py` 排序拼起来。**别再按路径 / `__file__` 读源码** —— 模块搬家或拆成包以后，那种写法会报错或悄悄查空 |
 | `tests/testdata/` | 测试用的音频样本等 |
 | `tests/test_*.json` | 个别用例的录制样本 |
 | `pytest.ini` | `testpaths = tests`，`pythonpath = . tests`，`timeout = 120`，`asyncio_mode = strict`，标记定义 |

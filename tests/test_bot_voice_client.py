@@ -6,6 +6,7 @@
 
 跑法：`pytest test_bot_voice_client.py` 或 `python3 test_bot_voice_client.py`
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import os
 import sys
@@ -418,7 +419,7 @@ def test_singleton_shared(monkeypatch):
 def test_module_import_is_light():
     """顶层不 import 任何语音模块 —— core/bot.py 所有 bot 都会走它。"""
     import ast
-    src = open(bvc.__file__, encoding="utf-8").read()
+    src = source_of("closecrab.voice.bot_voice_client")
     top = [n for n in ast.parse(src).body if isinstance(n, (ast.Import, ast.ImportFrom))]
     assert all(not (isinstance(n, ast.ImportFrom) and n.level) for n in top)
 

@@ -715,7 +715,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 
 | 批 | 状态 | commit | 备注 |
 |---|---|---|---|
-| 0 | 未开始 | | |
+| 0 | 完成 | 见 git log（night/e2-move） | `tests/_src.py::source_of`，约 30 个读源码的测试改用它；CI 加 `arch` job（只报告） |
 | 1 | 未开始 | | |
 | 2 | 未开始 | | |
 | 3 | 未开始 | | |

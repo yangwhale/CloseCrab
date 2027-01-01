@@ -3,6 +3,7 @@
 
     python3 -m pytest -q test_host_rename.py
 """
+from _src import source_of  # noqa: E402
 import importlib.util
 import sys
 import types
@@ -155,7 +156,7 @@ def test_resolve_config_passes_host_section(monkeypatch):
 
 
 def test_main_builds_host_channel_with_section():
-    src = Path("closecrab/main.py").read_text(encoding="utf-8")
+    src = source_of("closecrab.main")
     assert "from .channels.host import HostChannel" in src
     assert 'config_section=cfg.get("host_section") or "feishu"' in src
 

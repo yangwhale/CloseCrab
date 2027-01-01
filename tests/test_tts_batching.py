@@ -25,6 +25,7 @@
 ⚠️ 这份测试不导入 `discord_voice_sidecar` / `player`（它们拖 discord、genai
    和一条播放线程），直接从源码抠纯函数 exec —— 被测的都没有外部依赖。
 """
+from _src import source_of  # noqa: E402
 import io
 import os
 import re
@@ -61,8 +62,8 @@ def _done():
 
 
 # ── 把分批那几个纯函数抠出来 ──────────────────────────────────────────
-SRC_DVS = "closecrab/voice/discord_voice_sidecar.py"
-SRC_PL = "closecrab/voice/player.py"
+SRC_DVS = "closecrab.voice.discord_voice_sidecar"
+SRC_PL = "closecrab.voice.player"
 src = ns = plan = cap_for = None
 GEN_FIXED = GEN_PC = AUDIO_PC = MAXB = MINB = None
 
@@ -71,7 +72,7 @@ GEN_FIXED = GEN_PC = AUDIO_PC = MAXB = MINB = None
 def _extract_batching():
     """导入时不抠源码（找不到函数算用例失败，不是收集报错）。"""
     global src, ns, plan, cap_for, GEN_FIXED, GEN_PC, AUDIO_PC, MAXB, MINB
-    src = io.open(SRC_DVS, encoding="utf-8").read()
+    src = source_of(SRC_DVS)
     ns = {"re": re}
     for _name in ("_SENT_SPLIT_RE", "_SOLO_UNTIL_CHARS", "_MAX_BATCH_CHARS",
                   "_MIN_BATCH_CHARS", "_GEN_FIXED_S", "_GEN_PER_CHAR_S",
@@ -202,7 +203,7 @@ def test_replay_rewinds_live():
     _failed.clear()
     print("\n── replay：直播段倒带而不是冻结 ──")
 
-    psrc = io.open(SRC_PL, encoding="utf-8").read()
+    psrc = source_of(SRC_PL)
 
     pns = _track_ns(psrc)
 
@@ -295,7 +296,7 @@ def test_progress_text_no_fake_total():
     _failed.clear()
     print("\n── 进度文案：生成中不显示假分母 ──")
 
-    fsrc = io.open("closecrab/channels/host.py", encoding="utf-8").read()
+    fsrc = source_of("closecrab.channels.host")
     _m = re.search(r"^    def _fmt_progress_note\(.*?\n(?=    (?:@|def |async def ))",
                    fsrc, re.M | re.S)
     assert _m, "_fmt_progress_note 不见了"
@@ -318,7 +319,7 @@ def test_progress_text_no_fake_total():
 
 def test_report_live_total_zero():
     _failed.clear()
-    psrc = io.open(SRC_PL, encoding="utf-8").read()
+    psrc = source_of(SRC_PL)
     print("\n── _report：live 阶段上报 total=0 ──")
     _m = re.search(r"total = 0 if t\.live else t\.total", psrc)
     check("⭐ _report 里 live 时把 total 归零", _m is not None,
@@ -487,8 +488,8 @@ def test_self_restart_waits_voice():
     # 调用点也要钉住 —— 函数还在但没人调等于没修
     # 2026-12-15 起自重启逻辑收进 core/self_restart.py（三个主通道共用）：
     # 飞书 _check_self_restart → consume_marker → _wait_voice_idle → get_client().wait_idle。
-    fsrc2 = io.open("closecrab/channels/host.py", encoding="utf-8").read()
-    ssrc = io.open("closecrab/core/self_restart.py", encoding="utf-8").read()
+    fsrc2 = source_of("closecrab.channels.host")
+    ssrc = source_of("closecrab.core.self_restart")
     _m = re.search(r"def _check_self_restart\(.*?\n(?=    (?:async )?def )", fsrc2, re.S)
     check("⭐ _check_self_restart 交给 consume_marker",
           _m is not None and re.search(r"await\s+_sr\.consume_marker\s*\(", _m.group(0)),
@@ -518,7 +519,7 @@ def test_self_restart_waits_voice():
 
 def test_preempt_warning():
     _failed.clear()
-    psrc = io.open(SRC_PL, encoding="utf-8").read()
+    psrc = source_of(SRC_PL)
     pns = _track_ns(psrc)
     PLAYING, IDLE = "playing", "idle"
     print("\n── 抢占告警：被顶掉不能再是静默的 ──")

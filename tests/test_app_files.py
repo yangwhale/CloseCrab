@@ -12,6 +12,7 @@
 
 跑法：`python3 -m pytest -q test_app_files.py`。不起 LiveKit。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import io
 import json
@@ -499,12 +500,12 @@ def test_botcore_send_file_with_id_keeps_att_id(store, room, shadow, tmp_path):
 
 def test_handle_message_strips_send_file_for_every_channel():
     """BotCore 统一出口（同 <ask-user/>）：飞书 / Discord 拿到的是剥干净的文字。"""
-    src = open("closecrab/core/bot.py").read()
+    src = source_of("closecrab.core.bot")
     i = src.index("parse_ask_user(result or \"\")")
     assert "self.dispatch_send_files(result, user_key)" in src[i:i + 1500]
     # Discord 没有绕过 handle_message 直接喂 worker 的路了（inbox 回执 2027-01-01 起只显示不开轮），
     # 所以也就不需要自己剥 `<send-file>`
-    assert "worker.send(" not in open("closecrab/channels/discord.py").read()
+    assert "worker.send(" not in source_of("closecrab.channels.discord")
 
 
 def test_speech_does_not_read_notice_lines():

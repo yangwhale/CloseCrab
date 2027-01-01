@@ -11,6 +11,7 @@
 
 跑法：`python3 -m pytest -q test_app_attention.py`。不起 LiveKit。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import json
 import pathlib
@@ -203,10 +204,10 @@ def test_not_connected_does_not_wedge(monkeypatch):
 # ── 5. 入口都接上了 ────────────────────────────────────────────────────────
 
 def test_user_action_entry_points_note_attention():
-    lk = pathlib.Path("closecrab/channels/livekit.py").read_text()
+    lk = source_of("closecrab.channels.livekit")
     for src in ("lk.chat", "cc.voice", "cc.post", "cc.react", "cc.turn.stop"):
         assert f'app_attention.note("{src}"' in lk, src
-    out = pathlib.Path("closecrab/voice/livekit_out.py").read_text()
+    out = source_of("closecrab.voice.livekit_out")
     assert 'app_attention.note(f"cc.playback.{method}", who)' in out
     assert "app_attention.register(room)" in out
 

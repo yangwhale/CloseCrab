@@ -10,6 +10,7 @@
   ③ 飞书点重播一条旧回复，跟 App 点重播效果一样（状态换成它、local / live 判得一样、事件一样）；
   ④ 飞书卡片跟着状态刷新：App 上暂停 → 卡片主键变 ▶️、进度带 ⏸；每张卡片只有一个刷新任务；patch 有节流。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import json
 import os
@@ -372,11 +373,11 @@ def test_no_entry_bypasses_the_single_rpc_entry():
     import re
     bad = re.compile(r"\b(get_player\(\)\.(pause|resume|seek|replay)|playback\.(pause|resume|seek|replay|seek_seconds|stop)\(|"
                      r"request_replay\(|request_skip\(|\.control\()")
-    for path in ("closecrab/channels/host.py", "closecrab/core/playback_commands.py"):
-        src = open(path, encoding="utf-8").read()
+    for path in ("closecrab.channels.host", "closecrab.core.playback_commands"):
+        src = source_of(path)
         hits = [m.group(0) for m in bad.finditer(src)]
         assert not hits, f"{path} 绕开了 BotVoiceClient.rpc：{hits}"
-    src = open("closecrab/voice/livekit_out.py", encoding="utf-8").read()
+    src = source_of("closecrab.voice.livekit_out")
     body = src[src.index("def _register_playback_rpc"):src.index("# ── 挂在这条房间连接上的 handler")]
     hits = [m.group(0) for m in bad.finditer(body)]
     assert not hits, f"RPC handler 绕开了 BotVoiceClient.rpc：{hits}"

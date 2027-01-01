@@ -20,6 +20,7 @@
      漏掉的那件事 —— 行为测得再全，call site 少一个照样全绿。
 """
 from __future__ import annotations
+from _src import source_files, source_of  # noqa: E402
 
 import ast
 import asyncio
@@ -30,7 +31,7 @@ import time
 import pytest
 
 
-SRC = pathlib.Path(__file__).parent.parent / "closecrab" / "channels" / "host.py"
+SRC = "closecrab.channels.host"
 
 # 所有「一个 turn 跑完」的收尾函数。新增 turn 入口时这里也要加，
 # 否则那条新路径上的自重启会静默失效 —— 跟这次一模一样。
@@ -60,7 +61,7 @@ def _find(tree: ast.AST, name: str):
 @pytest.mark.parametrize("fname", TURN_TAILS)
 def test_每条turn路径收尾都要消费自重启marker(fname):
     """漏掉任何一条，那条路径上的自重启就是个静默的空操作。"""
-    tree = ast.parse(SRC.read_text())
+    tree = ast.parse(source_of(SRC))
     fn = _find(tree, fname)
     assert fn is not None, f"{fname} 不见了 —— 改名了就把这份测试一起改"
     assert "_check_self_restart" in _awaited_names(fn), (
@@ -75,11 +76,11 @@ def test_marker只有一个写入方():
     消费顺序就没法推理了。
 
     读取方 2026-12-15 从 feishu.py 挪到 core/self_restart.py（三个主通道共用）。"""
-    reader = (SRC.parent.parent / "core" / "self_restart.py").read_text()
+    reader = source_of("closecrab.core.self_restart")
     assert '".self_restart"' in reader       # 读取方在
     assert 'write_text' not in reader.split('".self_restart"')[1][:200], \
         "读取方里出现了写 .self_restart 的代码"
-    for ch in SRC.parent.glob("*.py"):
+    for ch in source_files("closecrab.channels"):  # 递归：host 拆成包以后子文件也查到
         src = ch.read_text()
         assert '".self_restart"' not in src or 'write_text' not in src.split('".self_restart"')[1][:200], \
             f"{ch.name} 里出现了写 .self_restart 的代码"

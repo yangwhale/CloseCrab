@@ -12,6 +12,7 @@
 
 跑法：`python3 -m pytest -q test_feishu_notify.py`。不连 Firestore、不调飞书。
 """
+from _src import source_of  # noqa: E402
 import asyncio
 import json
 import sys
@@ -295,7 +296,7 @@ def test_script_hands_off_only_for_plain_default_target():
 
 
 def test_feishu_channel_registers_notify_handler():
-    src = open("closecrab/channels/host.py", encoding="utf-8").read()
+    src = source_of("closecrab.channels.host")
     assert "self._inbox.set_notify_handler(self._on_inbox_notify)" in src
 
 

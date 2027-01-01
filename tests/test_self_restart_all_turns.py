@@ -14,6 +14,7 @@
   - Discord / 钉钉：原来一处都没挂，现在轮次收尾会消费
 """
 from __future__ import annotations
+from _src import source_of  # noqa: E402
 
 import ast
 import asyncio
@@ -30,7 +31,6 @@ from closecrab.core.bot import BotCore
 from closecrab.core.session import SessionManager
 from closecrab.core.types import UnifiedMessage
 
-ROOT = pathlib.Path(__file__).parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -352,20 +352,20 @@ def _awaited_attrs(fn: ast.AST) -> set[str]:
     return out
 
 
-def _fn(path: pathlib.Path, name: str):
-    for node in ast.walk(ast.parse(path.read_text())):
+def _fn(mod: str, name: str):
+    for node in ast.walk(ast.parse(source_of(mod))):
         if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)) and node.name == name:
             return node
-    raise AssertionError(f"{path.name}:{name} 不见了 —— 改名了就把这份测试一起改")
+    raise AssertionError(f"{mod}:{name} 不见了 —— 改名了就把这份测试一起改")
 
 
 @pytest.mark.parametrize("path,fname,callee", [
-    ("closecrab/channels/discord.py", "_handle_message", "check_self_restart"),
-    ("closecrab/channels/discord.py", "_on_inbox_message", "check_self_restart"),
-    ("closecrab/channels/dingtalk.py", "_handle_message_async", "check_self_restart"),
-    ("closecrab/core/bot.py", "_deliver_bg_result", "after_turn"),
-    ("closecrab/core/bot.py", "submit_from_channel", "after_turn"),
+    ("closecrab.channels.discord", "_handle_message", "check_self_restart"),
+    ("closecrab.channels.discord", "_on_inbox_message", "check_self_restart"),
+    ("closecrab.channels.dingtalk", "_handle_message_async", "check_self_restart"),
+    ("closecrab.core.bot", "_deliver_bg_result", "after_turn"),
+    ("closecrab.core.bot", "submit_from_channel", "after_turn"),
 ])
 def test_每条轮次收尾都挂了自重启检查(path, fname, callee):
-    assert callee in _awaited_attrs(_fn(ROOT / path, fname)), (
+    assert callee in _awaited_attrs(_fn(path, fname)), (
         f"{path}:{fname} 没有调 {callee}：这条路上写的 .self_restart 会一直躺到下一条人类消息")
