@@ -53,25 +53,17 @@ def test_resolve_bin_linux_unchanged():
         assert _resolve_jetski_bin() == DEFAULT_JETSKI_BIN
 
 
-def test_build_cmd_internal_vs_agy():
+def test_build_cmd_extra_args_from_env():
     with mock.patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("JETSKI_INTERNAL", None)
+        os.environ.pop("JETSKI_EXTRA_ARGS", None)
         w_jetski = JetskiACPWorker(jetski_bin="/usr/local/bin/jetski", bot_name="")
-        assert w_jetski._build_cmd() == [
-            "/usr/local/bin/jetski", "acp", "[REDACTED]", "--dangerously-skip-permissions"
-        ]
-        w_agy = JetskiACPWorker(jetski_bin="/Users/x/.local/bin/agy", bot_name="")
-        assert w_agy._build_cmd() == [
-            "/Users/x/.local/bin/agy", "acp", "--dangerously-skip-permissions"
-        ]
-
-    with mock.patch.dict(os.environ, {"JETSKI_INTERNAL": "0"}):
         assert w_jetski._build_cmd() == [
             "/usr/local/bin/jetski", "acp", "--dangerously-skip-permissions"
         ]
-    with mock.patch.dict(os.environ, {"JETSKI_INTERNAL": "1"}):
-        assert w_agy._build_cmd() == [
-            "/Users/x/.local/bin/agy", "acp", "[REDACTED]", "--dangerously-skip-permissions"
+
+    with mock.patch.dict(os.environ, {"JETSKI_EXTRA_ARGS": "--flag-a --flag-b=x"}):
+        assert w_jetski._build_cmd() == [
+            "/usr/local/bin/jetski", "acp", "--flag-a", "--flag-b=x", "--dangerously-skip-permissions"
         ]
 
 

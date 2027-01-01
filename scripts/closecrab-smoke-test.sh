@@ -172,7 +172,7 @@ check_run_sh() {
 check_firestore_sa() {
     local key="${GOOGLE_APPLICATION_CREDENTIALS:-}"
     if [ -z "$key" ]; then
-        # fall through — Vertex bots may use ADC, gLinux uses [REDACTED]
+        # fall through — Vertex bots may use ADC or another local credential
         skip firestore_sa_key "GOOGLE_APPLICATION_CREDENTIALS unset (ADC?)"
         return
     fi

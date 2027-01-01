@@ -83,10 +83,10 @@ AGNOSTER_GIT_CLEAN_FG=black
 
 source $ZSH/oh-my-zsh.sh
 
-# gLinux 性能优化: 禁用 VCS prompt 检查
-# gLinux 的 FUSE 文件系统导致 git/bzr/hg 状态检查每次 ~450ms
-# 检测方法: gLinux 的 $HOME 以 [REDACTED] 开头
-if [[ "$HOME" == [REDACTED]* ]]; then
+# FUSE 家目录性能优化: 禁用 VCS prompt 检查
+# 家目录在 FUSE 文件系统上时 git/bzr/hg 状态检查每次 ~450ms
+# 需要时设 ZSH_SKIP_VCS_PROMPT=1
+if [[ -n "${ZSH_SKIP_VCS_PROMPT:-}" ]]; then
   prompt_git() { :; }
   prompt_bzr() { :; }
   prompt_hg() { :; }
@@ -162,11 +162,11 @@ AGNOSTER_GIT_CLEAN_FG=black
 
 ## Troubleshooting
 
-### 问题: gLinux 上每次敲回车响应慢 (~450ms)
+### 问题: 家目录在网络文件系统上时每次敲回车响应慢 (~450ms)
 
-**原因:** gLinux 使用 Google 内部分布式文件系统（FUSE 挂载），文件操作走网络 RPC。agnoster 主题的 `prompt_git`/`prompt_bzr`/`prompt_hg` 每次渲染 prompt 都要遍历目录树检查 VCS 状态。
+**原因:** 家目录挂在分布式文件系统（FUSE）上时，文件操作走网络 RPC。agnoster 主题的 `prompt_git`/`prompt_bzr`/`prompt_hg` 每次渲染 prompt 都要遍历目录树检查 VCS 状态。
 
-**解决方案:** 在 `source $ZSH/oh-my-zsh.sh` **之后**覆盖 VCS prompt 函数为空函数：
+**解决方案:** 设 `ZSH_SKIP_VCS_PROMPT=1`（模板已带判断），或在 `source $ZSH/oh-my-zsh.sh` **之后**手动覆盖 VCS prompt 函数为空函数：
 ```bash
 source $ZSH/oh-my-zsh.sh
 # 必须放在 source 之后，否则会被 oh-my-zsh 覆盖回去

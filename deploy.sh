@@ -39,15 +39,18 @@ source "$SCRIPT_DIR/config/env.sh"
 # --- Skill allowlist helper ---
 # 不在 allowlist 的 skill 在 deploy 时全部跳过 (Claude Code / Gemini / OpenClaw 一致)
 SKILL_ALLOWLIST_FILE="${SKILL_ALLOWLIST_FILE:-$SCRIPT_DIR/config/skill-allowlist.txt}"
+# 私有 skill 的名字不进公开仓库：它们列在 $PRIVATE_SKILLS_DIR/allowlist.txt，两份合并读
+PRIVATE_SKILL_ALLOWLIST_FILE="${PRIVATE_SKILL_ALLOWLIST_FILE:-$PRIVATE_SKILLS_DIR/allowlist.txt}"
 SKILL_ALLOWLIST=()
-if [[ -f "$SKILL_ALLOWLIST_FILE" ]]; then
+for _alf in "$SKILL_ALLOWLIST_FILE" "$PRIVATE_SKILL_ALLOWLIST_FILE"; do
+    [[ -f "$_alf" ]] || continue
     while IFS= read -r _line; do
         _line="${_line%%#*}"   # 去行内注释
         _line="${_line//[[:space:]]/}"
         [[ -z "$_line" ]] && continue
         SKILL_ALLOWLIST+=("$_line")
-    done < "$SKILL_ALLOWLIST_FILE"
-fi
+    done < "$_alf"
+done
 skill_allowed() {
     # allowlist 缺失 → 不过滤 (兼容旧行为)
     [[ ${#SKILL_ALLOWLIST[@]} -eq 0 ]] && return 0
@@ -850,13 +853,12 @@ install_cc() {
     # 对没配 PRIVATE_SKILLS_DIR 的人「看起来装上了、实际没有」，
     # 而这正是我们到处在修的那个模式：静默失效。
     local _missing=()
-    while read -r _sk; do
-        [[ -z "$_sk" || "$_sk" == \#* ]] && continue
+    for _sk in "${SKILL_ALLOWLIST[@]}"; do
         [[ -d "$SCRIPT_DIR/skills/$_sk" ]] && continue
         [[ -d "$PRIVATE_SKILLS_DIR/$_sk" ]] && continue
         [[ -d "$SCRIPT_DIR/skills-nvidia/$_sk" ]] && continue
         _missing+=("$_sk")
-    done < "$SCRIPT_DIR/config/skill-allowlist.txt"
+    done
     if (( ${#_missing[@]} )); then
         echo "  ⚠️  allowlist 有 ${#_missing[@]} 条在本机找不到源，未安装："
         printf '        %s\n' "${_missing[@]}"

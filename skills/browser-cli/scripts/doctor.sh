@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # doctor.sh — 检查 browser-cli 依赖是否就绪，不满足时打印修复命令
 #
-# 这些依赖装在**远端 [REDACTED]**上，不在仓库里，所以每台新机器都要跑一次。
+# 目标机是远端时，依赖装在那台机器上、不在仓库里，所以每台新机器都要跑一次。
+# 目标机是 local 时只查本机 CDP，本机 Chrome 用 local-chrome.sh 拉起。
 set -uo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF="$HOME/.config/ab-host"
-HOST="${AB_HOST:-$( [ -f "$CONF" ] && cat "$CONF" || echo [REDACTED] )}"
+HOST="${AB_HOST:-$( [ -f "$CONF" ] && cat "$CONF" || echo local )}"
 FAIL=0
 
 echo "目标机: $HOST"
@@ -17,12 +18,20 @@ for c in ab abref chat-read absend chat-poll; do
 done
 echo "[0/3] 命令已链到 ~/.local/bin: ab abref chat-read absend chat-poll"
 
+if [ "$HOST" = "local" ]; then
+  echo -n "[1/1] 本机 Chrome CDP 9222  "
+  if curl -s --max-time 5 http://127.0.0.1:9222/json/version | grep -q Browser; then
+    echo "OK"; exit 0
+  fi
+  echo "FAIL"; echo "     修: $SELF_DIR/local-chrome.sh"; exit 1
+fi
+
 echo -n "[1/3] ssh 可达 ....... "
 if ssh -o ConnectTimeout=8 -o BatchMode=yes -o LogLevel=ERROR "$HOST" true 2>/dev/null; then
   echo "OK"
 else
   echo "FAIL"
-  echo "     修: 检查 ~/.ssh/config 里的 $HOST 别名与反向隧道是否还活着"
+  echo "     修: 检查 ~/.ssh/config 里的 $HOST 别名是否可达"
   exit 1
 fi
 
@@ -44,9 +53,9 @@ if ssh -o LogLevel=ERROR "$HOST" 'curl -s --max-time 5 http://127.0.0.1:9222/jso
   echo "OK"
 else
   echo "FAIL"
-  echo "     修: [REDACTED] 上那个**已登录公司账号**的 Chrome 必须带调试端口启动:"
+  echo "     修: 在 $HOST 上用你平时那个 profile 带调试端口启动 Chrome:"
   echo "         google-chrome --remote-debugging-port=9222 &"
-  echo "     注意别新开一个没登录的 profile，否则内部系统全要重新 SSO。"
+  echo "     别新开一个空 profile，否则已登录的站点都要重新登录。"
   FAIL=1
 fi
 

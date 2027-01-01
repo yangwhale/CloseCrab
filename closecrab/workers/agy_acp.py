@@ -19,8 +19,8 @@ protocol, session handling, model switching and watchdog are all inherited
 from JetskiACPWorker. What differs:
 
   - binary: `agy` (installed by https://antigravity.google/cli/install.sh into
-    ~/.local/bin), never the internal jetski-cli
-  - no `[REDACTED]`: agy is the external build
+    ~/.local/bin)
+  - ignores JETSKI_EXTRA_ARGS: agy is the public build
   - `--app_data_dir antigravity`: agy keeps its conversations in
     ~/.gemini/antigravity-cli by default, which the Antigravity desktop app
     does not read. Pointing it at the app's own data dir makes every bot turn

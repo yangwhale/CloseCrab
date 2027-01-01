@@ -51,8 +51,8 @@ Identify the 1-2 most recent HTML files from the "Recent Local cc-pages files" s
 ```bash
 # Strip HTML tags for plain-text reading
 python3 -c "
-import re, html
-raw = open('[REDACTED]chrisya/gcs-mount/cc-pages/pages/{file.html}').read()
+import re, html, os
+raw = open(os.path.expanduser('~/gcs-mount/cc-pages/pages/{file.html}')).read()
 t = re.sub(r'<script.*?</script>', '', raw, flags=re.DOTALL)
 t = re.sub(r'<style.*?</style>', '', t, flags=re.DOTALL)
 t = re.sub(r'<[^>]+>', ' ', t)
@@ -100,7 +100,7 @@ Print the prompt as a fenced markdown block in chat, ready to copy-paste.
 
 ## What this skill does NOT do
 
-- Does not SSH to remote machines (assumes everything is on local gLinux)
+- Does not SSH to remote machines (assumes everything is on the local machine)
 - Does not modify `sessions.json` (read-only)
 - Does not kill the old session process
 - Does not auto-restart the bot (user does that via `/restart` in 飞书)

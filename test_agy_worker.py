@@ -40,15 +40,15 @@ def test_build_cmd_default_app_data_dir():
     with mock.patch.dict(os.environ, {}, clear=False), \
             mock.patch("pathlib.Path.home", return_value=_home_logged_in("antigravity")):
         os.environ.pop("AGY_APP_DATA_DIR", None)
-        os.environ.pop("JETSKI_INTERNAL", None)
+        os.environ.pop("JETSKI_EXTRA_ARGS", None)
         w = AgyACPWorker(agy_bin="/x/agy", bot_name="")
         assert w._build_cmd() == [
             "/x/agy", "acp", "--app_data_dir", "antigravity", "--dangerously-skip-permissions"
         ]
 
 
-def test_build_cmd_never_internal():
-    with mock.patch.dict(os.environ, {"JETSKI_INTERNAL": "1", "AGY_APP_DATA_DIR": ""}):
+def test_build_cmd_ignores_jetski_extra_args():
+    with mock.patch.dict(os.environ, {"JETSKI_EXTRA_ARGS": "--flag-a", "AGY_APP_DATA_DIR": ""}):
         w = AgyACPWorker(agy_bin="/x/agy", bot_name="")
         assert w._build_cmd() == ["/x/agy", "acp", "--dangerously-skip-permissions"]
 

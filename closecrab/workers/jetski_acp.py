@@ -18,7 +18,9 @@ The Jetski CLI speaks the same Agent Client Protocol as `gemini --acp`, so
 the JSON-RPC plumbing, streaming translation, interrupt and session handling
 are inherited from GeminiACPWorker. What differs:
 
-  - spawn: `<cli> acp [REDACTED] --dangerously-skip-permissions`
+  - spawn: `<cli> acp [$JETSKI_EXTRA_ARGS] --dangerously-skip-permissions`
+    (the binary and any extra flags come from the host: JETSKI_BIN /
+    JETSKI_EXTRA_ARGS; nothing host-specific is written in this repo)
   - system prompt: passed via session `_meta.antigravity.systemPrompt.append`
     (advertised in initialize) instead of a GEMINI.md file, on session/new
     only (see _session_meta / _try_load_session for why not on load)
@@ -35,6 +37,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -51,7 +54,8 @@ from .jetski_subagents import SubagentWatch, read_new, read_roster, transcript_p
 
 log = logging.getLogger("closecrab.workers.jetski_acp")
 
-DEFAULT_JETSKI_BIN = "[REDACTED]releases/[REDACTED]/tools/cli"
+# Linux: no built-in path. Set JETSKI_BIN or put `jetski` on PATH.
+DEFAULT_JETSKI_BIN = "jetski"
 _MACOS_JETSKI_BIN = "/usr/local/bin/jetski"
 _SHELL_NAMES = ("bash", "sh", "zsh")
 
@@ -309,13 +313,9 @@ class JetskiACPWorker(GeminiACPWorker):
 
     def _build_cmd(self) -> list[str]:
         cmd = [self._jetski_bin, "acp"]
-        internal_env = os.environ.get("JETSKI_INTERNAL")
-        if internal_env is not None:
-            use_internal = internal_env.strip().lower() not in ("0", "false", "no")
-        else:
-            use_internal = Path(self._jetski_bin).name.lower() != "agy"
-        if use_internal:
-            cmd.append("[REDACTED]")
+        # Host-specific flags (if the build on this machine needs any) come from
+        # the environment, e.g. JETSKI_EXTRA_ARGS="--some-flag". No default.
+        cmd += shlex.split(os.environ.get("JETSKI_EXTRA_ARGS", ""))
         cmd.append("--dangerously-skip-permissions")
         return cmd
 

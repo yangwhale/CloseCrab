@@ -338,7 +338,7 @@ def _split_segments(text: str) -> list[tuple[str, str]]:
 def _gateway_base() -> str:
     """Gemini-API-compatible gateway (e.g. a LiteLLM proxy). When GOOGLE_GEMINI_BASE_URL is
     set, every Gemini call goes there in api-key mode (GEMINI_API_KEY, any key format) and
-    Vertex / ADC / the internal CLI are skipped. Unset = original behaviour."""
+    Vertex / ADC / the local generate CLI are skipped. Unset = original behaviour."""
     return os.environ.get("GOOGLE_GEMINI_BASE_URL", "").strip().rstrip("/")
 
 
@@ -600,30 +600,29 @@ def _generate_gemini_curl(text: str, voice_name: str, api_key: str) -> bytes | N
         return None
 
 
-# 内网 [REDACTED] 上的 Google 内部生成 CLI（Jetski 体系自带的能力）。用本人公司身份
-# 调 Beyond 网关，不要 API key、不要 Vertex 项目 —— 那两条在 [REDACTED] 上常年不通
-# （key 无效、ADC 没权限），以前只能一路退到 Edge，而 Edge 也会被 403。
-BEYOND_GENERATE_BIN = os.environ.get(
-    "BEYOND_GENERATE_BIN", "[REDACTED]releases/[REDACTED]/generate")
+# 可选：本机自带的 TTS 生成命令（有的机器上 API key / Vertex 都不通，只有它能用）。
+# 路径从 TTS_GENERATE_BIN 读，仓库里不写默认值；没设或不可执行就跳过这一档。
+# 约定的调用形式：<bin> -output=<wav> tts -voice=<voice> <text>
+TTS_GENERATE_BIN = os.environ.get("TTS_GENERATE_BIN", "").strip()
 
 
-def _generate_beyond(text: str, voice_name: str) -> str | None:
-    """内部 `generate tts`，成功返回 WAV 路径。不在内网机器上就直接跳过。"""
-    if not os.access(BEYOND_GENERATE_BIN, os.X_OK):
+def _generate_local_cli(text: str, voice_name: str) -> str | None:
+    """本机 `generate tts`，成功返回 WAV 路径。没配置就直接跳过。"""
+    if not TTS_GENERATE_BIN or not os.access(TTS_GENERATE_BIN, os.X_OK):
         return None
     wav_path = tempfile.mktemp(suffix=".wav", prefix="tts-")
     try:
         r = subprocess.run(
-            [BEYOND_GENERATE_BIN, f"-output={wav_path}", "tts",
+            [TTS_GENERATE_BIN, f"-output={wav_path}", "tts",
              f"-voice={voice_name}", text],
             capture_output=True, text=True, timeout=120,
         )
     except Exception as e:
-        print(f"[tts] beyond generate exception: {type(e).__name__}: {str(e)[:120]}",
+        print(f"[tts] local generate exception: {type(e).__name__}: {str(e)[:120]}",
               file=sys.stderr)
         return None
     if r.returncode != 0 or not os.path.exists(wav_path) or os.path.getsize(wav_path) == 0:
-        print(f"[tts] beyond generate failed: rc={r.returncode} "
+        print(f"[tts] local generate failed: rc={r.returncode} "
               f"{(r.stderr or r.stdout).strip()[-200:]}", file=sys.stderr)
         return None
     return wav_path
@@ -631,7 +630,7 @@ def _generate_beyond(text: str, voice_name: str) -> str | None:
 
 def generate_gemini(text: str, voice: str, style_mode: str = "inline", style: str = "") -> str:
     """Generate OGG Opus audio via Gemini 3.8 Flash TTS.
-    Order: internal `generate` CLI ([REDACTED] only) → Vertex AI (ADC) →
+    Order: local `generate` CLI (only if TTS_GENERATE_BIN is set) → Vertex AI (ADC) →
     Developer API (api key) → curl REST.
     With GOOGLE_GEMINI_BASE_URL set (gateway mode): SDK → curl against the gateway only.
     Vertex is preferred because generativelanguage.googleapis.com is region-restricted
@@ -675,7 +674,7 @@ def generate_gemini(text: str, voice: str, style_mode: str = "inline", style: st
         _wav_write(wav_path, data)
         return _wav_to_ogg(wav_path)
 
-    wav_path = _generate_beyond(prompt, voice_name)
+    wav_path = _generate_local_cli(prompt, voice_name)
     if wav_path:
         return _wav_to_ogg(wav_path)
 

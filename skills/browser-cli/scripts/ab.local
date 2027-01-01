@@ -1,7 +1,7 @@
 #!/bin/bash
 # abl — 固定打本机 Chrome 的 agent-browser，不走 ssh。
-# 远端那两台是给 SSO 站点用的登录态 Chrome；本机这台看公开页面 / 自己写的 HTML，
-# 省掉一整趟 ssh 往返（实测每轮 60s 起步）。
+# 远端目标机（ab --use <alias>）留给需要那台机器登录态的页面；本机这台看公开页面 /
+# 自己写的 HTML，省掉一整趟 ssh 往返（实测每轮 60s 起步）。
 set -e
 
 if ! curl -s --max-time 3 http://127.0.0.1:9222/json/version | grep -q Browser; then

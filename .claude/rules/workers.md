@@ -217,7 +217,7 @@ Gemini CLI 自带以下能力，无需通过 mcpServers 注入：
 - `google_web_search` — Google 搜索（Gemini API grounding）
 - `web_fetch` — 网页抓取
 - `shell`、`read_file`、`write_file`、`edit_file`、`glob`、`grep` 等标准工具
-- Extensions（gLinux 专属）：workspace、coding、research、duckie 等
+- Extensions（只在装了它们的机器上有）
 
 ## OpenClawWorker（openclaw_acp.py）
 
@@ -538,7 +538,7 @@ per-bot 的 CloseCrab system prompt 走 workspace 里那份 `AGENTS.md`。
 
 **dsh 仍然没有的**：Anthropic 那套按轮语义召回（CC 会按当前问题现推相关 memory 页）。
 索引在，详情页要模型自己想到去 `read`。⇒ **给 dsh 写记忆时，可执行的常量要写进
-索引行本身**，只放详情页对它等于不存在。实测：同一道 [REDACTED] AOT 题，索引里没有那几个
+索引行本身**，只放详情页对它等于不存在。实测：同一道 AOT 编译题，索引里没有那几个
 常量时 38 次工具调用，写进索引后降到 38→（叠加下面沙箱那条）15 次。
 
 ### 沙箱：必须关，否则 snap 装的命令全废

@@ -1,6 +1,6 @@
 ---
 name: browser-cli
-description: Drive the already-logged-in Chrome on Chris's [REDACTED] from the command line (agent-browser over CDP), instead of chrome-devtools-mcp. Use for ANY interactive browser work on internal/SSO-gated sites — gHire, [REDACTED] UI, Google Chat, internal dashboards, form filling, clicking through a flow. ~40-50x cheaper than the MCP (350 tokens vs 15-20K per snapshot). Also provides multi-round Google Chat conversation — send a message and block waiting for the peer's reply. Trigger on "操作浏览器", "点开网页", "帮我填一下", "去 gHire", "给 X 发个 Chat 消息", "等他回复". Keep chrome-devtools-mcp only for Lighthouse / heap snapshot / performance trace.
+description: Drive a Chrome with CDP enabled (local, or on another host over ssh) from the command line via agent-browser, instead of chrome-devtools-mcp. Use for ANY interactive browser work — logged-in web apps, Google Chat, dashboards, form filling, clicking through a flow. ~40-50x cheaper than the MCP (350 tokens vs 15-20K per snapshot). Also provides multi-round Google Chat conversation — send a message and block waiting for the peer's reply. Trigger on "操作浏览器", "点开网页", "帮我填一下", "给 X 发个 Chat 消息", "等他回复". Keep chrome-devtools-mcp only for Lighthouse / heap snapshot / performance trace.
 ---
 
 # browser-cli — 命令行驱动浏览器
@@ -19,9 +19,9 @@ performance trace。这三样 agent-browser 不提供。
 
 ## 先确认 Chrome 在哪台机器
 
-`ab` 默认假设 Chrome 在**远程** [REDACTED]，每条命令都 ssh 过去。但 Chrome 也可能
-就跑在**本机** —— 这时 ssh 别名往往早就不通，`doctor.sh` 一路 FAIL，看起来像
-"工具坏了"，其实只是走错了路。
+`ab` 的目标机记在 `~/.config/ab-host`：`local` 是本机，别的值当 ssh 别名，每条命令
+都 ssh 过去。目标机设成了远端、而 Chrome 其实就跑在**本机**时，ssh 别名往往早就不通，
+`doctor.sh` 一路 FAIL，看起来像"工具坏了"，其实只是走错了路。
 
 先判断：
 
@@ -46,16 +46,16 @@ abl batch "open <url>" "get url" "eval document.title"
 ~/.claude/skills/browser-cli/scripts/doctor.sh
 ```
 
-依赖装在**远端 [REDACTED]**（不在仓库里）：ssh 别名可达、nvm node 24 上装了
-`agent-browser`、那个**已登录公司账号**的 Chrome 带 `--remote-debugging-port=9222` 启动。
+目标机是远端时，依赖装在那台机器上（不在仓库里）：ssh 别名可达、nvm node 24 上装了
+`agent-browser`、你平时用的那个 profile 的 Chrome 带 `--remote-debugging-port=9222` 启动。
 
 ## 第一层：通用浏览器驱动
 
 ```bash
 ab --where              # 当前目标机
-ab --use local          # 本机 cc-tw 的 Chrome（不走 ssh）
-ab --use bj | hk        # 切北京 [REDACTED] / 香港 glinux（Chris 人在哪用哪台）
-AB_HOST=glinux ab ...   # 单次覆盖
+ab --use local          # 本机 Chrome（不走 ssh）
+ab --use <ssh-alias>    # 切到另一台机器上的 Chrome
+AB_HOST=<alias> ab ...  # 单次覆盖
 
 ab open <url>
 ab snapshot -i          # 只列可交互元素（省 token 的关键）
@@ -68,15 +68,15 @@ ab eval 'document.title'         # 注意是 eval，不是 js
 ab skills get core --full        # 官方用法速查
 ```
 
-### 选 local 还是远端：看这页需不需要 SSO 登录
+### 选 local 还是远端：看这页需不需要那台机器上的登录态
 
 | 页面 | 目标机 | 为什么 |
 |---|---|---|
-| 需要 SSO 的内部站点 | `bj` / `hk` | 只有那两台的 Chrome 是登录态的 |
+| 要用某台机器上已登录的浏览器 | 那台的 ssh 别名 | 登录态在那边 |
 | **自己写的 HTML、GitHub Pages、公开网站** | **`local`** | 快一个数量级，而且窗口就在桌面上 |
 
 `local` 省掉 ssh 往返（远端每轮 60 s 起步），并且浏览器真的显示在
-Chrome Remote Desktop 那块桌面上 —— **Chris 和 agent 看的是同一个东西**。
+远程桌面上 —— **用户和 agent 看的是同一个东西**。
 CDP 没通时 `ab` 会直接告诉你跑 `scripts/local-chrome.sh`（幂等，已在跑就返回）。
 
 > 起 Chrome 时 **`TMPDIR` 必须拨回 `/tmp`**。bot 进程里的 `TMPDIR` 是层层嵌套的
@@ -126,7 +126,7 @@ ab batch --bail "click @e5" "diff snapshot"      # --bail: 任一步失败即停
 BOX=$(abref 'textbox "History is on"')
 ```
 
-### 富文本编辑器（gHire 那类 Quill）
+### 富文本编辑器（Quill 那类）
 
 `execCommand('insertText')` 会返回 **false** —— 只 `focus()` 是不够的，
 必须有真实 selection。可靠做法是走 Quill 自己的 API：
