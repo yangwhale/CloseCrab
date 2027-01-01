@@ -160,9 +160,6 @@ def _get_progress_throttle() -> float:
     return G.FEISHU_PROGRESS_INTERVAL
 
 
-def _get_animate_interval() -> float:
-    return G.FEISHU_ANIMATE_INTERVAL
-
 # 俏皮话列表：AI 大模型思考中的场景
 _WITTY_TIPS = [
     "脑子正在高速运转...",
@@ -5243,29 +5240,6 @@ class HostChannel(Channel):
             text, status = await loop.run_in_executor(None, self._stt.transcribe_checked, tmp_path)
             if status == "no_voice":
                 return None
-
-            # Debug: 同时用 FunASR 转写做 A/B 对比
-            log.info("[STT-AB] check: STT_AB_DEBUG=%s, tmp=%s exists=%s",
-                     os.environ.get("STT_AB_DEBUG"), tmp_path, os.path.exists(tmp_path) if tmp_path else False)
-            if False:  # 飞书 A/B: Gemini + FunASR 双路对比 (2026-06-06 关闭, 对比已完成)
-                try:
-                    import time as _ab_time
-                    from ..utils.stt import STTEngine
-                    funasr_stt = STTEngine(engine="funasr")
-                    t0 = _ab_time.monotonic()
-                    funasr_text = await loop.run_in_executor(None, funasr_stt.transcribe, tmp_path)
-                    funasr_ms = int((_ab_time.monotonic() - t0) * 1000)
-                    # Gemini 耗时从上面的 transcribe 推算
-                    gemini_ms = int((t0 - (_ab_time.monotonic() - funasr_ms/1000 - (t0 - _ab_time.monotonic() + funasr_ms/1000))) * 1000) if False else 0
-                    log.info("[STT-AB] Gemini: %s | FunASR(%dms): %s", text[:80], funasr_ms, funasr_text[:80])
-                    chat_id = getattr(message, "chat_id", "") or ""
-                    if chat_id:
-                        ab_msg = (f"🔬 飞书 STT A/B 对比\n"
-                                  f"Gemini: {text}\n"
-                                  f"FunASR ({funasr_ms}ms): {funasr_text}")
-                        await self.send_message(chat_id, ab_msg)
-                except Exception:
-                    log.exception("[STT-AB] FunASR 对比失败")
 
             return text
 

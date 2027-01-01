@@ -326,7 +326,6 @@ _reply_in_flight: bool = False
 # py-cord 2.8.0 + davey 0.1.5 原生做完 DAVE/MLS 握手 + 逐人解密, 解密后的 PCM 直接
 # 到 sink.write。接收复用发送那条 VoiceClient (vc.start_recording 在共享 UDP socket
 # 上加监听, 不新建连接), 故不会动到发送(TTS 播放)路径。
-_stt_engine = None          # GeminiSTT 单例
 _stt_sink = None            # 当前 _STTSink 实例
 _STT_SINK_CLASS = None      # 惰性定义的 Sink 子类
 _AUDIO_INPUT_CLASS = None   # 惰性定义的 AudioInput 子类
@@ -3729,33 +3728,6 @@ def forward_file(fid: str, frac: float = 0.1) -> bool:
 # + 频道唯一真人时自动 _add_ssrc。
 
 
-def _get_stt():
-    """复用 livekit_io 的 _build_stt(), 统一 STT。
-
-    读 Firestore livekit.stt_provider 配置 (跟 LiveKitVoiceIO.start 同源),
-    而不是硬编码 chirp3_stream。这样 sidecar 和 LiveKit 用同一个 STT。
-    """
-    global _stt_engine
-    if _stt_engine is None:
-        provider = os.environ.get("STT_PROVIDER", "")
-        if not provider:
-            try:
-                from google.cloud import firestore as _fs
-                from ..constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
-                _db = _fs.Client(project=FIRESTORE_PROJECT, database=FIRESTORE_DATABASE)
-                bot_name = os.environ.get("BOT_NAME", "jarvis")
-                doc = _db.collection("bots").document(bot_name).get()
-                provider = (doc.to_dict() or {}).get("livekit", {}).get("stt_provider", "chirp3_stream")
-            except Exception:
-                provider = "chirp3_stream"
-            os.environ["STT_PROVIDER"] = provider
-        os.environ.setdefault("STT_PHRASE_BOOST", "1")
-        log.info("sidecar STT provider: %s", provider)
-        from .livekit_io import _build_stt
-        _stt_engine = _build_stt()
-    return _stt_engine
-
-
 def _decryption_ledger(dave, uids) -> str:
     """把 davey 的 per-user 解密账本压成一行诊断文本。
 
@@ -3851,13 +3823,8 @@ def _get_stt_sink_class():
                 if len(self._pcm) > cap:
                     del self._pcm[: len(self._pcm) - cap]
             _stt_ab_record_pcm(mono)
-            _utterance_feed(mono)   # 语音回归语料：逐句落盘，与下面喂 bridge 那条互不影响
+            _utterance_feed(mono)   # 语音回归语料：逐句落盘
             _funasr_ab_feed(mono)
-            try:
-                from .gemini_live_bridge import feed_discord_pcm
-                feed_discord_pcm(mono)
-            except Exception:
-                pass
 
         def pop_frame(self):
             """取一帧 20ms mono PCM bytes, 不足一帧返回 None。"""
@@ -4038,16 +4005,17 @@ def _get_audio_output_class():
 _got_real_frame = False  # sink.write 直通喂真帧后置 True, 间隙填充器据此跳过
 
 # ─── STT A/B 测试：录音 + 结果收集 ──────────────────────────────────────
-_stt_ab_results = []
-_stt_ab_seq = 0
-_stt_ab_dir = ""
 _stt_ab_pcm_buf = bytearray()
 _stt_ab_pcm_lock = threading.Lock()
 _STT_AB_MAX_PCM = 48000 * 2 * 30  # 最多缓存 30 秒 (48kHz mono s16)
 
 
 def _stt_ab_record_pcm(mono_48k: bytes):
-    """累积 48kHz mono PCM 到 buffer，供落盘用。"""
+    """累积 48kHz mono PCM 到 buffer。
+
+    ⚠️ 读这份缓冲的落盘函数已删除，现在只攒不读（封顶 30 秒，不会涨）。还留着是因为
+    `test_voice_zero_frames.py` 会 monkeypatch 这个名字；那边去掉后整组可以一起删。
+    """
     with _stt_ab_pcm_lock:
         _stt_ab_pcm_buf.extend(mono_48k)
         if len(_stt_ab_pcm_buf) > _STT_AB_MAX_PCM:
@@ -4056,7 +4024,7 @@ def _stt_ab_record_pcm(mono_48k: bytes):
 
 # ─── 语音回归语料：把每一句原始音频单独存下来 ──────────────────────────
 #
-# 这是从 sink 劈出来的第三条支路，跟喂 Gemini Live 的那条完全独立 —— 目的是拿到
+# 这是从 sink 劈出来的一条独立支路（原来喂 Gemini Live 语音桥的那条已随桥删除）—— 目的是拿到
 # 「真实链路里那一份字节」：Discord Opus 解码 → 48kHz stereo → tomono 之后的样子。
 # 手机另录一份是测不出问题的，编解码这一段就丢了。
 #
@@ -4065,7 +4033,7 @@ def _stt_ab_record_pcm(mono_48k: bytes):
 # 断句信号，比在解码后的波形上再算一遍能量既准又便宜。
 #
 # 旧的 _stt_ab_* 那套是绑在 Chirp3 final transcript 回调上的，那条链路已经下线，
-# 所以它只攒不落盘 —— 缓冲区一直在转，一个文件都没写出来过。这里不去动它。
+# 落盘函数（_stt_ab_save_utterance）已于 2027-01-01 删除；只剩上面那个只攒不读的缓冲。
 _UTT_GAP = float(os.environ.get("VOICE_CORPUS_GAP", "1.0"))   # 静默多久算一句说完
 _UTT_MIN_SEC = float(os.environ.get("VOICE_CORPUS_MIN", "0.35"))  # 短于此判为杂音
 _UTT_ENABLED = os.environ.get("VOICE_CORPUS", os.environ.get("STT_AB_DEBUG", "")) == "1"
@@ -4136,80 +4104,9 @@ def _utterance_write(pcm: bytes):
         log.exception("[语料] WAV 写入失败 seq=%d", _utt_seq)
 
 
-def _stt_ab_save_utterance(chirp3_text: str, chirp3_t: float):
-    """Chirp3 出 final transcript 时，落盘 WAV + 创建记录 + 触发 Gemini STT。"""
-    global _stt_ab_seq, _stt_ab_dir
-    import time as _time, wave, struct
-
-    _stt_ab_seq += 1
-    seq = _stt_ab_seq
-
-    if not _stt_ab_dir:
-        _stt_ab_dir = f"/tmp/stt-ab/{int(_time.time())}"
-        os.makedirs(_stt_ab_dir, exist_ok=True)
-        log.info("[STT-AB] 录音目录: %s", _stt_ab_dir)
-
-    wav_path = os.path.join(_stt_ab_dir, f"{seq:03d}.wav")
-    with _stt_ab_pcm_lock:
-        pcm = bytes(_stt_ab_pcm_buf)
-        _stt_ab_pcm_buf.clear()
-
-    if len(pcm) < 4800:
-        log.warning("[STT-AB] PCM 太短 (%dB)，跳过 seq=%d", len(pcm), seq)
-        return
-
-    try:
-        with wave.open(wav_path, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(48000)
-            wf.writeframes(pcm)
-        log.info("[STT-AB] 录音落盘: seq=%d %s (%.1fs)", seq, wav_path, len(pcm) / 96000)
-    except Exception:
-        log.exception("[STT-AB] WAV 写入失败")
-        return
-
-    record = {
-        "seq": seq,
-        "wav_path": wav_path,
-        "audio_dur": len(pcm) / 96000,
-        "chirp3": {"text": chirp3_text, "t": chirp3_t},
-        "funasr_online": {"text": "", "t": 0},
-        "funasr_offline": {"text": "", "t": 0},
-        "gemini": {"text": "", "t": 0},
-    }
-    _stt_ab_results.append(record)
-
-    # 异步触发 Gemini STT（批量模式，发完整 WAV）
-    import threading
-    def _gemini_stt():
-        try:
-            from closecrab.utils.stt import STTEngine
-            engine = STTEngine()
-            t0 = _time.monotonic()
-            text = engine._transcribe_gemini(wav_path)
-            t1 = _time.monotonic()
-            record["gemini"] = {"text": text, "t": t1}
-            log.info("[STT-AB] Gemini final: t=%.3f latency=%.0fms text=%r",
-                     t1, (t1 - t0) * 1000, text[:80])
-        except Exception as e:
-            log.warning("[STT-AB] Gemini STT 失败: %s", e)
-    threading.Thread(target=_gemini_stt, daemon=True, name=f"gemini-stt-{seq}").start()
-
-
-def stt_ab_get_results():
-    """外部调用：获取所有 A/B 测试结果。"""
-    return list(_stt_ab_results)
-
-
-def stt_ab_get_dir():
-    """外部调用：获取录音目录。"""
-    return _stt_ab_dir
-
-
 # ─── FunASR WebSocket 流式 STT (标准全套: VAD + 2pass + Punc + ITN) ──
 _funasr_ws = None
-_funasr_is_primary = False  # 停用 FunASR，完全切换到 Gemini Live 双向流
+_funasr_is_primary = False  # 停用 FunASR 当主路（只留 A/B 旁路）
 _funasr_last_feed = 0.0
 _funasr_feeding = False
 _funasr_flush_started = False
@@ -5971,11 +5868,6 @@ def maybe_start_discord_voice_sidecar(bot_name: str) -> threading.Thread | None:
         log.warning("Discord 语音 sidecar 已开启但缺 token，跳过")
         return None
     vch = cfg.get("voice_channel_id", "")
-    try:
-        from .gemini_live_bridge import get_bridge
-        get_bridge()
-    except Exception as e:
-        log.warning("提前预热 Gemini Live Bridge 失败: %s", e)
     thread = _spawn_sidecar_thread(bot_name, cfg["token"], cfg.get("guild_id", ""), vch)
     if thread is not None:
         # 后台验证：轮询到连上为止；连不上只大声报错，**不改配置**。
