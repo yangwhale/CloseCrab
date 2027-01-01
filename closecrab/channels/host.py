@@ -151,7 +151,7 @@ _PROGRESS_EMOJI = {
 _CRAB_FRAMES = ["🦀💦", "💦🦀💨", "🦀🔥", "💨🦀💦"]
 
 # voice mode 切换标记: 在 user message 第一行加 [channel: voice],
-# 实际行为规则在 system prompt 的"交互模式"段定义 (main.py:build_system_prompt).
+# 实际行为规则在 system prompt 的"交互模式"段定义 (system_prompt.py:build_system_prompt).
 # 这样改规则只动 system prompt, 每条 user message 只多 5 个 token 不是 350.
 
 # 俏皮话每 N 帧换一次（螃蟹晃 4 下换一句）

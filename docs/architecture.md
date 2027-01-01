@@ -157,7 +157,7 @@ closecrab/
 
 方括号是层号。**上层可以依赖下层，下层不许依赖上层，函数里的 lazy import 也算。**
 同层之间不许互相依赖，例外登记在 `arch-deps.py` 的 `SAME_LAYER_OK`：`constants` ↔ `infra`（constants 顶层要用 gcp_env）、
-`__main__` → `main`。另外有几条哪怕层级允许也禁止：worker 不碰 livekit；livekit、playback、app 不碰 worker。
+`__main__` → `main`、`main` → `system_prompt`。另外有几条哪怕层级允许也禁止：worker 不碰 livekit；livekit、playback、app 不碰 worker。
 
 ### 2.2 每个包放什么、不放什么
 
@@ -719,7 +719,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | 1 | 完成 | 见 git log（night/e2-move） | 按表搬 25 个文件 ＋ 3 个壳。**`inbound_debouncer`、`text_chunking` 留在 `utils/`**：`channels/host/` 要到第 5 批 host 变成包以后才存在（`host.py` 和 `host/` 目录不能并存）。`gbrain_index` 按 tsv 进了 `infra/`（归不归档仍待第八节定）。`speech/stt` 按文件加载同目录的 `chirp_phrases.py`，路径一起改了 |
 | 2 | 完成 | 见 git log（night/e2-move） | 按 3.3.7 做完：`core/playback_intent`（执行那一半先留在 `core/playback_commands`，第 3 批搬）、`core/text_commands`、`core/line_ids`、表情表下沉 `core/reactions`、`infra/feishu_reply_card`（`HostChannel._build_reply_card` 留别名）、`info_scorer.get_client`。R8 的做法：`turn_title.generate` 加 `get_client=`（真要调模型时才取客户端，快速标题命中不建客户端，跟原来一样），BotCore 传 `info_scorer.get_client`；`conftest` 改成桩掉 `info_scorer.get_client`。含 lazy 的大环从 18 个模块降到 9 个，`reactions ⇄ app_react` 小环消失 |
 | 3 | 完成 | 见 git log（night/e2-move） | 按表整文件搬 18 个。文件里原来的模块名（`app_chat_shadow`、`app_audio`…）在 import 处用 `as` 保留，函数体不动。`avatar_link` / `avatar_policy` 没搬（等归档）。按字符串找模块的地方（`sys.modules.get`）指的都是还没搬的 `livekit_out` / `discord_voice_sidecar`，不用改；`test_playback_rpc` 里按源码文本替换的那句 import 跟着改了 |
-| 4 | 未开始 | | |
+| 4 | 完成 | 见 git log（night/e2-move） | `core/bot.py` → `bot/botcore.py`（rename commit）再按 3.3.2 拆成 10 个 mixin；方法体用 AST 比对过，只有相对 import 的写法变了。`bot/__init__.py` **没有**导出 `BotCore`：包里还有 `voice_client` 这类很多地方 lazy import 的轻模块，导出 BotCore 会让它们顺带加载全部 worker；仓库内一律 `from closecrab.bot.botcore import BotCore`。`main.py` 的 `build_system_prompt` 整个函数挪到 `system_prompt.py`（`SAME_LAYER_OK` 登记 `main → system_prompt`）；**给非 Claude worker 注入 MEMORY.md 那一段没挪**：它是 `main()` 里的一段内联代码，挪出去就得新建函数、改函数体，不算纯搬家 |
 | 5 | 未开始 | | |
 | 6 | 未开始 | | |
 | A1 Zello | 未开始 | | |

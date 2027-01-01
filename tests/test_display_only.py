@@ -364,7 +364,7 @@ def test_livekit_publish_line_attrs_carry_source_spoken(shadow, monkeypatch):
 # ── 7. system prompt ──────────────────────────────────────────────────────
 
 def test_system_prompt_display_rule():
-    from closecrab.main import build_system_prompt
+    from closecrab.system_prompt import build_system_prompt
     fs = build_system_prompt("jarvis", channel_type="feishu")
     ds = build_system_prompt("jarvis", channel_type="discord")
     ws = build_system_prompt("jarvis", channel_type="web")

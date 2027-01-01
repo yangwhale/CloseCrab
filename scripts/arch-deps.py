@@ -81,6 +81,7 @@ SAME_LAYER_OK: set[tuple[str, str]] = {
     (f"{PKG}.constants", f"{PKG}.infra.gcp_env"),   # constants 顶层用 gcp_env 解析项目 / 库名
     (f"{PKG}.infra", f"{PKG}.constants"),
     (f"{PKG}.__main__", f"{PKG}.main"),
+    (f"{PKG}.main", f"{PKG}.system_prompt"),   # main 启动时拼 system prompt（从 main 拆出来的同层文件）
 }
 
 

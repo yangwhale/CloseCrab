@@ -172,7 +172,7 @@ def test_seed_english_id_and_direct_chinese_name(tmp_path, monkeypatch):
 
 
 def test_build_system_prompt_prefers_display_name():
-    from closecrab.main import build_system_prompt
+    from closecrab.system_prompt import build_system_prompt
     p1 = build_system_prompt("damai", channel_type="feishu", display_name="大麦")
     assert "你的名字是 **大麦**。" in p1
     p2 = build_system_prompt("damai", channel_type="feishu")

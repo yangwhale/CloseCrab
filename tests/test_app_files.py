@@ -635,7 +635,7 @@ def test_livekit_text_and_mirror_drop_sent_only_no_empty_bubble(store, room, sha
 
 
 def test_system_prompt_mentions_send_file_for_all_channels():
-    from closecrab.main import build_system_prompt
+    from closecrab.system_prompt import build_system_prompt
     for ch in ("feishu", "discord", "dingtalk"):
         p = build_system_prompt("jarvis", channel_type=ch)
         assert "<send-file>/abs/path</send-file>" in p and "caption=" in p

@@ -5,7 +5,7 @@
 回答 Chris 2026-05-21 问题: "一开始上下文里有多少垃圾可以清理?"
 
 不依赖跑 Claude CLI 子进程, 也不依赖 `/context` slash command — 直接静态
-分析 closecrab/main.py:build_system_prompt() + ~/.claude.json mcpServers
+分析 closecrab/system_prompt.py:build_system_prompt() + ~/.claude.json mcpServers
 + ~/.claude/settings.json enabledPlugins + ~/.claude/skills/ + memory
 + GBrain index 各自的字节数, 估算 tokens (CJK-mix /3, ASCII /4).
 
@@ -56,7 +56,7 @@ def est_tokens(text: str) -> int:
 def size_closecrab_prompt(bot_name: str = "default") -> dict:
     """跑 build_system_prompt() 模拟某 bot 的 closecrab 自定义段."""
     try:
-        from closecrab.main import build_system_prompt
+        from closecrab.system_prompt import build_system_prompt
         # 飞书+claude worker+teammate 是典型 jarvis/xiaoai 配置
         prompt = build_system_prompt(
             bot_name=bot_name,
@@ -364,7 +364,7 @@ def main():
 
     sections = {
         "1. CC base prompt": {**size_cc_base_prompt(), "source": "CC CLI", "controllable": "❌ vendor"},
-        "2. closecrab build_system_prompt": {**size_closecrab_prompt(args.bot), "source": "main.py", "controllable": "✅ 完全"},
+        "2. closecrab build_system_prompt": {**size_closecrab_prompt(args.bot), "source": "system_prompt.py", "controllable": "✅ 完全"},
         "3. MCP tool descriptions": {**size_mcp_servers(), "source": "~/.claude.json", "controllable": "✅ disable server"},
         "4. Plugin tool descriptions": {**size_plugins(), "source": "settings.json", "controllable": "✅ disable plugin"},
         "5. Skills catalog": {**size_skills(), "source": "~/.claude/skills/", "controllable": "⚠️ 物理 move only"},

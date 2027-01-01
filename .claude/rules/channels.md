@@ -112,7 +112,7 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
   hook 注入的，**跟 system prompt 是两个来源**。实测在 style.md 里明令禁止后
   仍然三问漏一 —— prompt 压不住另一个 prompt。
 - 内部地址泄露是事故级的，不能只靠模型自觉。system prompt 里同时还有
-  「引用 Wiki」这类**方向相反**的指令（已按 channel 分叉，见 `main.py`
+  「引用 Wiki」这类**方向相反**的指令（已按 channel 分叉，见 `system_prompt.py`
   的 Wiki 知识感知段），但配置一改就可能又冲突。
 
 所以 `sanitize_outbound()` 做确定性删除：insight 块、内网域名、`go/` 链接、

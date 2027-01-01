@@ -237,7 +237,7 @@ def test_bg_result_stripped_and_sets_wait(monkeypatch):
 
 
 def test_prompt_has_rule():
-    src = source_of("closecrab.main")
+    src = source_of("closecrab.system_prompt")
     assert "`<ask-user/>` 举手标记" in src
     m = re.search(r'"\\n\\n## `<ask-user/>` 举手标记\\n"(.*?)\n    \)', src, re.S)
     # 预算原是 400（bb8b41b 时只有一句）。之后 75a7ca0 / 51a2d1e / 1f177b0 / 5824830 / 1691b00

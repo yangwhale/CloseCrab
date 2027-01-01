@@ -133,7 +133,7 @@ def test_nobody_emits_it():
     print("\n── 不该再有人主动产出它 ──")
     dsrc = source_of(SRC_DVS)
 
-    msrc = source_of("closecrab.main")
+    msrc = source_of("closecrab.system_prompt")
     # 语音指令里那份「常用标签」清单不能再把它列为可用
     _m = re.search(r"每 1-3 句切换情感标签.*?技术术语保留英文", msrc, re.S)
     check("找得到语音标签清单段", _m is not None)

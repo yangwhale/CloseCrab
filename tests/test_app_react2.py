@@ -342,7 +342,7 @@ def test_discord_react_to_user():
 
 def test_system_prompt_section():
     import inspect
-    from closecrab import main as M
+    from closecrab import system_prompt as M
     src = inspect.getsource(M.build_system_prompt)
     assert "## `<react/>` 给用户的消息点表情" in src and 'if channel_type != "web":' in src
     # prompt 里列的表情都在白名单里

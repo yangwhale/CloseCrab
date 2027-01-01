@@ -160,7 +160,7 @@ def test_main_builds_host_channel_with_section():
 
 
 def test_system_prompt_same_for_host_and_feishu():
-    from closecrab.main import build_system_prompt
+    from closecrab.system_prompt import build_system_prompt
     a = build_system_prompt("b", channel_type="host", inbox_enabled=False)
     b = build_system_prompt("b", channel_type="feishu", inbox_enabled=False)
     assert a == b

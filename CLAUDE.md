@@ -56,7 +56,7 @@ CloseCrab 将 Claude Code CLI 包装为多平台 AI Bot（Discord/飞书/钉钉�
 
 所有 bot 共用的主处理流程是**主通道 host**（`closecrab/channels/host.py` / `HostChannel`，原名 feishu，2027-01-01 改名；`active_channel: feishu` 仍兼容），真正连飞书的部分由 `feishu_link` 开关管。
 
-入口 `closecrab/main.py`（`build_system_prompt()` 构造 system prompt：channel style → safety → bot 身份 → 语音指令 → Inbox → Team 角色）；核心 `closecrab/bot/`（`botcore.py` 的 BotCore ＋ 按职责拆开的 mixin：路由、一轮、worker 池、出口、说话…，见 `docs/architecture.md` 3.3.2）。模块级细节见对应 rules/ 文件。
+入口 `closecrab/main.py`；system prompt 在 `closecrab/system_prompt.py`（`build_system_prompt()`：channel style → safety → bot 身份 → 语音指令 → Inbox → Team 角色）；核心 `closecrab/bot/`（`botcore.py` 的 BotCore ＋ 按职责拆开的 mixin：路由、一轮、worker 池、出口、说话…，见 `docs/architecture.md` 3.3.2）。模块级细节见对应 rules/ 文件。
 
 ## 常用命令
 
