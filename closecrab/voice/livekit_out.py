@@ -934,6 +934,9 @@ def _reply_line(text: str) -> str:
     if not text:
         return ""
     from ..core.send_file import is_sent_line
+    # `<display>` 标签不显示、内容留着（2027-01-01）。BotCore 出口已经剥过，这里兜漏网的。
+    from ..core.display_tags import strip_tags
+    text = strip_tags(text)
     lines: list[str] = []
     fence = ""          # 当前所在代码块的开围栏（如 "```"）；空＝在正文里
     blank = False
@@ -983,7 +986,7 @@ def reply_meta_payload(fid: str, log: str | None, queued: bool) -> dict:
 
 
 def publish_reply_text(text: str, fid: str, source: str = "voice", *,
-                       log: str | None = None, queued: bool = False) -> None:
+                       log: str | None = None, queued: bool = False, spoken: bool = False) -> None:
     """【任意线程】bot 一条完整回复，文字进 App 聊天框（左边、bot 一侧）。
 
     负责人 12-07 23:0x：聊天框里只有自己的语音条、看不到 bot 回了什么，像在自言自语。
@@ -996,11 +999,13 @@ def publish_reply_text(text: str, fid: str, source: str = "voice", *,
     不是轮到它开播时 —— 声音排队不再压着文字。`queued=True` 表示声音还在排队，App 先画「待播」。
     `log`：这段属于哪一轮（日志 id；空串＝不属于任何一轮；None＝不知道），进影子、进 `cc.reply.meta`、
     也挂在 `lk.transcription` 的 attributes `cc.log` 上（App 目前读不到，留给以后）。
+    `spoken`：这一行有没有真的进 TTS（播放器收下的 ⇒ True；BotCore 自己跑那一轮没念、只发文字的 ⇒ False），
+    进影子 `spoken`、随 `lk.transcription` 下发 `cc.spoken`（2027-01-01）。
     """
     line = _reply_line(text)
     if not line:
         return
-    row = app_chat_shadow.record(f"ccr-{fid}", "bot", source, line, log=log)
+    row = app_chat_shadow.record(f"ccr-{fid}", "bot", source, line, log=log, spoken=spoken)
     if not _connected or _loop is None or _loop.is_closed():
         return
     attrs = {"lk.transcription_final": "true", "lk.segment_id": f"ccr-{fid}"}

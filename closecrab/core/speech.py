@@ -139,6 +139,12 @@ def pick_reply_speech(result: str, speech) -> str:  # noqa: ANN001
     if speech not in (SPEECH_VOICE, SPEECH_SUMMARY) or not result:
         return ""
     voice_mode = speech == SPEECH_VOICE
+    # `<display>` 块只显示不念（2027-01-01）：连标签带内容删掉。BotCore 在统一出口已经剥过标签的，
+    # 念的那份由 `BotCore._speech_source` 换回来；这里兜住直接带标签进来的（后台回报等）。
+    from .display_tags import drop_blocks
+    result = drop_blocks(result)
+    if not result:
+        return ""
     # `<send-file>` 已在 BotCore 剥成「📎 已发到 App：名」这种提示行 —— 给眼睛看的，不念。
     from .send_file import drop_notice_lines
     result = drop_notice_lines(result)
@@ -171,9 +177,31 @@ def pick_reply_display(result: str, speech) -> str:  # noqa: ANN001
     if speech not in (SPEECH_VOICE, SPEECH_SUMMARY) or not result:
         return ""
     from .send_file import drop_sent_lines
-    text, _voice_file = extract_voice_file(result)
+    from .display_tags import strip_tags
+    text, _voice_file = extract_voice_file(strip_tags(result))
     text, _voice_text = extract_voice_summary(text)
     return drop_sent_lines(text).strip()
+
+
+def is_inbox_turn(msg) -> bool:  # noqa: ANN001
+    """这一轮是不是别的 bot 经收件箱派来的（Chris 2027-01-01 13:03：这种轮的最终回复只显示、不念）。
+
+    判据（以代码里已有的字段为准）：
+    - 用户消息开头那串通道标记里有 `[from: Inbox…]`（飞书 `_execute_task` 拼的 `[from: Inbox · <sender>]`，
+      多阶段任务没有 sender 时是 `[from: Inbox]`；BotCore 判「别的 bot 派来的」也是这一条）；
+    - 或 `metadata["source"] == "inbox"` 且不是真人（`metadata["human"]`）。
+
+    不算：语音助手（`<bot>-voice`）经 inbox 转交的 —— 那是真人用嘴说的，头是 `[from: 语音频道]`；
+    真人（chris）经 inbox 发来的 —— 飞书把它合成一条普通私聊（`metadata["human"] = True`），照常念。
+    """
+    if msg is None:
+        return False
+    md = getattr(msg, "metadata", None) or {}
+    if md.get("source") == "inbox" and not md.get("human"):
+        return True
+    from .step_format import split_channel_header
+    head, _ = split_channel_header(getattr(msg, "content", "") or "")
+    return "[from: inbox" in head.lower()
 
 
 def heard_live(*, streaming: bool, zello_took: bool,

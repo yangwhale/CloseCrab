@@ -145,7 +145,7 @@ def test_three_segments_each_own_fid_and_cards_between(store, monkeypatch):  # n
     assert [c["display"] for c in vc.calls] == [S1, S2, S3]
     # 开始：只出段 1 的文字
     assert [p[0] for p in pub] == fids[:1] and app.now == []
-    assert pub[0][2] == {"log": "log-1", "queued": True}
+    assert pub[0][2] == {"log": "log-1", "queued": True, "spoken": True}
     # 段 1 播完：卡 1（先附件行）→ 段 2 的文字
     card_timing.finish(fids[0])
     assert app.files == ["ls0001aa"] and len(app.now) == 1 and [p[0] for p in pub] == fids[:2]

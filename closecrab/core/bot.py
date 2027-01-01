@@ -580,6 +580,30 @@ class BotCore:
     # 念了之后 BotCore 告诉每个通道「这段 fid 在播」（`Channel.on_bot_speech`），
     # 通道自己决定要不要画点什么（飞书：播放控制卡片 + 进度卡片）。
 
+    _SPEECH_ALT_MAX = 32
+
+    def _split_display(self, text: str) -> str:
+        """`<display>` 块：返回给各通道显示的那份（去标签留内容），念的那份（块整个删掉）按显示文字记下，
+        `speak_reply` → `_speech_source` 换回来。没有标签原样返回。"""
+        from .display_tags import has_tags, split
+        if not has_tags(text or ""):
+            return text
+        shown, spoken = split(text)
+        from collections import OrderedDict
+        alt = getattr(self, "_speech_alt", None)
+        if alt is None:
+            alt = self._speech_alt = OrderedDict()
+        alt[shown] = spoken
+        alt.move_to_end(shown)
+        while len(alt) > self._SPEECH_ALT_MAX:
+            alt.popitem(last=False)
+        return shown
+
+    def _speech_source(self, result: str) -> str:
+        """显示文字 → 念的原文（去掉 `<display>` 块的那份）；没记过就是它自己。"""
+        alt = getattr(self, "_speech_alt", None) or {}
+        return alt.get(result, result)
+
     async def speak_reply(self, msg: UnifiedMessage, result: str, *,
                           speech: Optional[str] = None) -> str:
         """一轮回复显示完之后调：按 `msg.metadata["speech"]` 决定念不念、念哪段。
@@ -591,9 +615,17 @@ class BotCore:
 
         这一轮有讲课分段计划（`dispatch_ui` 按 show 卡切的）且整段念：每段各自交给播放器（`_speak_segments`）。
         """
-        from .speech import SPEECH_VOICE, pick_reply_display, pick_reply_speech
+        from .speech import SPEECH_VOICE, is_inbox_turn, pick_reply_display, pick_reply_speech
         plan = self._take_held_cards(msg.user_id)
         mode = speech if speech is not None else msg.metadata.get("speech")
+        # 别的 bot 经收件箱派来的这一轮：最终回复只显示、不念（Chris 2027-01-01 13:03 —— 满屏提交号、
+        # 文件名、类名念出来没法听）。返回 "" ⇒ 调用方照「没进播放器」把文字发出去（`finish_reply` 扇给 App 一行
+        # `ccm-`，影子 source=inbox、spoken=false）。语音助手转交、真人经 inbox 的不算，见 `is_inbox_turn`。
+        if is_inbox_turn(msg):
+            log.info("收件箱触发的这一轮：回复只显示不念（%d 字）", len(result or ""))
+            if plan is not None:
+                self._release_cards(plan.cards, "收件箱轮不念")
+            return ""
         if plan is not None:
             if mode == SPEECH_VOICE:
                 try:
@@ -604,7 +636,8 @@ class BotCore:
                 if route is not None:
                     return route
             self._release_cards(plan.cards, "这一轮不分段")
-        text = pick_reply_speech(result or "", mode)
+        # `<display>` 块（2027-01-01）：统一出口已经把标签剥掉、念的那份另记着（`_split_display`），这里换回来。
+        text = pick_reply_speech(self._speech_source(result or ""), mode)
         if not text:
             return ""
         # 显示和念分两份（Chris 12-21 22:34：语音模式回复里的代码块 App 里一行都没有）：
@@ -633,19 +666,27 @@ class BotCore:
 
         返回 ``"player"``；播放器没收下第一段（没有语音出口）返回 None —— 调用方退回整段念、卡片走老路。"""
         from .speech import keep_tagged_paragraphs_for_tts, pick_reply_display, pick_reply_speech
+        from .display_tags import DisplayFilter
         from ..voice.app_chat_shadow import new_line_body
         from closecrab.ui import card_timing
         # 1) 段 → (念的, 显示的)；没字可念的段（例如整段是代码块）文字并进前一段（没有前一段就并进后一段）
+        #    段是 `dispatch_ui` 按卡切的原文，`<display>` 标签还在，而且开闭可能落在两段里 —— 用流式过滤器按顺序过。
         steps: list = []                     # ("seg", 念, 显示, fid) / ("card", _HeldCard)
         carry = ""
-        for it in plan.items:
+        f_speak, f_show = DisplayFilter(False), DisplayFilter(True)
+        last_text = max((k for k, it in enumerate(plan.items) if not isinstance(it, _HeldCard)), default=-1)
+        for k, it in enumerate(plan.items):
             if isinstance(it, _HeldCard):
                 steps.append(("card", it))
                 continue
-            t = self._clean_segment(it, hide_ids=plan.card_atts)
+            raw_sp, raw_dp = f_speak.feed(it or ""), f_show.feed(it or "")
+            if k == last_text:
+                raw_sp, raw_dp = raw_sp + f_speak.flush(), raw_dp + f_show.flush()
+            t = self._clean_segment(raw_dp, hide_ids=plan.card_atts)
             if not t.strip():
                 continue
-            sp = keep_tagged_paragraphs_for_tts(pick_reply_speech(t, mode) or "")
+            t_sp = self._clean_segment(raw_sp, hide_ids=plan.card_atts)
+            sp = keep_tagged_paragraphs_for_tts(pick_reply_speech(t_sp, mode) or "") if t_sp.strip() else ""
             dp = pick_reply_display(t, mode) or sp
             if not sp.strip():
                 prev = next((i for i in range(len(steps) - 1, -1, -1) if steps[i][0] == "seg"), None)
@@ -665,10 +706,12 @@ class BotCore:
         from ..voice.bot_voice_client import get_client
         vc = get_client()
 
+        unspoken: set = set()                # 没进播放器的段（文字照样按顺序出，影子 spoken=false）
+
         def _text_emit(fid: str, dp: str):  # noqa: ANN202
             def go() -> None:
                 from ..voice import livekit_out
-                livekit_out.publish_reply_text(dp, fid, log=turn_log, queued=True)
+                livekit_out.publish_reply_text(dp, fid, log=turn_log, queued=True, spoken=fid not in unspoken)
             return go
 
         chain = card_timing.bind([
@@ -718,6 +761,7 @@ class BotCore:
                     card_timing.cancel(chain)
                     card_timing.drop_audio(audio_fids)
                     return None
+                unspoken.add(fid)
                 card_timing.finish(fid, "没进播放器")      # 文字照样按顺序出，只是没声音
         log.info("讲课分段：%d 段、%d 张卡，fid=%s", len(segs), len(plan.cards), [x[3] for x in segs])
         card_timing.start(chain)
@@ -752,7 +796,8 @@ class BotCore:
         不给就跟原来一样用念的那份（过滤后的）—— 提示、后台回报这些本来就只有一份。
         """
         from .speech import heard_live, keep_tagged_paragraphs_for_tts
-        text = keep_tagged_paragraphs_for_tts(text)
+        from .display_tags import drop_blocks
+        text = keep_tagged_paragraphs_for_tts(drop_blocks(text or ""))
         if not text or not text.strip():
             return ""
         from ..voice.app_chat_shadow import new_line_body
@@ -801,7 +846,10 @@ class BotCore:
         闸门只此一份，问过了再分给各路（统一播放器 ＋ 通道自己的路，例如飞书那条
         LiveKit broadcast page）—— 复制一份迟早分叉，表现是「有时候挡得住有时候挡不住」。
         无 fid ＝ 只出声那一档：不落盘、不可回放、不占进度条。中间播报原来就不走 Zello 独立路径。
+        开场白里的 `<display>` 块不念（`drop_blocks`）。
         """
+        from .display_tags import drop_blocks
+        text = drop_blocks(text or "")
         if not text or not text.strip():
             return
         try:
@@ -1425,6 +1473,9 @@ class BotCore:
             result = self.dispatch_send_files(result, user_key)
             # `<react emoji="…"/>`（App 表情回应第二期）同一个出口剥：表情挂到这一轮那条用户消息上。
             result = self.dispatch_react(result, msg)
+            # `<display>` 块（2027-01-01）同一个出口剥：各通道显示的、日志、inbox 回执都是去掉标签的那份；
+            # 念的那份（块整个删掉）记在 `_speech_alt`，`speak_reply` 按显示文字换回来。
+            result = self._split_display(result)
         except Exception:
             raise
         finally:
@@ -1839,6 +1890,7 @@ class BotCore:
         # 后台回复没有「触发这一轮的用户消息」，`<react/>` 只剥不挂
         from .reactions import strip as _strip_react
         text = _strip_react(text)
+        text = self._split_display(text)   # `<display>`：显示去标签，念的那份另记（同主出口）
         if ask and _parsed.options:
             # 先记下推荐答案，channel 发完正文立刻 pop 出来补按钮卡（飞书）。
             # 早先后台回复只把按钮推给 app，飞书上看不到按钮（2026-11-09）。

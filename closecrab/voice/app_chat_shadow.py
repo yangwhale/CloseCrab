@@ -39,6 +39,10 @@ inbox，App 回来以后看不到 —— 那些行是 LiveKit 文本流（`lk.tr
     ui         （可缺）A2UI 卡片行（`cck-` 前缀，side=bot，2026-12-29）：`{v, sid, kind, state, place, msgs, template?}`（`template` 只有场景卡 `ui_card` 有），
                `msgs` 是这张卡**当前**的完整快照（A2UI v1.0 消息数组，跟 `cc.ui` 文本流正文一模一样），App 补拉时原样重建；
                卡片状态变了（答了 / 确认 / 取消 / 过期）就整份换掉、拿新 seq ＋ trev。`text` 是卡片的文字版（预览 / 引用用）
+    spoken     这一行有没有真的进 TTS（bool，2027-01-01）：只有播放器收下的 bot 回复（`ccr-`）是 true；
+               收件箱轮的回复、`<display>` 整块、静默 / 无 TTS 回合、提示、用户行都是 false。
+               一段回复里只有部分是 `<display>` 块时，那一行照样是 true（块内不念，块外念了）。
+               这个字段之前记下的老行没有这个键（＝不知道）
     seq        单调递增（毫秒时间戳起步，同一毫秒或时钟回拨就 +1）—— **跨重启也单调**，
                App 记住见过的最大 seq，下次只要比它大的
 
@@ -111,8 +115,9 @@ STATES = ("received", "queued", "submitted", "abandoned", "failed", "rejected", 
 
 
 def line_attrs(row: Optional[dict]) -> dict:
-    """影子行 → `lk.transcription` 的属性（S7）：`cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`，值都是字符串。
-    新 App 自写的接收器读它们；老 App 的 SDK 接收器忽略未知属性。没有行 ⇒ 空。"""
+    """影子行 → `lk.transcription` 的属性（S7）：`cc.oseq` / `cc.trev` / `cc.rrev` / `cc.ts` / `cc.log` / `cc.state`
+    ＋ `cc.source`（app / voice / feishu / inbox）、`cc.spoken`（`"1"` 进了 TTS / `"0"` 没有；老行没这个键就不带），
+    值都是字符串（2027-01-01 加后两个）。新 App 自写的接收器读它们；老 App 的 SDK 接收器忽略未知属性。没有行 ⇒ 空。"""
     if not row:
         return {}
     out = {}
@@ -126,6 +131,10 @@ def line_attrs(row: Optional[dict]) -> dict:
         out["cc.log"] = row["log"]
     if isinstance(row.get("state"), str):
         out["cc.state"] = row["state"]
+    if isinstance(row.get("source"), str) and row["source"]:
+        out["cc.source"] = row["source"]
+    if isinstance(row.get("spoken"), bool):
+        out["cc.spoken"] = "1" if row["spoken"] else "0"
     return out
 
 
@@ -189,8 +198,12 @@ class AppChatShadow:
     def record(self, line_id: str, side: str, source: str, text: str, *,
                voice_ref: str = "", log: Optional[str] = None,
                atts: Optional[list] = None, quote: Optional[dict] = None,
-               state: Optional[str] = None, ui: Optional[dict] = None) -> Optional[dict]:
+               state: Optional[str] = None, ui: Optional[dict] = None,
+               spoken: Optional[bool] = None) -> Optional[dict]:
         """记一行。空文字 / 没 id 不记。返回记下的行（副本）。永远不抛。
+
+        `spoken`：这一行有没有真的进 TTS（见模块文档）。新行不给 ⇒ False；同一个 id 再记时不给 ⇒ 不动，
+        给了且跟原来不同 ⇒ 改（跟正文同一组，拿新 trev）。
 
         `ui`：A2UI 卡片行的卡片数据（见模块文档 `ui`）。跟正文同一组：变了就拿新 trev，整份替换。
 
@@ -225,8 +238,9 @@ class AppChatShadow:
                     new_text = text[:TEXT_MAX]
                     clean_ui = _clean_ui(ui)
                     ui_changed = clean_ui is not None and clean_ui != old.get("ui")
+                    spoken_changed = spoken is not None and old.get("spoken") is not bool(spoken)
                     changed = (new_text != old.get("text") or (state is not None and state != old.get("state"))
-                               or ui_changed)
+                               or ui_changed or spoken_changed)
                     row = dict(old)
                     # 只写一次的组：已有就不动
                     if log is not None and "log" not in row:
@@ -249,10 +263,12 @@ class AppChatShadow:
                         return dict(old)
                     seq = self._next_seq(now)
                     if (new_text != old.get("text") or (state is not None and state != old.get("state"))
-                            or ui_changed):
+                            or ui_changed or spoken_changed):
                         row["trev"] = seq
                     if ui_changed:
                         row["ui"] = clean_ui
+                    if spoken_changed:
+                        row["spoken"] = bool(spoken)
                     row["text"] = new_text
                     if state is not None:
                         row["state"] = state
@@ -261,7 +277,7 @@ class AppChatShadow:
                     seq = self._next_seq(now)
                     row = {"id": str(line_id), "ts": round(now, 3), "side": side, "source": source,
                            "text": text[:TEXT_MAX], "voice_ref": str(voice_ref or ""),
-                           "seq": seq, "oseq": seq, "trev": seq, "rrev": 0}
+                           "seq": seq, "oseq": seq, "trev": seq, "rrev": 0, "spoken": bool(spoken)}
                     if log is not None:
                         row["log"] = str(log)
                     clean_atts = _clean_atts(atts)
@@ -511,6 +527,8 @@ class AppChatShadow:
                     g["rrev"] = r["rrev"] if isinstance(r.get("rrev"), int) else 0
                     if r.get("state") in STATES:
                         g["state"] = r["state"]
+                    if isinstance(r.get("spoken"), bool):
+                        g["spoken"] = r["spoken"]
                     if isinstance(r.get("log"), str):
                         got[-1]["log"] = r["log"]
                     clean_atts = _clean_atts(r.get("atts"))
@@ -825,13 +843,13 @@ def reset() -> None:
 def record(line_id: str, side: str, source: str, text: str, *, voice_ref: str = "",
            log: Optional[str] = None, atts: Optional[list] = None,
            quote: Optional[dict] = None, state: Optional[str] = None,
-           ui: Optional[dict] = None) -> Optional[dict]:
+           ui: Optional[dict] = None, spoken: Optional[bool] = None) -> Optional[dict]:
     """【任意线程】记一行。没配置（这个 bot 没开 LiveKit）就什么都不做。"""
     s = _shadow
     if s is None:
         return None
     return s.record(line_id, side, source, text, voice_ref=voice_ref, log=log, atts=atts, quote=quote,
-                    state=state, ui=ui)
+                    state=state, ui=ui, spoken=spoken)
 
 
 def set_state(line_id: str, state: str) -> Optional[dict]:

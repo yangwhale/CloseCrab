@@ -257,13 +257,26 @@ def test_bot_inbox_task_shows_instruction_and_reply(env, lk_lines):
     assert env.handled[0].content.startswith("[channel: text]\n[from: Inbox · tommy]")
 
 
-def test_bot_inbox_reply_on_player_not_duplicated(lk_lines):
+def test_bot_inbox_reply_display_only_even_with_player(lk_lines):
+    """别的 bot 经收件箱派来的这一轮：播放器在线也不念，回复只显示一行 `ccm-`（source=inbox）（2027-01-01）。"""
     e = Env(route="player")
     try:
         e.inbox("tommy", "帮我查一下明天天气")
-        assert e.wait(lambda: e.vc.said)
+        assert e.wait(lambda: len(lk_lines) >= 2)
         e.settle()
-        assert _kinds(lk_lines) == ["ccn"]          # 回复文字由播放器开播时推（ccr-），这里不再发
+        assert _kinds(lk_lines) == ["ccn", "ccm"], lk_lines
+        assert lk_lines[1][2] == "inbox"
+        assert e.vc.said == []                      # 一个字都没进 TTS
+    finally:
+        e.close()
+
+
+def test_human_inbox_reply_still_spoken_with_player(lk_lines):
+    """真人（chris）经 inbox 发来的按普通私聊处理，播放器在线照常念（不算收件箱任务）。"""
+    e = Env(route="player")
+    try:
+        e.inbox("chris", "今晚的会改到几点了")
+        assert e.wait(lambda: e.vc.said)
     finally:
         e.close()
 

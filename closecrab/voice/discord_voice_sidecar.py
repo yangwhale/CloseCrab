@@ -3413,7 +3413,8 @@ def _publish_reply_text_now(text: str, fid: str, turn_log: str | None) -> None:
         return
     try:
         from . import livekit_out
-        livekit_out.publish_reply_text(text, fid, log=turn_log, queued=True)
+        # 播放器收下了 ⇒ 这一行进了 TTS（影子 spoken=true）
+        livekit_out.publish_reply_text(text, fid, log=turn_log, queued=True, spoken=True)
     except Exception:
         log.debug("回复文字发 App 失败", exc_info=True)
 

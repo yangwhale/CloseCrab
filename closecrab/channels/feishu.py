@@ -4212,7 +4212,9 @@ class FeishuChannel(Channel):
                 整体替换缓冲区（不做 append，由 worker 维护累积），让 progress card
                 在原地展示"打字机式"逐段填充的回复。
                 """
-                _pending_reply_text[0] = full or ""
+                # `<display>` 标签不显示（内容留着）；最终卡片拿的是 BotCore 剥好的那份
+                from ..core.display_tags import strip_tags as _strip_display
+                _pending_reply_text[0] = _strip_display(full or "")
                 _card_dirty[0] = True
 
             # 交互式工具回调
@@ -4310,6 +4312,8 @@ class FeishuChannel(Channel):
                 metadata["voice"] = msg_type == "audio"
             elif _inbox_synth:
                 metadata["source"] = "inbox"
+                # 真人经 inbox 发来的：照普通私聊念回复（`speech.is_inbox_turn` 只让 bot 派来的不念）
+                metadata["human"] = True
             # bot 回点表情（`<react/>`，App 表情回应第二期）挂到哪：飞书原消息（只认真消息 om_…，
             # `react_to_user` 判）；App 注入的那条带着 App 上那一行的段 id。
             metadata["message_id"] = str(message_id or "")

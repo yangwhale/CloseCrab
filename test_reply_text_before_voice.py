@@ -79,7 +79,8 @@ def test_reply_text_published_on_accept_even_if_queue_is_stuck(sidecar):
     assert [(t, f) for t, f, _ in sidecar.got] == [
         ("[casually] 又派了三个", "f1"), ("[casually] 刚才那条", "f2"), ("[casually] 子助手一跑完了", "f3")]
     assert [kw for _, _, kw in sidecar.got] == [
-        {"log": "LOG1", "queued": True}, {"log": "LOG2", "queued": True}, {"log": "", "queued": True}]
+        {"log": "LOG1", "queued": True, "spoken": True}, {"log": "LOG2", "queued": True, "spoken": True},
+        {"log": "", "queued": True, "spoken": True}]
     # 声音照旧进队排着
     assert _qsize(sidecar) == 3
 
@@ -154,7 +155,7 @@ def _drain(loop):
 def test_publish_reply_text_sends_meta_then_text_with_log(room):
     M.publish_reply_text("[casually] 又派了三个子助手", "f1", log="LOG1", queued=True)
     _drain(room.loop)
-    assert room.rec == [(("ccr-f1", "bot", "voice", "又派了三个子助手"), {"log": "LOG1"})]
+    assert room.rec == [(("ccr-f1", "bot", "voice", "又派了三个子助手"), {"log": "LOG1", "spoken": False})]
     assert room.lp.calls == [
         ("data", "cc.reply.meta", True, {"v": 1, "fid": "f1", "queued": True, "log": "LOG1"}),
         ("text", "lk.transcription", "又派了三个子助手",
@@ -166,7 +167,7 @@ def test_publish_reply_text_without_log_keeps_old_shape(room):
     """老调用方（不传 log）：meta 不带 log 键（App 照老规矩按先后猜），文字 attributes 跟原来一样。"""
     M.publish_reply_text("[casually] 好", "f2", source="app")
     _drain(room.loop)
-    assert room.rec == [(("ccr-f2", "bot", "app", "好"), {"log": None})]
+    assert room.rec == [(("ccr-f2", "bot", "app", "好"), {"log": None, "spoken": False})]
     assert room.lp.calls == [
         ("data", "cc.reply.meta", True, {"v": 1, "fid": "f2", "queued": False}),
         ("text", "lk.transcription", "好", {"lk.transcription_final": "true", "lk.segment_id": "ccr-f2"}),

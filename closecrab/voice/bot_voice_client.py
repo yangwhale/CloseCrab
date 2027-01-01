@@ -287,6 +287,11 @@ class BotVoiceClient:
 
         `publish_text` / `feishu_card`：见 `discord_voice_sidecar.stream_speak_text`（讲课投屏分段用）。
         """
+        # `<display>` 块只显示不念（2027-01-01）：所有出声都经这里，最后兜一道。
+        from ..core.display_tags import drop_blocks
+        text = drop_blocks(text or "")
+        if not text.strip():
+            return ""
         took = False
         try:
             kw = {} if publish_text and feishu_card else {"publish_text": publish_text, "feishu_card": feishu_card}
