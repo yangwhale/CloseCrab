@@ -10,6 +10,39 @@
 Mac 版 CloseCrab App 探测到本机签票服务，聊天列表里就多出一个 bot，名字是启动时起的那个。
 这套东西**不连云端 Firestore，也不连线上 SFU**，跟别的 bot 没有任何交互。
 
+## 快速上手：自己从命令行端到端跑一遍
+
+前提：这台 Mac 上已经有 `~/CloseCrab`、Java 21、livekit-server（装法见下一节「第一次准备」）。
+**同一时间只能跑一套**，端口是固定的。如果别人（比如 tommy 在测）已经起了一套，先 `scripts/local-stack.sh status` 看一眼，
+要么直接用那套，要么 `scripts/local-stack.sh down` 停掉再起自己的。
+
+```bash
+cd ~/CloseCrab && git pull --ff-only          # 要 6646630 或更新
+scripts/local-stack.sh --check                # 期望：12 个 ✅，第 13 项（App 版本）固定 ⚠️；有 ❌ 照提示修
+scripts/local-stack.sh setup                  # 只有第一次：下载并校验 Firestore 模拟器 jar
+scripts/local-stack.sh up --name 小助          # 一键拉起：模拟器 → 种子 → SFU → 签票 → 存档 → bot，十几秒
+scripts/local-stack.sh status                 # 各组件 pid、端口、发现接口的返回
+python3 scripts/local-stack-probe.py --say "你好，你叫什么"   # 照 App 的流程：发现 → 取票 → 进房 → 说一句 → 等回答
+```
+
+看到 probe 打印出 bot 的回答（比如「我叫小助」），整条链路就通了。接着：
+
+1. **在 App 里用**：Mac 版 App（带「本机发现」的版本）启动后，聊天列表里多出「小助」，点进去发文字、按住说话都行。
+2. **看日志**：`scripts/local-stack.sh logs bot`（或 `sfu` / `firestore` / `token`）；bot 的完整日志在 `~/.claude/closecrab/小助/bot.log`。
+3. **验证数据会保存**：`scripts/local-stack.sh down`，再 `scripts/local-stack.sh up`（不用再带 `--name`），聊天记录还在。
+4. **收工**：`scripts/local-stack.sh down`。
+
+常见问题：
+
+| 现象 | 原因和办法 |
+|---|---|
+| `--check` 第 8 或第 10 项 ❌，进程被杀（退出码 137） | 应用白名单拦了 java 或 livekit-server，走正规渠道放行，不要绕过 |
+| 第 12 项端口被占 | `lsof -i :7880`（或 8080、17880）看是谁占着；多半是另一套没停，`down` 掉 |
+| 第 3、4 项 ❌ | `gcloud auth application-default login`，再 `gcloud auth application-default set-quota-project <项目>` |
+| 第 2 项 ❌ | `agy login` |
+| probe 取票报 403 | 密钥对不上：多半是换过名字，`status` 看当前是哪一套 |
+| App 里看不到本地 bot | App 版本太旧，或签票端口不是 17880（App 只认这个端口） |
+
 ## 第一次准备（macOS）
 
 ```bash
