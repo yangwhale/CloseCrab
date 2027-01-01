@@ -63,6 +63,9 @@ UnifiedMessage(channel_type="discord", user_id=str(uid), content=text, reply=cal
   谁都能冒充，已删。任何发件人（chris、`-voice`、别的 bot）的 inbox 消息一律按 bot 派活处理：
   贴 `[from: Inbox · <sender>]` 来源头、走 `BotCore.handle_message`（host `_execute_task`、discord `_on_inbox_message`
   同一个写法），回复只显示不念（`speech.is_inbox_turn`）。急停词表 `core/stop_commands.py` 跟 `~/lk-gemini-agent/agent.py` 对拍。
+- 老式回执（`✅ 任务完成:` 开头）**只显示、不开轮**：展示给用户 ＋ `broadcast_external` 扇出到 App、mark_done，
+  不碰 worker（host、discord 同一个写法；2027-01-01 前 discord 直接 `worker.send`，绕过 BotCore 的每用户排队锁，
+  会跟正在跑的那一轮抢同一个 worker，`tests/test_discord_inbox_receipt.py`）。
 - App（LiveKit 通道）进来的消息开头带 `[channel: …][当前时间: …][from: …]` 头。判急停 / `/命令` / 退出词
   **先 `core/step_format.split_channel_header()` 剥头再看正文**（host `_handle_message_async`）；
   没有通道接、BotCore 自己跑 App 那一轮时，急停词和 `/stop` 由 `BotCore._try_app_stop` 在拿 lock 前拦
