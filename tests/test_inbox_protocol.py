@@ -24,8 +24,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from closecrab.channels.host import HostChannel, _TaskState  # noqa: E402
-from closecrab.utils.inbound_debouncer import InboundDebouncer  # noqa: E402
+from closecrab.channels.host import HostChannel  # noqa: E402
+from closecrab.channels.host.tasks import _TaskState  # noqa: E402
+from closecrab.channels.host.debouncer import InboundDebouncer  # noqa: E402
 
 
 # ---------------------------------------------------------------------

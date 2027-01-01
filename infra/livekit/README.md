@@ -469,7 +469,7 @@ if idle >= _UTT_GAP:  # 1.0 秒 —— 这句说完了
 
 走 `scripts/feishu-notify.py --voice <ogg>`（**零 LLM turn**）。收句发生在任何
 一次对话之外，所以不能用回复里的 `<voice-file>` 标签。上传路径跟
-`channels/host.py` 的 `_send_voice_file` 是同一条（`file_type("opus")` →
+`channels/host/voice.py` 的 `_send_voice_file` 是同一条（`file_type("opus")` →
 `file_key` → `msg_type("audio")`），两处各写一遍是因为那个脚本不进 bot 进程，
 **改一边记得看另一边**。飞书只有 30MB 文件大小限制，没有公开的时长上限
 （60 秒那条是语音*识别*接口的限制，不是发送）。

@@ -107,7 +107,7 @@ def _validate_protocol(args: argparse.Namespace) -> None:
     #
     # 这套多阶段协议是**干活的人向上汇报**用的：kickoff 只登记一张聚合卡片、
     # progress 只往卡片上追加，两者都 `mark_done` 之后**不触发对方的 turn**
-    # （见 `host.py::_handle_task_kickoff` 的 docstring）。只有 `done`
+    # （见 `channels/host/inbox.py::_handle_task_kickoff` 的 docstring）。只有 `done`
     # 和「不带 phase 的普通消息」才会让对方真的醒过来干活。
     #
     # 2026-09-20 我拿 `--phase kickoff` 去**派活**，消息完整写进了 Firestore、

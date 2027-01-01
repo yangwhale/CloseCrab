@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from closecrab.channels.host import HostChannel
-from closecrab.utils.inbound_debouncer import InboundDebouncer
+from closecrab.channels.host.debouncer import InboundDebouncer
 
 pytestmark = pytest.mark.slow   # 每个组合真等防抖窗口，九个约 4 秒
 

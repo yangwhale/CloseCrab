@@ -49,7 +49,7 @@ def build_system_prompt(
     if channel_type == "host":
         channel_type = HOST_CHANNEL_TYPE
     if channel_type in ("feishu", "lark"):
-        from .channels.host import load_feishu_style
+        from .channels.host.feishu_io import load_feishu_style
         channel_style = load_feishu_style()
         platform = "Lark" if channel_type == "lark" else "飞书"
     elif channel_type == "dingtalk":

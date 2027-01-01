@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from closecrab.channels.host import HostChannel
-from closecrab.utils.inbound_debouncer import InboundDebouncer
+from closecrab.channels.host.debouncer import InboundDebouncer
 
 
 class MockMessage:

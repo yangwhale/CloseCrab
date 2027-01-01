@@ -327,7 +327,7 @@ def test_feishu_card_follows_state_changes_from_app(rig, monkeypatch):
         async def go():
             f._loop = asyncio.get_running_loop()
             async with Run(rig) as R:
-                await f._voice_progress_updater("A", "card_A", "ou", "oc")
+                await f._register_voice_card("A", "card_A", "ou", "oc")
                 await R.say("A", 5)
                 await R.until(lambda: PS.STATE.current()[:2] == ("A", "playing"), what="A 开播")
                 await R.until(lambda: f.patches and f.patches[-1][2] == "⏸", what="卡片主键变 ⏸")

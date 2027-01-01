@@ -27,6 +27,7 @@ import pytest  # noqa: E402
 
 from closecrab.channels import feishu_link as FL  # noqa: E402
 from closecrab.channels import host as F  # noqa: E402
+from closecrab.channels.host import channel as HC, feishu_io as FIO  # noqa: E402
 
 
 # ── 1. 配置解析 ──────────────────────────────────────────────────────────
@@ -129,7 +130,7 @@ def _make(feishu_link, tmp_path, core=None):
 def test_channel_off_uses_stub_client(no_firestore, tmp_path, monkeypatch):
     def no_lark(*a, **k):
         raise AssertionError("lark.Client built while feishu_link=off")
-    monkeypatch.setattr(F.lark.Client, "builder", staticmethod(no_lark))
+    monkeypatch.setattr(HC.lark.Client, "builder", staticmethod(no_lark))
     ch = _make(False, tmp_path)
     assert isinstance(ch._client, FL.FeishuLinkOffClient)
     assert ch._send_text("oc_x", "hi") == FL.PLACEHOLDER_ID
@@ -142,7 +143,7 @@ def test_channel_default_is_on(no_firestore, tmp_path):
     ch = F.HostChannel(app_id="cli_x", app_secret="s", core=_Core(), bot_name="t",
                          state_dir=str(tmp_path))
     assert ch._feishu_link is True
-    assert isinstance(ch._client, F.lark.Client)
+    assert isinstance(ch._client, HC.lark.Client)
 
 
 # ── 4. run()：off 不起 feishu-ws，主循环照常 ───────────────────────────
@@ -184,7 +185,7 @@ def test_run_off_no_ws_thread(no_firestore, tmp_path, monkeypatch):
         raise AssertionError("ws client built while feishu_link=off")
     monkeypatch.setattr(ch, "_build_ws_client", no_ws)
     monkeypatch.setattr(ch, "_fetch_bot_info", no_ws)
-    monkeypatch.setattr(F.lark_ws, "Client", no_ws)
+    monkeypatch.setattr(FIO.lark_ws, "Client", no_ws)
 
     threads, stuck = _run_briefly(ch, core)
     assert not stuck, "run() 没收尾"
@@ -212,7 +213,7 @@ def test_run_on_starts_ws_thread(no_firestore, tmp_path, monkeypatch):
     def fake_info():
         calls["info"] += 1
         ch._bot_open_id = "ou_bot"
-    monkeypatch.setattr(F.lark_ws, "Client", _FakeWS)
+    monkeypatch.setattr(FIO.lark_ws, "Client", _FakeWS)
     monkeypatch.setattr(ch, "_fetch_bot_info", fake_info)
 
     threads, stuck = _run_briefly(ch, core)

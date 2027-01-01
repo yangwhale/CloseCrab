@@ -155,7 +155,7 @@ def test_feishu_control_card_only_when_heard_live(monkeypatch):
 
     async def _upd(*a):
         return None
-    f._voice_progress_updater = _upd
+    f._register_voice_card = _upd
 
     async def go():
         msg = _msg("voice", user="ou_o", chat_id="oc_group")      # 群里那一轮：卡片回群里

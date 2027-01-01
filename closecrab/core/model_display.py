@@ -1,7 +1,7 @@
 """Model ID → 卡片上显示的短名。
 
 ⭐ 四个 channel（feishu / discord / dingtalk / web）都要显示当前模型，
-   这份映射只能有一份 —— 2026-09-24 之前它私有在 feishu.py（现 host.py）里，
+   这份映射只能有一份 —— 2026-09-24 之前它私有在 feishu.py（现 channels/host/）里，
    于是只有飞书的**回复卡片**走了映射，`/status` 卡片和另外三个 channel
    全在打印 `claude-opus-5-5[1m]@default` 这种 30 字符的原始 ID。
 ⛔ 判据：**一个格式化函数只被一处调用、而同样的值在别处也要显示**，

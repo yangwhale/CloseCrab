@@ -215,7 +215,7 @@ def test_stop_then_command():
 
 def test_team_msg_header_not_stripped():
     """bot 间 team 消息不剥头：带头的「停」照旧不触发（这条路原来就不该急停）。"""
-    from closecrab.channels import host as fs
+    from closecrab.channels.host import rules as fs
     ok, _ = fs._extract_stop_and_rest(APP_TEXT + "停")
     assert ok is False
 

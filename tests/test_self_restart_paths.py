@@ -124,7 +124,7 @@ def _bind(chan):
 
 
 def _cooldown() -> float:
-    from closecrab.channels.host import _SELF_RESTART_COOLDOWN
+    from closecrab.channels.host.rules import _SELF_RESTART_COOLDOWN
     return _SELF_RESTART_COOLDOWN
 
 

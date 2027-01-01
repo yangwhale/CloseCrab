@@ -20,29 +20,36 @@ from closecrab.infra.host_config import HOST_CHANNEL_TYPE, host_channel_config, 
 
 def test_compat_shell_exports_old_names():
     from closecrab.channels import host as H
+    from closecrab.channels.host import feishu_io, rules, tasks
     from closecrab.channels.feishu import (
         FeishuChannel, HostChannel, _SELF_RESTART_COOLDOWN, _TaskState, _TEXT_COMMANDS, load_feishu_style,
     )
     assert FeishuChannel is HostChannel is H.HostChannel
-    assert _TaskState is H._TaskState
-    assert _TEXT_COMMANDS is H._TEXT_COMMANDS
-    assert _SELF_RESTART_COOLDOWN == H._SELF_RESTART_COOLDOWN
-    assert load_feishu_style is H.load_feishu_style
+    assert _TaskState is tasks._TaskState
+    assert _TEXT_COMMANDS is rules._TEXT_COMMANDS
+    assert _SELF_RESTART_COOLDOWN == rules._SELF_RESTART_COOLDOWN
+    assert load_feishu_style is feishu_io.load_feishu_style
 
 
 def test_compat_shell_forwards_any_private_name():
     from closecrab.channels import feishu as F
-    from closecrab.channels import host as H
-    # 没显式列出的下划线名字经模块级 __getattr__ 转到 host
-    assert F._create_feishu_card_envelope is H._create_feishu_card_envelope
-    assert F.log is H.log
+    from closecrab.channels.host import feishu_cards, rules, voice
+    # 没显式列出的名字经模块级 __getattr__ 转到 host 包里定义它的子模块（host 2027-01-02 拆成了包）
+    assert F._create_feishu_card_envelope is feishu_cards._create_feishu_card_envelope
+    assert F.should_barge_in is rules.should_barge_in
+    assert F.VoiceMixin is voice.VoiceMixin
+    assert F.log is rules.log
     with pytest.raises(AttributeError):
         F.no_such_name_xyz
 
 
 def test_logger_renamed():
-    from closecrab.channels import host as H
-    assert H.log.name == "closecrab.channels.host"
+    # host 包里每个文件都用同一个 logger 名（docs/architecture.md 2.3）
+    import logging
+    from closecrab.channels.host import channel, feishu_io, inbox, rules, turn
+    for m in (channel, feishu_io, inbox, rules, turn):
+        assert m.log.name == "closecrab.channels.host"
+    assert rules.log is logging.getLogger("closecrab.channels.host")
 
 
 # ── host_config 纯函数 ─────────────────────────────────────────────────────

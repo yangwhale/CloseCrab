@@ -85,7 +85,7 @@ def _audio_duration_ms(path: str) -> int:
 def _send_voice(client, target: str, id_type: str, path: str) -> None:
     """上传 opus → 拿 file_key → 发 audio 消息。
 
-    跟 channels/host.py 的 `_send_voice_file` 是同一条路径。两个地方都做了
+    跟 channels/host/voice.py 的 `_send_voice_file` 是同一条路径。两个地方都做了
     一遍是因为本脚本**不进 bot 进程**（就是它存在的理由），没法复用那个 Channel
     实例。改一边记得看另一边。
     """

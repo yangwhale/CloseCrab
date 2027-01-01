@@ -21,6 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from _src import source_of  # noqa: E402
 from closecrab.core import playback_intent as pc  # noqa: E402
 from closecrab.core import stop_commands as sc  # noqa: E402
 from closecrab.core.playback_intent import is_control_reply  # noqa: E402
@@ -62,7 +63,7 @@ def test_inbox_stop_entry_removed():
         assert not hasattr(sc, name), name
     from closecrab.channels import host
     assert not hasattr(host.HostChannel, "_try_inbox_stop")
-    assert not hasattr(host, "_VOICE_SENDER_SUFFIX")
+    assert "_VOICE_SENDER_SUFFIX =" not in source_of("closecrab.channels.host")
 
 
 class FakeCore:

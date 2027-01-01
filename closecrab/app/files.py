@@ -570,7 +570,7 @@ def _safe_scandir(p: str):
 
 def attached_line(meta: dict, *, native_av: bool = True) -> str:
     """`[Attached image: 名 (saved at 绝对路径)]` / `[Attached file: …]` —— 跟飞书逐字一致（设计 §2.1）。
-    音视频且后端不吃原生音视频时追加飞书那段 [NOTE]（照搬 host.py）。"""
+    音视频且后端不吃原生音视频时追加飞书那段 [NOTE]（照搬 host 的 `_handle_message_async`）。"""
     word = "image" if meta["kind"] == "image" else "file"
     line = f"[Attached {word}: {meta['name']} (saved at {model_path(meta)})]"
     if word == "file" and not native_av and os.path.splitext(meta["name"])[1].lower() in AV_EXTS:

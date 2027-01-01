@@ -11,11 +11,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from closecrab.channels import host as F
+from closecrab.channels.host import tasks as T
 
 
 def _task(tid="t1", kickoff_min_ago=30, update_min_ago=30):
     now = datetime.now(timezone.utc)
-    return F._TaskState(
+    return T._TaskState(
         task_id=tid, task_name=f"任务{tid}", worker_bot="bunny",
         kickoff_at=now - timedelta(minutes=kickoff_min_ago),
         last_update_at=now - timedelta(minutes=update_min_ago),
@@ -75,13 +76,13 @@ def test_other_task_not_suppressed_by_first():
 # ── 硬上限 ──────────────────────────────────────────────────────────────────
 
 def test_task_abandoned_after_max_age():
-    old = _task("old", kickoff_min_ago=F._TASK_MAX_AGE_SEC / 60 + 1)
+    old = _task("old", kickoff_min_ago=T._TASK_MAX_AGE_SEC / 60 + 1)
     assert _pick([old]) == []
     assert old.status == "timeout", "超龄的要停止跟踪，不能一直挂在 registry 里"
 
 
 def test_task_just_under_max_age_still_tracked():
-    young = _task("young", kickoff_min_ago=F._TASK_MAX_AGE_SEC / 60 - 1)
+    young = _task("young", kickoff_min_ago=T._TASK_MAX_AGE_SEC / 60 - 1)
     assert [x.task_id for x in _pick([young])] == ["young"]
     assert young.status == "active"
 

@@ -14,7 +14,7 @@
 
 """斜杠命令表（纯数据）。
 
-- `_TEXT_COMMANDS`：主通道 host 自己处理的文本指令（`channels/host.py` 的 `_handle_text_command`）；
+- `_TEXT_COMMANDS`：主通道 host 自己处理的文本指令（`channels/host/commands.py` 的 `_handle_text_command`）；
 - `_BOTCORE_COMMANDS`：BotCore 处理的讲课 / 投屏开关。
 
 放在 core 是因为 App 的引用判定（`voice/app_quote.is_control_body`）也要查这两张表，

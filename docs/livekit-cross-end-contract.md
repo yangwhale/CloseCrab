@@ -213,7 +213,7 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 2026-12-09 起不再借飞书：主通道不是 host（或主人还没跟 bot 私聊过）时 BotCore 自己跑，回复经 `lk.transcription` 回到 App。
 
 > **主通道改名（2027-01-01）**：所有 bot 共用的那套主处理流程原名 feishu（`channels/feishu.py` / `FeishuChannel`），
-> 现名 **host**（`channels/host.py` / `HostChannel`，中文「主通道」）。`active_channel: feishu` 和旧配置段
+> 现名 **host**（`channels/host/` / `HostChannel`，中文「主通道」）。`active_channel: feishu` 和旧配置段
 > `channels.feishu` 仍兼容（`channels.host` 优先，见 `infra/host_config.py`）；真正连飞书那部分仍由 `feishu_link` 开关管。
 > 本文里「飞书私聊 / 飞书卡片 / 飞书回显」说的是飞书这个平台本身，不是主通道。
 

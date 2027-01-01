@@ -1,6 +1,6 @@
 """App 聊天页底部那行小灰字（参与者属性 `cc.status`）的内容。
 
-跟飞书进度卡片底部那行是同一份信息（`host.py` `_build_progress_card` 的状态栏）：
+跟飞书进度卡片底部那行是同一份信息（host `progress.py` `_build_progress_card` 的状态栏）：
 
     ⏱ 45s · 📊 ctx 74% · 🔄 T40 · 👷 CC · 🧠 Opus 5.5
 

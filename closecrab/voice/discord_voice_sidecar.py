@@ -96,7 +96,7 @@ def _set_progress(fid=None, *, played=None, total=None, active=None):
 def get_playback_progress():
     """返回 (elapsed_s, total_s, active, fid) 或 None。
 
-    total_s<=0 表示总长未知(直播首播还在生成)。供飞书 _voice_progress_updater 读。
+    total_s<=0 表示总长未知(直播首播还在生成)。供飞书 _register_voice_card 读。
     """
     with _progress_lock:
         if not _progress["fid"]:
@@ -3629,7 +3629,7 @@ def _notify_feishu_voice_card(fid: str):
             if card_id:
                 feishu._voice_cards[fid] = card_id
                 asyncio.create_task(
-                    feishu._voice_progress_updater(fid, card_id, open_id, chat_id)
+                    feishu._register_voice_card(fid, card_id, open_id, chat_id)
                 )
         except Exception:
             log.exception("Discord→飞书 语音控制卡片发送失败")

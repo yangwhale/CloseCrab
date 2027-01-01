@@ -15,7 +15,7 @@ import asyncio
 import pytest
 
 from closecrab.channels.host import HostChannel
-from closecrab.utils.inbound_debouncer import InboundDebouncer
+from closecrab.channels.host.debouncer import InboundDebouncer
 
 _should = HostChannel._should_debounce_inbox
 

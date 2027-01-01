@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-# 不少老用例按仓库根的相对路径读源码（`io.open("closecrab/channels/host.py")`）。
+# 不少老用例按仓库根的相对路径读源码（`io.open("closecrab/...")`；新写法用 `tests/_src.py::source_of`）。
 # sys.path 由 pytest.ini 的 pythonpath 管；这里只把 cwd 钉在仓库根，从别的目录跑也一样。
 REPO_ROOT = Path(__file__).resolve().parent.parent
 os.chdir(REPO_ROOT)

@@ -14,7 +14,7 @@
 
 """主通道（host）配置的新旧兼容。纯函数、不依赖 Firestore，脚本也能 import。
 
-主通道原名 feishu，2027-01-01 改名为 host（`channels/host.py`）。Firestore 里两套写法并存：
+主通道原名 feishu，2027-01-01 改名为 host（`channels/host/`）。Firestore 里两套写法并存：
 
 - `active_channel`：`"host"`（新）和 `"feishu"`（旧）**走同一条路**；
 - 配置段：`channels.host`（新）优先，没有再用 `channels.feishu`（旧）。**整段选一处**，

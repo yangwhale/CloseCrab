@@ -25,7 +25,7 @@
     echo_line        飞书回显的第二行「「引用 Jarvis：…」」（R16）
     is_control_body  用户自己的正文是不是急停词 / 播放口令 / 文本命令（R11：这种情况引用整个不带）
 
-格式跟飞书引用回复（`host.py` 里 `[引用消息]\\n> …\\n\\n正文`）同一个套路，所有 worker 都认识。
+格式跟飞书引用回复（host `_fetch_quoted_message_text` 的 `[引用消息]\\n> …\\n\\n正文`）同一个套路，所有 worker 都认识。
 """
 
 from __future__ import annotations
