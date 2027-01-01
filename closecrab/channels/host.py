@@ -12,7 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Feishu (飞书) Channel implementation.
+"""Host channel（主通道）—— 所有 bot 共用的主处理流程。
+
+原名 feishu（`channels/feishu.py` / `HostChannel`），2027-01-01 改名；
+`closecrab.channels.feishu` 留了兼容壳，`active_channel: feishu` 仍兼容（见 utils/config_store.py）。
+收消息、防抖、语音模式名单、主人会话 user_chats、收件箱、斜杠命令、看门狗、
+接 App 消息的 host_turn 都在这里。真正连飞书（lark WebSocket ＋ 飞书出站）那部分
+由 `feishu_link=off` 关掉（channels/feishu_link.py）；把飞书拆成插件是下一步的事，
+所以文件里跟飞书平台本身相关的函数 / 卡片 / lark 调用暂时仍叫 feishu。
 
 Handles:
 - Message receiving via WebSocket long connection (lark-oapi SDK)
@@ -86,7 +93,7 @@ if TYPE_CHECKING:
     from ..core.bot import BotCore
     from ..voice.livekit_io import LiveKitVoiceIO
 
-log = logging.getLogger("closecrab.channels.feishu")
+log = logging.getLogger("closecrab.channels.host")
 
 
 # 飞书输出风格
@@ -597,10 +604,10 @@ class _TaskState:
     alerted_at: Optional[datetime] = None
 
 
-class FeishuChannel(Channel):
-    """飞书平台适配器。
+class HostChannel(Channel):
+    """主通道（host，原名 FeishuChannel）：所有 bot 共用的主处理流程。
 
-    使用 WebSocket 长连接接收消息，lark.Client 发送消息。
+    飞书那一端：WebSocket 长连接接收消息，lark.Client 发送消息（feishu_link=off 时都不连）。
 
     Args:
         app_id: 飞书应用 App ID
@@ -613,7 +620,13 @@ class FeishuChannel(Channel):
         team_config: Team 配置
         log_chat_id: 日志群 chat_id
         inbox_config: Bitable inbox 配置
+        config_section: 本通道配置在 Firestore 的哪一段 —— "host"（新）或 "feishu"（旧）。
+            由 utils/config_store.host_config_section() 决定；运行中回写（voice_mode_users）
+            写回同一段，不会读一处写另一处。
     """
+
+    # 类级缺省：测试里常用 __new__ 跳过 __init__ 造实例，回写时也要有一段可写（旧配置段）
+    _config_section: str = "feishu"
 
     def __init__(
         self,
@@ -633,8 +646,11 @@ class FeishuChannel(Channel):
         allow_all: bool = False,
         livekit_config: dict | None = None,
         feishu_link: bool = True,
+        config_section: str = "feishu",
     ):
         self._app_id = app_id
+        # bots/{name}.channels.<config_section>：读和回写都用这一段（"host" 或旧的 "feishu"）
+        self._config_section = config_section
         # Firestore bots/{name}.feishu_link（缺省 on）。off：不连飞书 WebSocket、出站全部跳过，
         # 其余（主循环、BotCore、LiveKit / App、inbox）照常。见 channels/feishu_link.py。
         self._feishu_link = feishu_link
@@ -655,9 +671,9 @@ class FeishuChannel(Channel):
         # 白名单为空＝拒绝所有人；显式 allow_all: true 才开放（core/auth.allowlist_permits）
         self._allow_all = allow_all is True
         if self._allow_all:
-            log.warning("feishu: allow_all=true — accepting messages from ANY open_id")
+            log.warning("host: allow_all=true — accepting messages from ANY open_id")
         elif not self._allowed_open_ids:
-            log.warning("feishu: allowlist is empty — all users will be rejected")
+            log.warning("host: allowlist is empty — all users will be rejected")
 
         # voice IO 实例引用 (run() 时如果 livekit_config 启用, 实例化并 await start)
         # 注: voice 不做异步双推 — bg callback 只发飞书,
@@ -786,7 +802,7 @@ class FeishuChannel(Channel):
 
         返回 None 走的是另一条路：单条立即 flush，完全不碰 buffer。
         """
-        return "inbox" if FeishuChannel._should_debounce_inbox(item) else None
+        return "inbox" if HostChannel._should_debounce_inbox(item) else None
 
     @staticmethod
     def _should_debounce_inbox(item: dict) -> bool:
@@ -927,7 +943,8 @@ class FeishuChannel(Channel):
     def _load_voice_mode_users(self) -> set[str]:
         """开机恢复：从 Firestore 读回 voice mode 开启状态。
 
-        镜像 discord on/off 的持久化模式（channels.feishu.voice_mode_users）。
+        镜像 discord on/off 的持久化模式（channels.<config_section>.voice_mode_users，
+        config_section 是 "host" 或旧的 "feishu"，跟启动时读配置的那一段是同一段）。
         读失败只警告，返回空集合（等同关闭），不阻断启动。
         """
         try:
@@ -940,7 +957,7 @@ class FeishuChannel(Channel):
                 users = (
                     (snap.to_dict() or {})
                     .get("channels", {})
-                    .get("feishu", {})
+                    .get(self._config_section, {})
                     .get("voice_mode_users", [])
                 )
                 if users:
@@ -965,7 +982,8 @@ class FeishuChannel(Channel):
 
             db = firestore.Client(project=FIRESTORE_PROJECT, database=FIRESTORE_DATABASE)
             db.collection("bots").document(self._bot_name).update(
-                {"channels.feishu.voice_mode_users": sorted(self._text_voice_mode_users)}
+                {f"channels.{self._config_section}.voice_mode_users":
+                     sorted(self._text_voice_mode_users)}
             )
             log.info(
                 "voice_mode_users 持久化 %d 个 (bot=%s)",
@@ -1404,7 +1422,7 @@ class FeishuChannel(Channel):
     @staticmethod
     def _has_markdown(text: str) -> bool:
         """检测文本是否包含 markdown 格式（粗体/inline code/删除线/链接）。"""
-        return bool(FeishuChannel._MD_PATTERN.search(text))
+        return bool(HostChannel._MD_PATTERN.search(text))
 
     @staticmethod
     def _should_use_card(text: str) -> bool:
@@ -1413,7 +1431,7 @@ class FeishuChannel(Channel):
 
         镜像 OpenClaw extensions/feishu/src/outbound.ts:shouldUseCard。
         """
-        return bool(FeishuChannel._CARD_REQUIRED_PATTERN.search(text))
+        return bool(HostChannel._CARD_REQUIRED_PATTERN.search(text))
 
     @staticmethod
     def _md_table_to_column_sets(table_lines: list[str]) -> list[dict]:
@@ -1520,7 +1538,7 @@ class FeishuChannel(Channel):
 
             # 分隔线 --- 或 ────── → flush + hr
             if re.match(r'^[─━\-]{3,}$', line.strip()):
-                FeishuChannel._flush_text_buffer(text_buf, elements)
+                HostChannel._flush_text_buffer(text_buf, elements)
                 text_buf = []
                 elements.append({'tag': 'hr'})
                 i += 1
@@ -1535,13 +1553,13 @@ class FeishuChannel(Channel):
 
             # markdown 表格 → flush text，然后生成 column_set
             if re.match(r'^\s*\|.+\|', line):
-                FeishuChannel._flush_text_buffer(text_buf, elements)
+                HostChannel._flush_text_buffer(text_buf, elements)
                 text_buf = []
                 table_lines = []
                 while i < len(content_lines) and re.match(r'^\s*\|.+\|', content_lines[i]):
                     table_lines.append(content_lines[i])
                     i += 1
-                elements.extend(FeishuChannel._md_table_to_column_sets(table_lines))
+                elements.extend(HostChannel._md_table_to_column_sets(table_lines))
                 continue
 
             # 代码块 ```...``` → 单独用 markdown 组件渲染
@@ -1550,7 +1568,7 @@ class FeishuChannel(Channel):
             # 所以这里先 flush 前面的普通文本(继续走 lark_md), 代码块自己走 markdown。
             # 官方语法对照见 docs: lark_md ⊂ markdown 组件。
             if line.strip().startswith('```'):
-                FeishuChannel._flush_text_buffer(text_buf, elements)
+                HostChannel._flush_text_buffer(text_buf, elements)
                 text_buf = []
                 code_lines = [line]
                 i += 1
@@ -1580,7 +1598,7 @@ class FeishuChannel(Channel):
             i += 1
 
         # flush 剩余文本
-        FeishuChannel._flush_text_buffer(text_buf, elements)
+        HostChannel._flush_text_buffer(text_buf, elements)
 
         card = {
             'config': {'wide_screen_mode': True},
@@ -6034,7 +6052,7 @@ class FeishuChannel(Channel):
             if options:
                 if multi:
                     # 多选：不渲染按钮（飞书没有原生 multi-checkbox + 提交 UI 的简洁实现），
-                    # 把选项列成带编号的文本，让用户打字回复（feishu.py:2955 已承接文字 → pending future）
+                    # 把选项列成带编号的文本，让用户打字回复（host.py 的 `_pending_input` 已承接文字 → pending future）
                     opt_lines = []
                     for j, opt in enumerate(options):
                         label = opt.get("label", "")
@@ -6191,12 +6209,12 @@ class FeishuChannel(Channel):
 
     async def start(self):
         """启动飞书 bot（ABC 接口，实际入口是 run()）。"""
-        log.info("Starting Feishu channel...")
+        log.info("Starting host channel...")
         # 实际启动逻辑在 run() 中（阻塞式），此方法仅满足 ABC 接口
 
     async def stop(self):
         """停止飞书 bot。"""
-        log.info("Stopping Feishu channel...")
+        log.info("Stopping host channel...")
         for _name, _d in (
             ("inbound_debouncer", self._inbound_debouncer),
             ("inbox_debouncer", self._inbox_debouncer),
@@ -6381,7 +6399,7 @@ class FeishuChannel(Channel):
         if self._log_chat_id:
             self._send_text(self._log_chat_id, f"🟢 **{self._bot_name}** 上线")
 
-        log.info(f"Feishu channel ready: bot_open_id={self._bot_open_id}")
+        log.info(f"Host channel ready: bot_open_id={self._bot_open_id}")
         log.info(f"Auto-respond chats: {self._auto_respond_chats}")
 
         # 启动 Inbox（Firestore listener 或 Bitable 轮询）
@@ -6461,7 +6479,7 @@ class FeishuChannel(Channel):
                 log.info("feishu_link=off：不连飞书 WebSocket（不起 feishu-ws 线程）")
             loop.run_forever()
         except KeyboardInterrupt:
-            log.info("Feishu channel stopped by KeyboardInterrupt")
+            log.info("Host channel stopped by KeyboardInterrupt")
             # 必须重新抛出。吞掉它 → run() 正常返回 → main.py 的 exit_code 停在 0
             # → run.sh 把 0 判成「异常退出」，于是每次 `launcher.sh stop`（它发的是
             # SIGINT）都会：打一个假的 .dirty_restart 崩溃标记、把 FAIL_COUNT +1、
