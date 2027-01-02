@@ -174,40 +174,35 @@ python3 scripts/inbox-send.py bunny "在 B200 上跑 Llama 4 benchmark，写到 
 
 ### 装 LiveKit 语音栈
 
-LiveKit 语音栈由四个组件拼成，**可以分散在不同机器上**，所以安装脚本按组件装（原来服务浏览器 `/voice` 通话，那条 2027-01-02 归档；SFU 仍是 App 的传输）：
+SFU 是 App 的传输。安装脚本按组件装，现在只剩两个（浏览器 `/voice` 那套的 `frontend` / `agent`
+两个组件 2027-01-02 归档，见 [docs/ARCHIVED.md](docs/ARCHIVED.md)）：
 
 | 组件 | 是什么 |
 |---|---|
 | `sfu` | livekit-server 本体 + `/etc/livekit/config.yaml` + systemd unit |
-| `frontend` | Next.js 前端 + systemd unit |
-| `agent` | Gemini Live agent（接电话的那一位） + systemd unit |
 | `caddy` | 反代站点片段（**drop-in，不整份覆盖主 Caddyfile**） |
 
-```bash
-# 在前端那台机器上：只装前端 + 反代，SFU 指向另一台
-./deploy.sh --voice --voice-component frontend,caddy \
-    --voice-frontend-domain voice.example.com \
-    --voice-sfu-url ws://10.0.0.1:7880
+> 生产上的 SFU 和 App 签票服务在 LiveKit 专机上，用 [infra/lk-hk/install.sh](infra/lk-hk/install.sh)
+> 在那台机器本机装（见 [infra/lk-hk/README.md](infra/lk-hk/README.md)）；下面这套适用于自建环境。
 
-# 安装脚本自己还有十几个旗标，deploy.sh 不逐条镜像，走逃生口原样透传
+```bash
+# SFU + 反代
+./deploy.sh --voice --voice-component sfu,caddy \
+    --voice-frontend-domain voice.example.com
+
+# 安装脚本还有别的旗标，deploy.sh 不逐条镜像，走逃生口原样透传
 ./deploy.sh --voice --voice-component caddy \
-    --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880 \
-    --voice-arg --allow-insecure-token
+    --voice-frontend-domain voice.example.com \
+    --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880
 
 # 体检 / 只重渲染配置 / 轮换 key，全都不碰二进制
 scripts/install-livekit.sh --check
-scripts/install-livekit.sh --component frontend --refresh-templates
+scripts/install-livekit.sh --component sfu --refresh-templates
+scripts/install-livekit.sh --component sfu --rotate-keys
 ```
 
-**三个一错就静默失败的地方**：
-
-- **房间名就是 bot 名**，它贯穿三个进程 —— 前端拿 `?room=` 查 `--allowed-rooms` 白名单并签
-  token，agent 按同一个名字读 `personas/<房间名>.md` 决定人格和音色。名字对不上不会报错，
-  只会**每个 bot 都用默认人格接电话**，而三边日志全绿。
-- **`--agent-name` 必须留空**（Gemini Live agent 匿名注册，走自动派发）。填了名字就变显式派发，
-  两边对不上时浏览器一直转圈，**双方都不打错误日志**。
-- **Caddy 用 drop-in 片段**。同一个地址出现两个站点块会让 Caddy 拒绝加载**整份配置** ——
-  那台机器上所有站点一起下线。所以主 Caddyfile 里已有同名站点时脚本默认拒装，要覆盖得显式 `--force-caddy`。
+**Caddy 用 drop-in 片段**。同一个地址出现两个站点块会让 Caddy 拒绝加载**整份配置** ——
+那台机器上所有站点一起下线。所以主 Caddyfile 里已有同名站点时脚本默认拒装，要覆盖得显式 `--force-caddy`。
 
 细节见 [infra/livekit/README.md](infra/livekit/README.md)。
 
@@ -601,7 +596,7 @@ scripts/dispatch-bot.sh check  <ssh_host>     # 只收 host，不收 bot
 scripts/config-manage.py set-worker-type <bot> claude|openclaw|kilo|gemini|dsh
 
 # LiveKit 语音栈（按组件装/体检/轮换 key，见「装 LiveKit 语音栈」）
-scripts/install-livekit.sh --component sfu,frontend,agent,caddy [--check|--refresh-templates]
+scripts/install-livekit.sh --component sfu,caddy [--check|--refresh-templates|--rotate-keys]
 
 # Bot 间消息（Firestore inbox，on_snapshot 实时推送）
 scripts/inbox-send.py <target> "<msg>"
@@ -676,8 +671,8 @@ python3 scripts/inbox-send.py <test-bot> "请依次 Read 这 5 个大文件不�
 | [OpenClaw Worker 设计](docs/openclaw-worker-design.md) | ACP 协议、per-bot session 路由、context 压缩 |
 | [Kilo Worker 设计](docs/kilo-worker-design.md) | HTTP SSE、part.delta + emitted_len 不变量 |
 | [DSH Worker 部署](docs/dsh-worker-deploy.md) | DeepSeek Harness + LiteLLM 网关要求、profile patch 的两条反直觉规则 |
-| [LiveKit 语音栈](infra/livekit/README.md) | 四组件分机部署、房间名契约、Caddy drop-in |
-| [语音部署速查](docs/voice-deploy-quickstart.md) | STT/TTS 与语音通道的上手步骤 |
+| [LiveKit 语音栈](infra/livekit/README.md) | SFU ＋ Caddy drop-in 的装法，房间名契约（网页前端 / Gemini Live agent 的部分已归档） |
+| [SFU 部署速查](docs/voice-deploy-quickstart.md) | 自建环境装 / 维护 LiveKit SFU ＋ 反代 |
 | [CI 与本地复现](docs/ci.md) | GitHub 上每次 push / PR 跑的三件事（pytest · ruff · 泄露扫描）和本地一模一样的跑法；依赖升级见 [requirements/README.md](requirements/README.md) |
 | [GBrain 集成指南](docs/gbrain-integration.md) | PGLite memory bank + OAuth MCP + per-bot 独立部署（可选） |
 | [博客: Hybrid Agent Runtimes](https://blog.higcp.com/2026/05/17/hybrid-agent-runtimes/) | 4 个 runtime 互相吸收能力的设计哲学 |

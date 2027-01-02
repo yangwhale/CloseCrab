@@ -1,5 +1,13 @@
 # `infra/livekit/` — LiveKit 部署模板与代码
 
+> **2027-01-02：浏览器 `/voice` 的部署工具已归档**（tag `archive/live2d-web-voice-tools-20270102`，
+> 见 `docs/ARCHIVED.md`「浏览器语音部署工具 ＋ Live2D 素材」）：`install-livekit.sh` 只剩 `sfu` / `caddy`
+> 两个组件，`frontend` / `agent` 两个组件和前端的两个安装模板（`livekit-frontend.service.tmpl`、
+> `frontend-env.local.tmpl`）移出主树。**`frontend/`、`agent/` 两个目录和 agent 的 unit 模板没动**：
+> `frontend/` 里的 token / rooms / 验签是 App 签票服务（`infra/native-token/`）照抄的原型，有测试在对拍；
+> `agent/` 是 App「语音常开」那个 Gemini Live 助手（12-09 起停着，本体另有仓库）。下文讲装法的段落
+> 凡是提到 `--component frontend` / `agent` 的，都是归档前的做法，要用先从 tag 取回脚本。
+
 **现在只有一套。** 常开的网页语音入口：固定域名、匿名派发、`agent/agent.py`
 里那个 Gemini Live 端到端 agent 接电话。飞书 `/voice` 不再另起炉灶，
 它只是**发一条指向同一个入口的链接**（`?room=<bot 名>`）。
@@ -23,8 +31,8 @@
 > `roles/secretmanager.secretAccessor`，再在本机跑安装脚本。详见 [`infra/lk-hk/README.md`](../lk-hk/README.md)
 > 「自给自足」一节。下面的 `install-livekit.sh` 流程（`config.yaml` 里写明文 `keys:`）只适用于自建的单机实验环境。
 
-四个组件（`sfu` / `frontend` / `agent` / `caddy`）**可以分散在不同机器上**，
-`scripts/install-livekit.sh --component <list>` 按组件装。
+`scripts/install-livekit.sh --component <list>` 按组件装，现在只有 `sfu` / `caddy` 两个
+（归档前还有 `frontend` / `agent`，四个可以分散在不同机器上）。
 
 > Caddy 那一步装的是 **drop-in 片段**（`/etc/caddy/sites/closecrab-livekit.caddy`），
 > **不碰主 Caddyfile**。同一地址出现两个站点块会让 Caddy 拒绝加载整份配置、
@@ -39,8 +47,8 @@
 |---|---|---|
 | `livekit-server.service.tmpl` | `/etc/systemd/system/livekit-server.service` | SFU systemd unit |
 | `livekit-server-config.yaml.tmpl` | `/etc/livekit/config.yaml`（root:root 0600） | SFU 配置，**明文含 API key/secret，不进 git** |
-| `livekit-frontend.service.tmpl` | `/etc/systemd/system/livekit-frontend.service` | Next.js frontend systemd unit |
-| `frontend-env.local.tmpl` | `~/livekit-frontend/.env.local` | Frontend env（共用同一对 key/secret） |
+| ~~`livekit-frontend.service.tmpl`~~ | `/etc/systemd/system/livekit-frontend.service` | Next.js frontend systemd unit（2027-01-02 归档） |
+| ~~`frontend-env.local.tmpl`~~ | `~/livekit-frontend/.env.local` | Frontend env（2027-01-02 归档） |
 | `Caddyfile-gclb-iap.tmpl` | `/etc/caddy/sites/closecrab-livekit.caddy` | 单域名，前面由 GCLB + IAP 鉴权（`--caddy-mode gclb-iap`，默认） |
 | `Caddyfile.tmpl` | 同上 | 双域名、Caddy 自签证书直接对公网（`--caddy-mode direct`） |
 
@@ -63,7 +71,7 @@
 | `lk-gemini-agent.service.tmpl` | `/etc/systemd/system/lk-gemini-agent.service` | agent systemd unit |
 | `frontend/**` | `~/livekit-frontend/**` | 对上游 `agent-starter-react` 的五处改动 |
 
-`frontend/` 下那几个文件按上游仓库的目录结构摆放，直接 `cp` 覆盖即可（`--component frontend` 会替你做）：
+`frontend/` 下那几个文件按上游仓库的目录结构摆放，直接 `cp` 覆盖即可（原来 `--component frontend` 替你做，2027-01-02 随前端组件归档）：
 
 | 文件 | 是什么 |
 |---|---|
@@ -295,7 +303,10 @@ url-map 是**逐台 GFE** 生效的，改完几分钟内同一个 URL 两次请�
 ## 占位符约定
 
 模板里所有 `__XXX__` 都由 `scripts/install-livekit.sh` 的 `render()` 替换，
-**没有一个需要手工填**。下表是全量清单（`grep -o '__[A-Z_]*__' infra/livekit/*.tmpl` 可复核）。
+**没有一个需要手工填**。下表是归档前（2027-01-02）的全量清单；现在 `install-livekit.sh` 只渲染 SFU 和 Caddy
+两类模板，用到的是 `__CONFIG_PATH__`、`__API_KEY__` / `__API_SECRET__`、`__FRONTEND_DOMAIN__` / `__SIGNALING_DOMAIN__`、
+`__ADMIN_EMAIL__`、`__FRONTEND_UPSTREAM__` / `__SFU_UPSTREAM__`（`grep -o '__[A-Z_]*__' infra/livekit/*.tmpl` 可复核）。
+`__CC_NATIVE_SECRET__` 那一行说的密钥现在由 `sfu` 组件确保（没有就生成、有就复用，`--rotate-native-secret` 才换）。
 
 | 占位符 | 含义 | 值从哪来 |
 |---|---|---|
@@ -317,6 +328,10 @@ url-map 是**逐台 GFE** 生效的，改完几分钟内同一个 URL 两次请�
 | `__FRONTEND_UPSTREAM__` / `__SFU_UPSTREAM__` | Caddy 回源地址 | `--frontend-upstream` / `--sfu-upstream`，默认 `127.0.0.1:3000` / `127.0.0.1:7880` |
 
 ## 装法
+
+> 下面这段是**归档前**的四组件装法，留作恢复参考。现在能跑的只有 SFU ＋ 反代：
+> `./scripts/install-livekit.sh --component sfu,caddy --frontend-domain <域名>`，
+> 见 `docs/voice-deploy-quickstart.md`。
 
 一台机器上跑哪几个组件，就在那台机器上装哪几个。脚本幂等，可以反复跑。
 
@@ -536,21 +551,21 @@ if idle >= _UTT_GAP:  # 1.0 秒 —— 这句说完了
 ## 日常维护
 
 ```bash
-# 体检：只看不改，退出码 0=全绿。不带 --component 就全查
+# 体检：只看不改，退出码 0=全绿。不带 --component 就全查（sfu,caddy）
 scripts/install-livekit.sh --check
 
 # 模板改了：只重渲染配置和 unit，不重装二进制、不动 key
-scripts/install-livekit.sh --component frontend --refresh-templates
+scripts/install-livekit.sh --component sfu,caddy --refresh-templates --frontend-domain <域名>
 
 # 换 API key/secret：生成新的并发布（key → Firestore config/livekit，secret → Secret Manager）
 scripts/install-livekit.sh --component sfu --rotate-keys
-# 之后要重启所有用 voice 的 bot（启动时重新拉 key 和 secret），
-# 并在 agent / frontend 那两台跑 --refresh-templates 把新 key 落到本地 .env
+# 之后要重启所有连这台 SFU 的 bot（启动时重新拉 key 和 secret）
 
 # 换原生 app 的共享密钥：**会让所有已装的 iOS app 立刻 401**，
 # 必须挨台设备在「设置 → 共享密钥」里重填。所以它不跟 --rotate-keys 走。
-scripts/install-livekit.sh --component frontend --rotate-native-secret
+# （归档前挂在 frontend 组件上，2027-01-02 起挂到 sfu 组件上）
+scripts/install-livekit.sh --component sfu --rotate-native-secret
 
 # 卸载某个组件：停服务 + 删 unit + 删本组件装的二进制
-scripts/install-livekit.sh --component agent --uninstall
+scripts/install-livekit.sh --component caddy --uninstall
 ```

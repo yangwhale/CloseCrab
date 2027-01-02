@@ -222,15 +222,6 @@ def cmd_set(args):
         print(f"Bot '{args.bot_name}' not found")
         sys.exit(1)
 
-    # 防呆: 直接 set 整个 livekit 字段会抹掉 bot 启动时回写的 hmac_secret,
-    # 导致 frontend 验签失败. 强制走 set-livekit 子命令.
-    if args.field == "livekit":
-        print("ERROR: 不要用 'set livekit' 整体覆盖 livekit 字段 (会抹掉 bot 回写的 hmac_secret).")
-        print("       改用 'set-livekit' 子命令, 它会保留 hmac_secret. 例:")
-        print("       python3 scripts/config-manage.py set-livekit", args.bot_name,
-              "--auto-detect --frontend-url https://... --vertex-project ... --enable")
-        sys.exit(1)
-
     # Try to parse as JSON for complex values, otherwise use as string
     try:
         value = json.loads(args.value)
@@ -254,101 +245,6 @@ def cmd_set(args):
 
     doc_ref.update({args.field: value})
     print(f"Set {args.field}={value} for '{args.bot_name}'")
-
-
-def cmd_set_livekit(args):
-    """Write bots/{bot_name}.livekit field for voice IO.
-
-    **不再往 bot 文档里抄 api_secret**（2026-12-30 起）：它只在 Secret Manager
-    （`livekit-api-secret`），bot 启动时由 `closecrab/infra/secrets.py` 现读。
-    这里只写 url / api_key / frontend_url 等不敏感项。
-
-    api_key 两种来源:
-      1. --auto-detect: read from Firestore `config/livekit`（install-livekit.sh 的 sfu
-         组件生成 key 后发布上去，全机器共享的唯一真相）
-      2. --api-key: explicit value
-
-    注意 --auto-detect **不读本机文件**。早期版本读 ~/livekit-server/.api_key，
-    那是「每台机器各有一份」的旧模型 —— 在不跑 SFU 的机器上那个文件根本不存在，
-    而 frontend / agent / bot 恰恰常常不和 SFU 同机。install-livekit.sh 改成
-    发布到 Firestore 后就再也不写那两个文件了。
-
-    HMAC secret is NOT set here — bot generates it on first start and writes back to Firestore.
-    """
-    db = get_db()
-    doc_ref = db.collection("bots").document(args.bot_name)
-    if not doc_ref.get().exists:
-        print(f"Bot '{args.bot_name}' not found")
-        sys.exit(1)
-
-    shared = db.collection("config").document("livekit").get().to_dict() or {}
-
-    if args.api_secret:
-        print("--api-secret 已废弃: api_secret 只放 Secret Manager（livekit-api-secret），"
-              "不再写进 bot 文档。换密钥走 install-livekit.sh --rotate-keys。")
-        sys.exit(1)
-
-    # 拿 API key（secret 不经过这里）
-    if args.auto_detect:
-        api_key = (shared.get("api_key") or "").strip()
-        if not api_key:
-            print("--auto-detect 失败: Firestore config/livekit 里没有 api_key")
-            print("先在跑 SFU 的那台机器上执行:")
-            print("  ./scripts/install-livekit.sh --component sfu")
-            print("（它生成 key 并发布到 config/livekit，之后所有机器共用这一份）")
-            sys.exit(1)
-        # 不打印 api_key 全文 (会进 shell history / SSH 日志). 显示前 8 字符即可.
-        print(f"从 Firestore config/livekit 读到 API key: {api_key[:8]}...")
-    else:
-        if not args.api_key:
-            print("必须指定 --auto-detect 或 --api-key")
-            sys.exit(1)
-        api_key = args.api_key
-
-    # url (signaling): --url > config/livekit.url > 本机 SFU 默认口
-    url = args.url or (shared.get("url") or "").strip() or "ws://127.0.0.1:7880"
-    if not args.url and shared.get("url"):
-        print(f"signaling url 取自 config/livekit: {url}")
-
-    livekit_cfg = {
-        "url": url,
-        "api_key": api_key,
-        "frontend_url": args.frontend_url,
-        "enabled": args.enable,
-    }
-    if args.vertex_project:
-        livekit_cfg["vertex_project"] = args.vertex_project
-    if args.vertex_location:
-        livekit_cfg["vertex_location"] = args.vertex_location
-    if args.stt_provider:
-        livekit_cfg["stt_provider"] = args.stt_provider
-
-    # merge — 不覆盖已存在的 hmac_secret (bot 启动时生成的, 不要踩)
-    existing = doc_ref.get().to_dict().get("livekit", {}) or {}
-    if "hmac_secret" in existing:
-        livekit_cfg["hmac_secret"] = existing["hmac_secret"]
-        print(f"保留已有 hmac_secret (前 8 字符: {existing['hmac_secret'][:8]}...)")
-
-    # stt_phrase_boost: 三态 (on/off/不传). 不传时保留已有值, 避免 set-livekit 重跑
-    # 把用户手动开过的词表 boost 静默关掉。
-    if args.stt_phrase_boost == "on":
-        livekit_cfg["stt_phrase_boost"] = True
-    elif args.stt_phrase_boost == "off":
-        livekit_cfg["stt_phrase_boost"] = False
-    elif "stt_phrase_boost" in existing:
-        livekit_cfg["stt_phrase_boost"] = existing["stt_phrase_boost"]
-
-    doc_ref.update({"livekit": livekit_cfg})
-
-    print(f"\n已写入 bots/{args.bot_name}.livekit:")
-    # 显式 mask 敏感字段 (不能用 'in k' 判断: api_key 不含 "secret" 但同样敏感)
-    SENSITIVE_FIELDS = {"api_key", "api_secret", "hmac_secret"}
-    masked = {k: ("***" if k in SENSITIVE_FIELDS else v) for k, v in livekit_cfg.items()}
-    print(json.dumps(masked, indent=2, ensure_ascii=False))
-    if args.enable:
-        print(f"\nVoice 已启用. 重启 bot 后, 在飞书私聊发 /voice 验证.")
-        if "hmac_secret" not in livekit_cfg:
-            print(f"(首次启动时 bot 会自动生成 hmac_secret 并回写 Firestore)")
 
 
 VALID_WORKER_TYPES = ("claude", "gemini", "kilo", "openclaw", "dsh", "jetski", "agy")
@@ -667,36 +563,6 @@ def main():
     p_set.add_argument("field")
     p_set.add_argument("value")
 
-    # set-livekit (voice IO 配置)
-    p_lk = subparsers.add_parser(
-        "set-livekit",
-        help="Configure voice IO (LiveKit) for a bot — writes bots/{name}.livekit"
-    )
-    p_lk.add_argument("bot_name")
-    p_lk.add_argument("--frontend-url", required=True,
-                      help="Frontend URL, e.g. https://live.example.com (用户飞书 /voice 命令拿到的链接 host)")
-    p_lk.add_argument("--auto-detect", action="store_true",
-                      help="从 Firestore config/livekit 读凭据 (推荐; install-livekit.sh 的 "
-                           "sfu 组件发布到那里, 全机器共享)")
-    p_lk.add_argument("--api-key", help="LiveKit API key (--auto-detect 时不用)")
-    p_lk.add_argument("--api-secret", help="已废弃: api_secret 只放 Secret Manager, 传了直接报错")
-    p_lk.add_argument("--url", default="",
-                      help="Server signaling URL; 不传则用 config/livekit.url, "
-                           "再没有才退 ws://127.0.0.1:7880 (bot 与 SFU 同机时够用)")
-    p_lk.add_argument("--vertex-project", default="",
-                      help="GCP Vertex AI project (Gemini STT/TTS 用), 默认从 GOOGLE_CLOUD_PROJECT 推")
-    p_lk.add_argument("--vertex-location", default="",
-                      help="Vertex region, 默认 global")
-    p_lk.add_argument("--stt-provider", choices=["gemini", "chirp3", "chirp3_stream"], default="",
-                      help="STT 模型: gemini (默认, Gemini 3 Flash 多模态) / transcribe1 (Gemini Transcribe 1 + 热词, Chirp 3 兜底) / chirp3 "
-                           "(Cloud Speech v2 Chirp 3 batch) / chirp3_stream "
-                           "(官方 livekit-plugins-google 真流式 + server endpointing)")
-    p_lk.add_argument("--stt-phrase-boost", choices=["on", "off"], default="",
-                      help="仅 chirp3 生效: on=开内置词表 (Gemini/Claude/Higcp/粤海街道 等) "
-                           "降低专有名词识别错误率, off=关. 不传则保留 Firestore 现有值")
-    p_lk.add_argument("--enable", action="store_true",
-                      help="启用 voice IO (bot 启动时会拉起 LiveKit worker)")
-
     # delete
     p_del = subparsers.add_parser("delete", help="Delete a bot")
     p_del.add_argument("bot_name")
@@ -714,7 +580,6 @@ def main():
         "set-model": cmd_set_model,
         "set-worker-type": cmd_set_worker_type,
         "set-feishu-link": cmd_set_feishu_link,
-        "set-livekit": cmd_set_livekit,
         "delete": cmd_delete,
     }
     commands[args.command](args)

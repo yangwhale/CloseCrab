@@ -30,7 +30,7 @@ DISPATCHER PATTERN (functional-area-resolver, 借鉴 gbrain skill)
   Worker 开发      → .claude/rules/workers.md    (7 种 worker IPC/ACP/MCP/retry)
   部署/scripts     → .claude/rules/deploy.md     (deploy.sh/run.sh/scripts)
   Skills 系统      → .claude/rules/skills.md     (SKILL.md 格式 + 命名)
-  Voice 部署       → docs/voice-deploy-quickstart.md (LiveKit 一键装 + 凭据)
+  Voice 部署       → docs/voice-deploy-quickstart.md (自建 LiveKit SFU + 反代)
 
 rules/ 是各 area 单源真理，本文件不重复其内容。
 实测改进（gbrain A/B eval, Opus/Sonnet/Haiku）：+13~17pp，文件体积 ~50%

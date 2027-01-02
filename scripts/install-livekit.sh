@@ -2,53 +2,48 @@
 # Copyright 2025-2026 Chris Yang (yangwhale)
 # Licensed under the Apache License, Version 2.0
 #
-# install-livekit.sh — 装 / 维护 CloseCrab 语音栈的 LiveKit infra
+# install-livekit.sh — 装 / 维护 CloseCrab 语音栈的 LiveKit infra（SFU ＋ 反代）
+#
+# > 生产上的 SFU 和 App 签票服务在 LiveKit 专机上，由 infra/lk-hk/install.sh 在那台机器本机装
+# > （见 infra/lk-hk/README.md）。本脚本适用于自建的单机 / 实验环境。
+# >
+# > 2027-01-02 起只剩 sfu / caddy 两个组件：浏览器 `/voice` 那套的 frontend（Next.js 网页入口）
+# > 和 agent（Gemini Live agent）两个组件已归档，取回见 docs/ARCHIVED.md
+# > 「浏览器语音部署工具 ＋ Live2D 素材」（tag archive/live2d-web-voice-tools-20270102）。
 #
 # ════════════════════════════════════════════════════════════════════
 # 跟 2026-09-12 之前那版的两个根本差别，先读完再改
 # ════════════════════════════════════════════════════════════════════
 #
-# 1. **四个组件可以分别装在不同机器上。** 老版本假设一台机器装全套，
-#    而现行生产从来不是这样：SFU 要离用户近（媒体延迟），agent 必须跑在
-#    Gemini Developer API 支持的地区（香港会被拒，见 agent/env.tmpl），
-#    这俩天然分居。老版本在非 SFU 机器上直接跑不起来 —— 它读本机
+# 1. **组件可以分别装在不同机器上。** 老版本假设一台机器装全套，
+#    而 SFU 要离用户近（媒体延迟），跟用它的 bot 常常不在一台机器上。
+#    老版本在非 SFU 机器上直接跑不起来 —— 它读本机
 #    ~/livekit-server/.api_key，那台机器上根本没有这个文件。
 #
 # 2. **key/secret 的唯一真相在云端**，不是某台机器上的文件：url / api_key 在
 #    Firestore `config/livekit`，api_secret / native_secret 在 Secret Manager
 #    （livekit-api-secret / livekit-native-secret，2026-12-30 从 Firestore 挪过去）。
-#    sfu 组件生成后发布上去，frontend / agent 从那里拉。bot 侧
+#    sfu 组件生成后发布上去，别的机器从那里拉。bot 侧
 #    (closecrab/voice/livekit_out.py) 读的是同一份。
 #
-# ── 四个组件 ────────────────────────────────────────────────────────
+# ── 两个组件 ────────────────────────────────────────────────────────
 #   sfu       livekit-server 二进制 + /etc/livekit/config.yaml + systemd unit
-#   frontend  Next.js 前端：clone 上游 + 盖上 infra/livekit/frontend/ 的补丁
-#             + .env.local + systemd unit
-#   agent     Gemini Live agent：venv + agent.py + personas/ + .env + unit
+#             （顺带确保 App 签票用的 native 共享密钥在 Secret Manager 里有一份）
 #   caddy     反代。**drop-in 写法** —— 只写 /etc/caddy/sites/ 下的片段，
 #             绝不整份覆盖 /etc/caddy/Caddyfile（那份通常还挂着别的站点）
 #
 # ── 不做的事 ────────────────────────────────────────────────────────
 #   - DNS A 记录（手动配，脚本只在 direct 模式下检查解析）
 #   - GCP firewall / GCLB / IAP（手动，注意事项写在 Caddyfile-gclb-iap.tmpl 里）
-#   - Firestore bots/{name}.livekit（用 scripts/config-manage.py set-livekit）
-#   - HMAC key 文件（~/.closecrab-voice-hmac-{bot}.key）—— bot 启动时自动生成
-#   - GEMINI_API_KEY —— 只从环境变量或已有 .env 里取，绝不生成也绝不打印
+#   - Firestore bots/{name}.channels.livekit（bot 连 SFU 的开关，按 bot 配）
 #
 # ── 典型用法 ────────────────────────────────────────────────────────
 #   # SFU + 反代那台（媒体落地的机器）
 #   ./scripts/install-livekit.sh --component sfu,caddy \
-#       --frontend-domain live.example.com \
-#       --frontend-upstream 10.0.0.2:3000
-#
-#   # 前端 + agent 那台
-#   GEMINI_API_KEY=... ./scripts/install-livekit.sh --component frontend,agent \
-#       --sfu-url ws://10.0.0.1:7880 \
-#       --public-wss-url wss://live.example.com/lk \
-#       --allowed-rooms bunny,jarvis
+#       --frontend-domain live.example.com
 #
 #   ./scripts/install-livekit.sh --check                  # 只体检，不改任何东西
-#   ./scripts/install-livekit.sh --component frontend --refresh-templates
+#   ./scripts/install-livekit.sh --component sfu,caddy --refresh-templates
 #   ./scripts/install-livekit.sh --component sfu --rotate-keys
 #   ./scripts/install-livekit.sh --component sfu,caddy --uninstall
 
@@ -66,23 +61,12 @@ ADMIN_EMAIL=""
 FRONTEND_UPSTREAM=""
 SFU_UPSTREAM="127.0.0.1:7880"
 SFU_URL=""
-PUBLIC_WSS_URL=""
-AGENT_NAME="${AGENT_NAME:-}"          # 留空 = 匿名派发（Gemini Live agent 用这个）
-ALLOWED_ROOMS=""
-ADMIN_URL=""
-NATIVE_WSS_URL=""                     # 留空 = 从 --public-wss-url 推（gclb-iap 形态下）
-ALLOW_INSECURE_TOKEN="false"
 ROTATE_NATIVE="false"
 FORCE_CADDY="false"
 ACTION="install"
-AGENT_GEMINI_KEY=""
 
 # 这些可以用环境变量覆盖 —— 主要为了能在 scratch 目录里测脚本，正常部署别动。
 LIVEKIT_VERSION="${LIVEKIT_VERSION:-v1.13.6}"
-FRONTEND_REPO="${FRONTEND_REPO:-https://github.com/livekit-examples/agent-starter-react.git}"
-FRONTEND_REF="${FRONTEND_REF:-44b8a0c}"
-FRONTEND_DIR="${FRONTEND_DIR:-$HOME/livekit-frontend}"
-AGENT_DIR="${AGENT_DIR:-$HOME/lk-gemini-agent}"
 SFU_CONFIG="${SFU_CONFIG:-/etc/livekit/config.yaml}"
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/sites}"
 CADDY_MAIN="${CADDY_MAIN:-/etc/caddy/Caddyfile}"
@@ -94,9 +78,8 @@ usage() {
 
 组件 (逗号分隔; install/refresh/uninstall 必填, --check 不填则全查):
   sfu        livekit-server + $SFU_CONFIG + systemd unit
-  frontend   Next.js 前端 ($FRONTEND_DIR) + systemd unit
-  agent      Gemini Live agent ($AGENT_DIR) + systemd unit
   caddy      反代站点片段 ($CADDY_SITES_DIR/$CADDY_DROPIN_NAME)
+  (frontend / agent 两个组件 2027-01-02 已归档, 见 docs/ARCHIVED.md)
 
 操作 (互斥, 默认 install):
   --refresh-templates  只重渲染配置/unit, 不重装二进制、不动 key
@@ -109,20 +92,14 @@ usage() {
   --frontend-domain DOMAIN       对外域名 (caddy 必填)
   --signaling-domain DOMAIN      独立 signaling 域名 (只有 direct 模式要)
   --admin-email EMAIL            Let's Encrypt 邮箱 (只有 direct 模式要)
-  --frontend-upstream HOST:PORT  Caddy 回源前端的地址, 默认 127.0.0.1:3000
+  --frontend-upstream HOST:PORT  direct 模式下 Caddy 回源前端的地址, 默认 127.0.0.1:3000
   --sfu-upstream HOST:PORT       Caddy 回源 SFU 的地址, 默认 127.0.0.1:7880
-  --sfu-url ws://HOST:PORT       frontend/agent 连 SFU 的**内网** ws 地址
-                                 (不填则用 Firestore config/livekit.url)
-  --public-wss-url wss://...     浏览器侧 signaling URL
-                                 (gclb-iap 形态下是 wss://<域名>/lk)
+  --sfu-url ws://HOST:PORT       SFU 的**内网** ws 地址, 写进 Firestore config/livekit.url
+                                 (不填则保留已有的, 再没有就用本机内网 IP)
 
-前端可选项:
-  --agent-name NAME        显式派发的 agent 名。**Gemini Live agent 要留空**
-                           (它匿名注册) —— 名字对不上时两边都不报错, 谁也等不到谁
-  --allowed-rooms a,b,c    允许用 ?room= 进的房间白名单 (== bot 名 == persona 文件名)
-                           会写回 Firestore config/livekit.allowed_rooms; 不传则读那里的
-  --admin-url http://...   /admin 调 RoomService 用的内网地址
-  --allow-insecure-token   打开无鉴权的 token 端点 (前面必须有 IAP/basicauth 挡着)
+sfu 可选项:
+  --rotate-native-secret   换 App 签票用的 native 共享密钥 (**所有已装的 App 会立刻 401**,
+                           要挨台设备重填; 所以不跟 --rotate-keys 走)
 
 其他:
   --force-caddy            主 Caddyfile 里已有同名站点时仍然装 drop-in
@@ -130,9 +107,6 @@ usage() {
 
 环境变量:
   LIVEKIT_VERSION   默认 $LIVEKIT_VERSION
-  FRONTEND_REPO     默认上游 livekit-examples/agent-starter-react
-  FRONTEND_REF      钉住的 commit, 默认 $FRONTEND_REF
-  GEMINI_API_KEY    agent 组件用。不设则沿用 $AGENT_DIR/.env 里已有的值
 EOF
 }
 
@@ -147,13 +121,7 @@ while [[ $# -gt 0 ]]; do
         --frontend-upstream)  FRONTEND_UPSTREAM="$2"; shift 2 ;;
         --sfu-upstream)       SFU_UPSTREAM="$2"; shift 2 ;;
         --sfu-url)            SFU_URL="$2"; shift 2 ;;
-        --public-wss-url)     PUBLIC_WSS_URL="$2"; shift 2 ;;
-        --agent-name)         AGENT_NAME="$2"; shift 2 ;;
-        --allowed-rooms)      ALLOWED_ROOMS="$2"; shift 2 ;;
-        --admin-url)          ADMIN_URL="$2"; shift 2 ;;
-        --native-wss-url)     NATIVE_WSS_URL="$2"; shift 2 ;;
         --rotate-native-secret) ROTATE_NATIVE="true"; shift ;;
-        --allow-insecure-token) ALLOW_INSECURE_TOKEN="true"; shift ;;
         --force-caddy)        FORCE_CADDY="true"; shift ;;
         --refresh-templates)  ACTION="refresh"; shift ;;
         --rotate-keys)        ACTION="rotate"; shift ;;
@@ -172,17 +140,17 @@ log()  { echo "[install-livekit] $*"; }
 warn() { echo "[install-livekit] WARN: $*" >&2; }
 die()  { echo "[install-livekit] ERROR: $*" >&2; exit 1; }
 
-WANT_SFU=false; WANT_FRONTEND=false; WANT_AGENT=false; WANT_CADDY=false
+WANT_SFU=false; WANT_CADDY=false
 
 parse_components() {
     # --check 不填组件 = 全查; 其余操作必须显式写.
     if [[ -z "$COMPONENTS" ]]; then
         if [[ "$ACTION" == "check" ]]; then
-            COMPONENTS="sfu,frontend,agent,caddy"
+            COMPONENTS="sfu,caddy"
         else
             die "必须指定 --component。这台机器该装哪几个只有你知道 ——
        猜一个默认值等于把老版本「一台机器装全套」的错误假设又写回来。
-       例: --component sfu,caddy   或   --component frontend,agent"
+       例: --component sfu,caddy   或   --component sfu"
         fi
     fi
     local c
@@ -191,13 +159,16 @@ parse_components() {
     for c in "${comps[@]}"; do
         case "$(echo "$c" | tr -d ' ')" in
             sfu)      WANT_SFU=true ;;
-            frontend) WANT_FRONTEND=true ;;
-            agent)    WANT_AGENT=true ;;
             caddy)    WANT_CADDY=true ;;
+            frontend|agent)
+                die "组件 $c 已于 2027-01-02 归档 (浏览器 /voice 那套), 取回见 docs/ARCHIVED.md" ;;
             "")       ;;
-            *) die "未知组件: $c (可选: sfu / frontend / agent / caddy)" ;;
+            *) die "未知组件: $c (可选: sfu / caddy)" ;;
         esac
     done
+    if [[ "$ROTATE_NATIVE" == true && "$WANT_SFU" != true ]]; then
+        die "--rotate-native-secret 要跟 sfu 组件一起用 (--component sfu[,...])"
+    fi
 }
 
 require_caddy_args() {
@@ -244,18 +215,18 @@ unit_state() { systemctl is-active "$1" 2>/dev/null || echo "absent"; }
 
 # ── Firestore config/livekit + Secret Manager 是 key/secret 的唯一真相 ──
 #
-# 为什么不放本机文件: frontend 和 agent 常常跟 SFU 不在一台机器上, 它们需要
-# 同一对 key 才能签 JWT / 注册 worker. 靠人肉 scp 那对值, 迟早出现「某台机器
+# 为什么不放本机文件: 签票服务和 bot 常常跟 SFU 不在一台机器上, 它们需要
+# 同一对 key 才能签 JWT. 靠人肉 scp 那对值, 迟早出现「某台机器
 # 上还是旧 key」—— 表现是那一路静默连不上, 两边日志全绿.
 #
-# Firestore config/livekit: url (SFU ws 地址) / api_key / allowed_rooms —— 不敏感.
+# Firestore config/livekit: url (SFU ws 地址) / api_key —— 不敏感.
 # Secret Manager: livekit-api-secret / livekit-native-secret —— 两把密钥.
 # 主库的读者远比需要密钥的人多, Secret Manager 可以按 secret 单独授权.
 # closecrab/voice/livekit_out.py 读的是同一份, 部署侧跟它同源.
 # 项目 / secret 名可用 CLOSECRAB_SECRETS_PROJECT / CLOSECRAB_LIVEKIT_API_SECRET_NAME /
 # CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME 覆盖 (跟 closecrab/infra/secrets.py 同一套).
 
-LK_API_KEY=""; LK_API_SECRET=""; LK_URL=""; LK_NATIVE_SECRET=""; FS_ALLOWED_ROOMS=""
+LK_API_KEY=""; LK_API_SECRET=""; LK_URL=""; LK_NATIVE_SECRET=""
 
 # ── 怎么访问 Firestore: REST + gcloud token, **不用 google-cloud-firestore** ──
 #
@@ -339,7 +310,7 @@ fs_get_keys() {
     body="$(curl -s -m 20 -H "Authorization: Bearer $FS_TOKEN" "$(_fs_doc_url)" || true)"
     # 文档不存在时 Firestore 回 404 JSON, 下面解析成空串 —— 那是 sfu 首次
     # 安装的正常路径 (随后会生成并 fs_put_keys). 拿不到 key 该不该停由调用方
-    # 决定: need_keys 停, sfu 不停.
+    # 决定 (sfu 不停, 随后生成).
     local out
     out="$(FS_BODY="$body" python3 -c '
 import json, os
@@ -347,12 +318,11 @@ try:
     f = (json.loads(os.environ["FS_BODY"]) or {}).get("fields", {})
 except Exception:
     f = {}
-for k in ("api_key", "url", "allowed_rooms"):
+for k in ("api_key", "url"):
     print(f.get(k, {}).get("stringValue", ""))
 ' 2>/dev/null || true)"
     LK_API_KEY="$(echo "$out"       | sed -n 1p)"
     LK_URL="$(echo "$out"           | sed -n 2p)"
-    FS_ALLOWED_ROOMS="$(echo "$out" | sed -n 3p)"
     LK_API_SECRET="$(sm_access "$(_sm_api_name)")" || die "api_secret 读不到 (见上一行), 不回退 Firestore"
     LK_NATIVE_SECRET="$(sm_access "$(_sm_native_name)")" || die "native_secret 读不到 (见上一行), 不回退 Firestore"
 }
@@ -387,6 +357,9 @@ native_ensure_secret() {
     #
     # **不随 --rotate-keys 轮换**: api_key/secret 换了只影响服务端自己,
     # 这把换了要走到每一台手机上重填. 想换用 --rotate-native-secret 显式说.
+    #
+    # 2027-01-02 前由 frontend 组件调 (网页前端兼管 App 签票); frontend 归档后挂到 sfu 组件上,
+    # 行为不变: 没有就生成, 有就复用, 只有 --rotate-native-secret 才换.
     if [[ "$ROTATE_NATIVE" == true || -z "$LK_NATIVE_SECRET" ]]; then
         LK_NATIVE_SECRET="$(openssl rand -hex 32)"
         log "  生成新的 native 共享密钥 (rotate=$ROTATE_NATIVE)"
@@ -394,68 +367,6 @@ native_ensure_secret() {
         fs_put_keys
     else
         log "  复用 Secret Manager 里已有的 native 共享密钥"
-    fi
-}
-
-# ── 房间白名单：也以 Firestore config/livekit.allowed_rooms 为准 ────────
-#
-# 原来它只活在 frontend 那台机器的 .env.local 里, 来源是安装时的 --allowed-rooms.
-# 于是**加一个 bot 要手改那台机器上的文件**, 而下一次谁不带参数(或带着旧参数)
-# 重跑本脚本, 就会把它悄悄改回去 —— 名单里少了谁, 那个房间在 app 里直接消失,
-# 两边日志全绿. 2026-09-24 就是这么发现「列表里怎么没有某个 bot」的.
-#
-# 规则(跟 key/secret 同一套思路, 只多一条「显式参数胜出并回写」):
-#   传了 --allowed-rooms  → 用它, 并写回 Firestore(以后不带参数重跑也不会丢)
-#   没传                  → 用 Firestore 里的
-#   两边都没有            → **停**. 渲染一个空名单, /api/rooms 会直接抛异常,
-#                           而那个异常只在有人打开 app 时才看得到.
-fs_put_allowed_rooms() {
-    fs_bootstrap
-    local url; url="$(_fs_doc_url)?updateMask.fieldPaths=allowed_rooms"
-    local payload
-    payload="$(AR="$ALLOWED_ROOMS" python3 -c '
-import json, os
-print(json.dumps({"fields": {"allowed_rooms": {"stringValue": os.environ["AR"]}}}))')"
-    local code
-    code="$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X PATCH "$url" \
-        -H "Authorization: Bearer $FS_TOKEN" -H "Content-Type: application/json" \
-        -d "$payload" || true)"
-    [[ "$code" == 200 ]] || die "写 Firestore config/livekit.allowed_rooms 失败 (HTTP $code)"
-    log "  房间白名单已写回 Firestore config/livekit.allowed_rooms"
-}
-
-resolve_allowed_rooms() {
-    # 统一成「逗号分隔、无空格、无空项」, 不然 "a, b" 和 "a,b" 会被当成不同而反复回写
-    norm() { echo "$1" | tr -d ' ' | tr -s ',' | sed 's/^,//; s/,$//'; }
-    if [[ -n "$ALLOWED_ROOMS" ]]; then
-        ALLOWED_ROOMS="$(norm "$ALLOWED_ROOMS")"
-        if [[ "$ALLOWED_ROOMS" != "$(norm "$FS_ALLOWED_ROOMS")" ]]; then
-            log "  房间白名单以参数为准: $ALLOWED_ROOMS (Firestore 原来是: ${FS_ALLOWED_ROOMS:-空})"
-            fs_put_allowed_rooms
-        fi
-    elif [[ -n "$FS_ALLOWED_ROOMS" ]]; then
-        ALLOWED_ROOMS="$(norm "$FS_ALLOWED_ROOMS")"
-        log "  房间白名单取自 Firestore: $ALLOWED_ROOMS"
-    else
-        die "不知道放哪些房间。给 --allowed-rooms a,b,c (== bot 名),
-       它会同时写进 Firestore config/livekit.allowed_rooms, 以后重跑不用再带。"
-    fi
-}
-
-need_keys() {
-    # frontend / agent 用: 必须拿到 key, 拿不到就停, **不自己生成** ——
-    # 自己生成一对等于跟 SFU 那边对不上, 而且两边都不会报错, 只是谁也连不上谁.
-    fs_get_keys
-    if [[ -z "$LK_API_KEY" || -z "$LK_API_SECRET" ]]; then
-        die "Firestore config/livekit 里没有 api_key, 或 Secret Manager 里没有 api_secret。
-       先在 SFU 那台机器上跑: ./scripts/install-livekit.sh --component sfu
-       它会生成并发布这对值。"
-    fi
-    if [[ -n "$SFU_URL" ]]; then
-        LK_URL="$SFU_URL"
-    elif [[ -z "$LK_URL" ]]; then
-        die "不知道 SFU 在哪。给 --sfu-url ws://<SFU内网IP>:7880,
-       或先让 sfu 组件把 url 写进 Firestore config/livekit。"
     fi
 }
 
@@ -533,222 +444,6 @@ install_sfu_unit() {
     sudo systemctl daemon-reload
     sudo systemctl enable livekit-server 2>&1 | tail -1
     log "  unit 就绪: livekit-server.service"
-}
-
-# ====================================================================
-# 组件: frontend
-# ====================================================================
-
-install_pnpm() {
-    if command -v pnpm &>/dev/null; then
-        log "  pnpm $(pnpm --version) 已装"
-        return
-    fi
-    command -v node &>/dev/null || die "Node.js 未装. 先跑 deploy.sh --cc-only 装 Node 22+."
-    log "  安装 pnpm (npm i -g pnpm)..."
-    sudo npm install -g pnpm 2>&1 | tail -3
-}
-
-frontend_apply_overlay() {
-    # 前端不是 fork, 是**上游 + 我们的覆盖层**.
-    #
-    # 为什么不 fork: 这几个文件 (token 路由、page.tsx 的 ?room= 处理、/admin)
-    # 每次上游更新都要重新合. 放成覆盖层的话, 换上游版本只要改 FRONTEND_REF,
-    # 冲突在 build 时暴露, 不用长期维护一条分叉分支.
-    #
-    # 代价说清楚: 上游要是改了同名文件, 我们的覆盖会**静默盖掉**它的新逻辑.
-    # 所以 FRONTEND_REF 钉死 commit —— 升级是一个有意识的动作, 不是 git pull.
-    local n=0 f rel
-    while IFS= read -r f; do
-        rel="${f#"$INFRA_DIR/frontend/"}"
-        install -D -m 0644 "$f" "$FRONTEND_DIR/$rel"
-        n=$((n + 1))
-    done < <(find "$INFRA_DIR/frontend" -type f)
-    log "  覆盖 $n 个补丁文件 (infra/livekit/frontend/ → $FRONTEND_DIR)"
-}
-
-write_frontend_env() {
-    if [[ -z "$PUBLIC_WSS_URL" ]]; then
-        die "frontend 组件缺 --public-wss-url (浏览器侧 signaling 地址)"
-    fi
-    # /admin 那条 RPC 走 http，跟 LIVEKIT_URL 是**同一个地址的两种 scheme**,
-    # 所以从它换算而来, 不算「又找了一个配置来源」. 不给 --admin-url 时这么填.
-    local admin_url="$ADMIN_URL"
-    if [[ -z "$admin_url" ]]; then admin_url="${LK_URL/#ws:\/\//http://}"; fi
-
-    # 原生 app 的 signaling 地址. 跟 PUBLIC_WSS_URL 是**同一个地址的两条入口**
-    # (浏览器 /lk 过 IAP, 手机 /native/lk 不过), 所以从它推, 不算第二个来源.
-    # 只在 gclb-iap 形态下推 —— direct 形态整站不过 IAP, 没有 native 这条路,
-    # 留空即可(前端那边 native 请求遇到空值直接 500, 不会回退成一个连不上的地址).
-    local native_wss="$NATIVE_WSS_URL"
-    if [[ -z "$native_wss" && "$CADDY_MODE" == "gclb-iap" && "$PUBLIC_WSS_URL" == */lk ]]; then
-        native_wss="${PUBLIC_WSS_URL%/lk}/native/lk"
-    fi
-    # 有这条路才需要密钥. direct 形态下不生成, 免得 Secret Manager 里多一个没人用的 secret.
-    [[ -z "$native_wss" ]] || native_ensure_secret
-
-    resolve_allowed_rooms
-    local tmp; tmp="$(mktemp)"
-    render_template "$INFRA_DIR/frontend-env.local.tmpl" "$tmp" \
-        "API_KEY=$LK_API_KEY" "API_SECRET=$LK_API_SECRET" \
-        "SFU_URL=$LK_URL" \
-        "PUBLIC_WSS_URL=$PUBLIC_WSS_URL" \
-        "DEFAULT_AGENT_NAME=$AGENT_NAME" \
-        "ALLOWED_ROOMS=$ALLOWED_ROOMS" \
-        "LIVEKIT_ADMIN_URL=$admin_url" \
-        "LIVEKIT_NATIVE_URL=$native_wss" \
-        "CC_NATIVE_SECRET=$LK_NATIVE_SECRET" \
-        "ALLOW_INSECURE_TOKEN=$ALLOW_INSECURE_TOKEN"
-    install -m 0600 "$tmp" "$FRONTEND_DIR/.env.local"
-    rm -f "$tmp"
-    log "  写入 $FRONTEND_DIR/.env.local (0600)"
-    if [[ -n "$native_wss" ]]; then
-        log "  原生 app 入口: $native_wss (取 token 走 <域名>/native/api/token)"
-    else
-        log "  原生 app 入口未配置 —— iOS app 连不上, 浏览器不受影响"
-    fi
-    if [[ -z "$AGENT_NAME" ]]; then
-        log "  AGENT_NAME 留空 = 匿名派发 (Gemini Live agent 用这个)"
-    else
-        log "  AGENT_NAME=$AGENT_NAME = 显式派发, agent 注册名必须**逐字相同**"
-    fi
-}
-
-install_frontend() {
-    log "[frontend] Next.js ($FRONTEND_DIR)..."
-    install_pnpm
-    if [[ ! -d "$FRONTEND_DIR/.git" ]]; then
-        log "  clone $FRONTEND_REPO @ $FRONTEND_REF"
-        git clone "$FRONTEND_REPO" "$FRONTEND_DIR"
-    fi
-    ( cd "$FRONTEND_DIR" && git fetch --quiet origin && git checkout --quiet "$FRONTEND_REF" ) \
-        || warn "checkout $FRONTEND_REF 失败, 用工作树当前版本"
-    frontend_apply_overlay
-    register_library_patches
-    write_frontend_env
-    # 不能用 --frozen-lockfile: 覆盖层可能引入上游 lock 里没有的依赖,
-    # 那时 frozen 会直接失败而不是解开.
-    log "  pnpm install (1-2 分钟)..."
-    ( cd "$FRONTEND_DIR" && pnpm install 2>&1 | tail -3 )
-    log "  pnpm build..."
-    ( cd "$FRONTEND_DIR" && pnpm build 2>&1 | tail -5 )
-    install_frontend_unit
-}
-
-register_library_patches() {
-    # 覆盖层里的 patches/*.patch 只是躺在磁盘上的文件, pnpm 不会自己发现它们 ——
-    # 必须在 package.json 的 pnpm.patchedDependencies 里点名, 下一次 pnpm install
-    # 才会打. 漏了这步不报错, 只是补丁静默不生效, 表现成「装完还是老 bug」.
-    #
-    # 不用 `pnpm patch-commit`: 那条命令要先 `pnpm patch` 开一份工作副本,
-    # 而我们的补丁是现成的. 直接改 package.json 更直白, 也幂等.
-    local dir="$FRONTEND_DIR/patches"
-    [[ -d "$dir" ]] || return 0
-    local n; n="$(find "$dir" -name '*.patch' | wc -l)"
-    [[ "$n" -gt 0 ]] || return 0
-
-    FRONTEND_DIR="$FRONTEND_DIR" python3 - <<'PY'
-import json, os, pathlib
-
-root = pathlib.Path(os.environ["FRONTEND_DIR"])
-pkg_path = root / "package.json"
-pkg = json.loads(pkg_path.read_text())
-
-# 文件名就是 pnpm 的 key: `<包名, / 换成 __>@<版本>.patch`
-entries = {
-    p.stem.replace("__", "/"): f"patches/{p.name}"
-    for p in sorted((root / "patches").glob("*.patch"))
-}
-pkg.setdefault("pnpm", {}).setdefault("patchedDependencies", {}).update(entries)
-pkg_path.write_text(json.dumps(pkg, indent=2) + "\n")
-for k in entries:
-    print(f"  登记库补丁 {k}")
-PY
-}
-
-install_frontend_unit() {
-    local pnpm_bin node_bin tmp
-    pnpm_bin="$(command -v pnpm)" || die "pnpm 不在 PATH"
-    node_bin="$(command -v node)" || die "node 不在 PATH"
-    tmp="$(mktemp)"
-    render_template "$INFRA_DIR/livekit-frontend.service.tmpl" "$tmp" \
-        "USER=$USER" "HOME=$HOME" "FRONTEND_DIR=$FRONTEND_DIR" \
-        "PNPM_BIN=$pnpm_bin" \
-        "NODE_BIN_DIR=$(dirname "$node_bin")" "PNPM_BIN_DIR=$(dirname "$pnpm_bin")"
-    sudo install -m 0644 "$tmp" /etc/systemd/system/livekit-frontend.service
-    rm -f "$tmp"
-    sudo systemctl daemon-reload
-    sudo systemctl enable livekit-frontend 2>&1 | tail -1
-    log "  unit 就绪: livekit-frontend.service"
-}
-
-# ====================================================================
-# 组件: agent (Gemini Live)
-# ====================================================================
-
-agent_resolve_gemini_key() {
-    # 三个来源, 按优先级: 环境变量 → 已有 .env → 报错.
-    # **绝不生成、绝不打印、绝不写进仓库。**
-    if [[ -n "${GEMINI_API_KEY:-}" ]]; then
-        AGENT_GEMINI_KEY="$GEMINI_API_KEY"
-        log "  GEMINI_API_KEY 取自环境变量"
-        return
-    fi
-    if [[ -f "$AGENT_DIR/.env" ]]; then
-        AGENT_GEMINI_KEY="$(sed -n 's/^GEMINI_API_KEY=//p' "$AGENT_DIR/.env" | head -1)"
-        if [[ -n "$AGENT_GEMINI_KEY" ]]; then
-            log "  GEMINI_API_KEY 沿用 $AGENT_DIR/.env 里已有的值"
-            return
-        fi
-    fi
-    die "agent 组件需要 GEMINI_API_KEY (Gemini **Developer** API, 不是 Vertex)。
-       用法: GEMINI_API_KEY=... $0 --component agent ...
-       为什么必须 Developer API、以及为什么 agent 不能跟 SFU 同机,
-       见 infra/livekit/agent/env.tmpl 里的注释。"
-}
-
-install_agent() {
-    log "[agent] Gemini Live agent ($AGENT_DIR)..."
-    agent_resolve_gemini_key
-    mkdir -p "$AGENT_DIR"
-    if [[ ! -x "$AGENT_DIR/.venv/bin/python" ]]; then
-        log "  建 venv (turn-detector 会拖进 torch + onnxruntime, 数百 MB)"
-        python3 -m venv "$AGENT_DIR/.venv"
-    fi
-    log "  pip install -r agent/requirements.txt (首次 3-5 分钟)..."
-    "$AGENT_DIR/.venv/bin/pip" install -q --upgrade pip
-    "$AGENT_DIR/.venv/bin/pip" install -q -r "$INFRA_DIR/agent/requirements.txt" 2>&1 | tail -3
-    install -m 0644 "$INFRA_DIR/agent/agent.py" "$AGENT_DIR/agent.py"
-    install -m 0755 "$INFRA_DIR/agent/speak_into_room.py" "$AGENT_DIR/speak_into_room.py"
-    # personas 是**同步**不是叠加: 仓库里删掉一个房间的人格文件, 部署后它也该消失.
-    rm -rf "$AGENT_DIR/personas"
-    cp -a "$INFRA_DIR/agent/personas" "$AGENT_DIR/personas"
-    log "  agent.py + speak_into_room.py + personas/ ($(ls "$AGENT_DIR/personas"/*.md 2>/dev/null | wc -l) 个) 就位"
-
-    local tmp; tmp="$(mktemp)"
-    render_template "$INFRA_DIR/agent/env.tmpl" "$tmp" \
-        "SFU_URL=$LK_URL" \
-        "API_KEY=$LK_API_KEY" "API_SECRET=$LK_API_SECRET"
-    # GEMINI_API_KEY 单独塞, 不进 render_template 的参数列表 ——
-    # 那些参数会出现在 ps 的命令行里, 同机任何用户都能看见.
-    GK="$AGENT_GEMINI_KEY" python3 - "$tmp" <<'PYEOF'
-import os, pathlib, re, sys
-p = pathlib.Path(sys.argv[1])
-p.write_text(re.sub(r"(?m)^GEMINI_API_KEY=.*$",
-                    "GEMINI_API_KEY=" + os.environ["GK"], p.read_text()))
-PYEOF
-    install -m 0600 "$tmp" "$AGENT_DIR/.env"
-    rm -f "$tmp"
-    log "  写入 $AGENT_DIR/.env (0600)"
-
-    tmp="$(mktemp)"
-    render_template "$INFRA_DIR/lk-gemini-agent.service.tmpl" "$tmp" \
-        "USER=$USER" "HOME=$HOME" "AGENT_DIR=$AGENT_DIR"
-    sudo install -m 0644 "$tmp" /etc/systemd/system/lk-gemini-agent.service
-    rm -f "$tmp"
-    sudo systemctl daemon-reload
-    sudo systemctl enable lk-gemini-agent 2>&1 | tail -1
-    log "  unit 就绪: lk-gemini-agent.service"
 }
 
 # ====================================================================
@@ -894,69 +589,12 @@ do_check() {
             && ck 0 "livekit-server.service active" \
             || ck 1 "livekit-server.service $(unit_state livekit-server)"
         port_open 127.0.0.1 7880 && ck 0 "7880 在听" || ck 1 "7880 没在听"
-        # 本机 config 里的 key 必须和 Firestore 那份一致, 否则前端签的 JWT 会被
+        # 本机 config 里的 key 必须和 Firestore 那份一致, 否则 bot / 签票服务签的 JWT 会被
         # SFU 拒 —— 而日志里只有一行 401, 看不出是 key 不一致.
         if sudo test -f "$SFU_CONFIG" && [[ -n "$LK_API_KEY" ]]; then
             sudo grep -q "$LK_API_KEY:" "$SFU_CONFIG" \
                 && ck 0 "config 里的 key 和 Firestore 一致" \
                 || ck 1 "config 里的 key 跟 Firestore **对不上** (跑 --component sfu --refresh-templates)"
-        fi
-    fi
-
-    if [[ "$WANT_FRONTEND" == true ]]; then
-        echo "── frontend ──"
-        [[ -d "$FRONTEND_DIR/.next" ]] && ck 0 "$FRONTEND_DIR/.next 已 build" || ck 1 "没 build 过"
-        [[ -f "$FRONTEND_DIR/.env.local" ]] && ck 0 ".env.local 存在" || ck 1 ".env.local 不存在"
-        if [[ -f "$FRONTEND_DIR/.env.local" && -n "$LK_API_KEY" ]]; then
-            grep -q "^LIVEKIT_API_KEY=$LK_API_KEY$" "$FRONTEND_DIR/.env.local" \
-                && ck 0 ".env.local 的 key 和 Firestore 一致" \
-                || ck 1 ".env.local 的 key 跟 Firestore **对不上** (--component frontend --refresh-templates)"
-        fi
-        local drift=0 n=0 f rel
-        while IFS= read -r f; do
-            rel="${f#"$INFRA_DIR/frontend/"}"; n=$((n + 1))
-            cmp -s "$f" "$FRONTEND_DIR/$rel" || { drift=1; ck_warn "补丁漂了: $rel"; }
-        done < <(find "$INFRA_DIR/frontend" -type f)
-        [[ $drift == 0 ]] && ck 0 "$n 个补丁文件跟仓库一致" || ck 1 "补丁文件跟仓库不一致"
-        [[ "$(unit_state livekit-frontend)" == active ]] \
-            && ck 0 "livekit-frontend.service active" \
-            || ck 1 "livekit-frontend.service $(unit_state livekit-frontend)"
-        port_open 127.0.0.1 3000 && ck 0 "3000 在听" || ck 1 "3000 没在听"
-    fi
-
-    if [[ "$WANT_AGENT" == true ]]; then
-        echo "── agent ──"
-        [[ -x "$AGENT_DIR/.venv/bin/python" ]] && ck 0 "venv 存在" || ck 1 "venv 不存在"
-        [[ -f "$AGENT_DIR/.env" ]] && ck 0 ".env 存在" || ck 1 ".env 不存在"
-        cmp -s "$INFRA_DIR/agent/agent.py" "$AGENT_DIR/agent.py" \
-            && ck 0 "agent.py 跟仓库一致" \
-            || ck 1 "agent.py 跟仓库不一致 (--component agent --refresh-templates)"
-        local repo_n dep_n
-        repo_n="$(ls "$INFRA_DIR/agent/personas"/*.md 2>/dev/null | wc -l)"
-        dep_n="$(ls "$AGENT_DIR/personas"/*.md 2>/dev/null | wc -l)"
-        [[ "$repo_n" == "$dep_n" ]] && ck 0 "personas $dep_n 个, 跟仓库一致" \
-            || ck 1 "personas 仓库 $repo_n 个 / 部署 $dep_n 个"
-        [[ "$(unit_state lk-gemini-agent)" == active ]] \
-            && ck 0 "lk-gemini-agent.service active" \
-            || ck 1 "lk-gemini-agent.service $(unit_state lk-gemini-agent)"
-        # "registered worker" 绿了不代表 job 起得来 (见 unit 模板里 TMPDIR 那段),
-        # 但没有这一行就一定没连上 SFU.
-        #
-        # 窗口必须是「本次启动至今」, 不能是 `-n 200`. 注册只在启动那一刻打一行,
-        # 之后每通一次话都刷几十行 —— 服务稳定跑着反而会把它挤出尾部窗口,
-        # 于是**越健康越会误报**. 2026-09-13 实测: 那行在 10732 行之前.
-        local since; since="$(systemctl show -p ActiveEnterTimestamp --value lk-gemini-agent 2>/dev/null)"
-        local jflag=(-u lk-gemini-agent --no-pager)
-        [[ -n "$since" ]] && jflag+=(--since "$since")
-        # **不要写成 `journalctl ... | grep -q`。** 本脚本开了 pipefail, 而 grep -q
-        # 一命中就退出, 上游 journalctl 随即吃 SIGPIPE 退 141 —— 管道整体判失败,
-        # 于是**命中反而走 else**。跟上面那条凑一起, 就是一个「服务越健康越报警」
-        # 的双重误报。先落成变量再匹配, 彻底躲开 SIGPIPE。
-        local jlog; jlog="$(journalctl "${jflag[@]}" 2>/dev/null || true)"
-        if grep -q "registered worker" <<<"$jlog"; then
-            ck 0 "已向 SFU 注册 worker"
-        else
-            ck_warn "本次启动以来没看到 registered worker"
         fi
     fi
 
@@ -991,32 +629,23 @@ do_install() {
     local units=()
     if [[ "$WANT_CADDY" == true ]]; then require_caddy_args; fi
     if [[ "$WANT_SFU" == true ]]; then
-        install_sfu_binary; sfu_ensure_keys; install_sfu_config; install_sfu_unit
+        install_sfu_binary; sfu_ensure_keys; native_ensure_secret
+        install_sfu_config; install_sfu_unit
         units+=(livekit-server)
     fi
-    if [[ "$WANT_FRONTEND" == true || "$WANT_AGENT" == true ]]; then
-        [[ "$WANT_SFU" == true ]] || need_keys
-    fi
-    if [[ "$WANT_FRONTEND" == true ]]; then install_frontend; units+=(livekit-frontend); fi
-    if [[ "$WANT_AGENT" == true ]];    then install_agent;    units+=(lk-gemini-agent); fi
     if [[ "$WANT_CADDY" == true ]];    then install_caddy_site; fi
     [[ ${#units[@]} -eq 0 ]] || start_services "${units[@]}"
 
-    cat <<EOF
+    cat <<EOT
 
 [install-livekit] === 完成 (components=$COMPONENTS) ===
 
 下一步:
-  1. 每个要用 /voice 的 bot 写一次 Firestore (key 从 config/livekit 自动取):
-     python3 scripts/config-manage.py set-livekit <bot> --auto-detect \\
-         --frontend-url https://${FRONTEND_DOMAIN:-<域名>} --enable
-  2. 重启 bot —— voice 会自动生成 HMAC secret 并回写 Firestore
-  3. ./scripts/install-livekit.sh --check     体检
-  4. 浏览器开 https://${FRONTEND_DOMAIN:-<域名>}/?room=<bot名> 验证常开入口;
-     飞书私聊发 /voice 验证一次性通话
+  1. ./scripts/install-livekit.sh --check     体检
+  2. 要连这台 SFU 的 bot 重启一次 (启动时读 Firestore config/livekit + Secret Manager)
 
-排障: sudo journalctl -u livekit-server -u livekit-frontend -u lk-gemini-agent -n 50
-EOF
+排障: sudo journalctl -u livekit-server -u caddy -n 50
+EOT
 }
 
 do_refresh() {
@@ -1024,20 +653,9 @@ do_refresh() {
     if [[ "$WANT_SFU" == true ]]; then
         fs_get_keys
         [[ -n "$LK_API_KEY" ]] || die "Firestore config/livekit 里没有 key, 先跑 install"
+        native_ensure_secret
         install_sfu_config; install_sfu_unit
     fi
-    if [[ "$WANT_FRONTEND" == true || "$WANT_AGENT" == true ]]; then
-        [[ "$WANT_SFU" == true ]] || need_keys
-    fi
-    if [[ "$WANT_FRONTEND" == true ]]; then
-        [[ -d "$FRONTEND_DIR" ]] || die "$FRONTEND_DIR 不存在, 跑 install 而不是 refresh"
-        frontend_apply_overlay; register_library_patches; write_frontend_env; install_frontend_unit
-        # 库补丁（patches/*.patch）比应用代码多一步: 它要 pnpm install 才会打进
-        # node_modules, 光 build 是不够的.
-        log "  注意: refresh **不 install 也不 build**. 改了应用层补丁跑"
-        log "        (cd $FRONTEND_DIR && pnpm build); 改了 patches/ 下的库补丁要先 pnpm install"
-    fi
-    if [[ "$WANT_AGENT" == true ]]; then install_agent; fi
     if [[ "$WANT_CADDY" == true ]]; then require_caddy_args; install_caddy_site; fi
     log "刷新完成. 手动 systemctl restart 相应 unit 生效."
 }
@@ -1046,15 +664,13 @@ do_rotate() {
     [[ "$WANT_SFU" == true ]] || die "--rotate-keys 必须在 SFU 那台机器上跑 (--component sfu[,...])"
     log "轮换 API key/secret..."
     sfu_ensure_keys                 # ACTION=rotate, 强制重生成并发布
+    native_ensure_secret
     install_sfu_config
-    if [[ "$WANT_FRONTEND" == true ]]; then write_frontend_env; fi
-    if [[ "$WANT_AGENT" == true ]];    then install_agent; fi
     sudo systemctl restart livekit-server
     log "  livekit-server: $(unit_state livekit-server)"
-    warn "旧 key 已失效。还没做的三件事:"
-    warn "  1. 在**其他**机器上跑 --component frontend,agent --refresh-templates 拉新 key"
-    warn "  2. 重启那些机器上的 livekit-frontend / lk-gemini-agent"
-    warn "  3. 重启所有用 voice 的 bot (它们启动时读 config/livekit + Secret Manager)"
+    warn "旧 key 已失效。还没做的事:"
+    warn "  1. 重启所有连这台 SFU 的 bot (它们启动时读 config/livekit + Secret Manager)"
+    warn "  2. 签票服务在别的机器上的, 让它重新拉一次密钥 (lk-hk 见 infra/lk-hk/README.md)"
 }
 
 do_uninstall() {
@@ -1064,23 +680,13 @@ do_uninstall() {
         sudo rm -f /etc/systemd/system/livekit-server.service /usr/local/bin/livekit-server
         log "  留着没动: $SFU_CONFIG (含 key, 要删自己来)"
     fi
-    if [[ "$WANT_FRONTEND" == true ]]; then
-        sudo systemctl disable --now livekit-frontend 2>/dev/null || true
-        sudo rm -f /etc/systemd/system/livekit-frontend.service
-        log "  留着没动: $FRONTEND_DIR (源码 + node_modules)"
-    fi
-    if [[ "$WANT_AGENT" == true ]]; then
-        sudo systemctl disable --now lk-gemini-agent 2>/dev/null || true
-        sudo rm -f /etc/systemd/system/lk-gemini-agent.service
-        log "  留着没动: $AGENT_DIR (venv + .env)"
-    fi
     if [[ "$WANT_CADDY" == true ]]; then
         sudo rm -f "$CADDY_SITES_DIR/$CADDY_DROPIN_NAME"
         sudo systemctl reload caddy 2>/dev/null || true
         log "  删了站点片段; 主 Caddyfile 的 import 行留着 (目录空了也不影响)"
     fi
     sudo systemctl daemon-reload
-    log "Firestore config/livekit 和 bots/<bot>.livekit 都没动 (用 config-manage.py 改)"
+    log "Firestore config/livekit 和 Secret Manager 里的密钥都没动"
 }
 
 parse_components

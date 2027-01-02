@@ -718,11 +718,13 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 5. **第 9 批（依赖倒置）要不要做、什么时候做**：不做的话，分层基线会长期留着约 20 对已知违规。
 6. **`voice/web/live2d-*`**：搬到 `assets/live2d/web/`，还是一起归档（Live2D 线上 Demo 在 CC Pages，不靠这两个文件）。
    **A4（2027-01-02）先按归档做了**（tag `archive/avatar-20270102` 里取得回来）；要改成搬家就从 tag 取回放进 `assets/live2d/web/`。
-   还剩 `assets/live2d/`（模型资源）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md` 要不要一起归档待定。
-7. **浏览器 `/voice` 的部署工具要不要跟着归档**（A3 之后，2027-01-02）：`scripts/config-manage.py set-livekit`、
+   ~~还剩 `assets/live2d/`（模型资源）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md` 要不要一起归档待定。~~
+   **已定（2027-01-02 Chris 拍板）**：三样一起归档，见第九节 A5。
+7. ~~**浏览器 `/voice` 的部署工具要不要跟着归档**（A3 之后，2027-01-02）：`scripts/config-manage.py set-livekit`、
    `scripts/install-livekit.sh`（`frontend` / `agent` 组件）、`scripts/voice-healthcheck.sh`、`docs/voice-deploy-quickstart.md`、
    `infra/livekit/frontend*`。代码那头已经没有读顶层 `livekit` 配置的了，装出来没人用；但 `install-livekit.sh` 的 `sfu` 组件
-   和 `infra/livekit/` 的 SFU 模板跟 App 的传输是同一套东西，要拆得分清哪些还要。这次没动。
+   和 `infra/livekit/` 的 SFU 模板跟 App 的传输是同一套东西，要拆得分清哪些还要。这次没动。~~
+   **已定（2027-01-02 Chris 拍板）**：归档，SFU 和 App 链路要用的一行不动，见第九节 A5。
 
 ---
 
@@ -741,6 +743,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | A2 Discord 语音 | 完成 | 本行所在提交（`archive(discord-voice): ...`） | sidecar **没拆**（第 8 批未做），就地删 Discord 部分约 3490 行（6026 → 2611），文件名和 logger 名照旧，模块 docstring 改成讲语音线程；共用部分只摘了 6 处 `_get_persistent_source()` 唤醒和两处入队闸门里的 `is_voice_connected()`（闸门只剩 `livekit_out.is_connected()`）。按 4.1 摘 playback 的 discord sink / `ensure_discord_playing`、`BotVoiceClient` 的 `maybe_start` / `enable`·`disable("discord")` / `live_listeners` 的 `"discord"`、`heard_live(discord_connected)`、host 的 `/discordon` `/discordoff`、`livekit_io` 的 Discord 回显。跟 4.1 的出入：`on_bot_speech` 里的 `set_broadcast_reply` 管的是浏览器 `/voice`（`_voice_io`）那条，不是 Discord，留给 A3；`set_feishu_bridge` 共用部分发飞书语音进度卡要用，留着；Discord 文字通道的 `/say` `/leave` 要 PyNaCl，一起归档；`voice-corpus-push.py` 还推飞书 / App 语料，留着。依赖：base.in / base.lock 去掉 PyNaCl、davey、dave.py（临时 venv ＋ `lock-deps.sh`；voice.lock / test.lock 重生成时只有日期和一处与本次无关的 pygments 漂移，没提交）。测试删 10 个 Discord 专用文件，其余按出口收缩改。归档前核查：Firestore 全部 bot `voice_sidecar` 为 false / 没设；本机近 7 天日志无 Discord 语音活动。长期分支 `archive/discord-voice` ＋ tag `archive/discord-voice-20270102` → `a64b940`（本地，待推） |
 | A3 网页通话 | 完成 | 本行所在提交（`archive(web-voice-call): ...`） | 删 `voice/livekit_io.py`（1452 行）、`voice/instant_ack.py`、`voice/web/index.html`；host 去掉 `livekit_config` / `_voice_io` 和起停两段，`on_bot_speech` 去掉 broadcast page，sidecar 去掉 `set_broadcast_reply`（它管的是这条路，不是 Discord）。跟 4.1 的出入：`strip_voice_summary_and_file` 挪到 `ui/tags.py` 而不是 `core/speech.py`（要调 `strip_ui_tags`，core → ui 是分层违规）；`/voice` 命令留一个只回提示的壳（删掉会落进「语音模式」开关）；部署脚本（`set-livekit`、`install-livekit.sh`、`voice-healthcheck.sh`）和 `infra/livekit/` 没动，记第八节。归档前核查：Firestore 没有一个 bot 开顶层 `livekit.enabled`；本机近 7 天日志无 `livekit_io`。tag `archive/web-voice-call-20270102` → `a64b940`（本地，待推） |
 | A4 数字人 | 完成 | 本行所在提交（`archive(avatar): ...`） | 删 `voice/avatar_link.py`（662 行）、`voice/avatar_policy.py`、4 个 `test_avatar_*`；`livekit_out` 去掉 `_sink` / `_set_sink` 和 5 处调用、`attach` / `reset`（`_pump` 恒发本地音轨，跟原来 `_sink is None` 逐行等价）；`test_livekit_out_gate` 删数字人用例；`run.sh` 去掉 source `~/.closecrab-liveavatar`。按第八节第 6 条，`voice/web/live2d-*` 两个前端文件这次跟着归档（没有调用方，`closecrab/voice/web/` 目录随之没了）；`assets/live2d/`、下载脚本、设计文档没动。`playstate.choose_mode(avatar=)` 参数留着（共用接口，不动）。归档前核查：本机近 7 天日志无 `avatar_link`；数字人网关 12-09 起没在跑。tag `archive/avatar-20270102` → `a64b940`（本地，待推） |
+| A5 浏览器语音部署工具 ＋ Live2D | 完成 | 本行所在提交（`archive(web-voice-tools): ...`） | 按第八节第 6、7 条（Chris 2027-01-02 拍板）。删 `assets/live2d/`（25 个文件）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`、`scripts/voice-healthcheck.sh`、`infra/livekit/frontend-env.local.tmpl`、`livekit-frontend.service.tmpl`；`config-manage.py` 删 `set-livekit` 和 `set livekit` 防呆；`install-livekit.sh` 删 `frontend` / `agent` 组件、房间白名单和只给前端用的 5 个旗标（1093 → 699 行），`deploy.sh` 删两个只转发给前端的旗标；`voice-deploy-quickstart.md` 改写成只讲 SFU ＋ 反代。跟第八节的出入：App 签票的 native 共享密钥原来只由 frontend 组件确保，改挂到 `sfu` 组件（规则不变）；`infra/livekit/frontend/` 没删（签票服务照抄的原型，`test_app_chat` 对拍），`infra/livekit/agent/` 和它的 unit 模板没删（App「语音常开」的 Gemini Live 助手，只摘了安装组件）；Caddy 两个模板整份留（gclb-iap 挂 App 的 `/native/*`，direct 回源前端和 SFU 分不开）。SFU、签票、TURN、`infra/lk-hk/` 一行没动。tag `archive/live2d-web-voice-tools-20270102` → `a64b940`（本地，待推） |
 | 7 | 未开始 | | |
 | 8 | 未开始 | | |
 | 9 | 未排期 | | |

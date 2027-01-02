@@ -21,7 +21,7 @@
 > **⚠️ 本文档是 Phase 1 PoC 阶段的部署记录，仅作历史参考。**
 >
 > Phase 2 后 LLM 已并入 bot 进程内（`closecrab/voice/livekit_io.py`），`livekit-agent.service` 不再使用。
-> **一站式部署看** [voice-deploy-quickstart.md](./voice-deploy-quickstart.md)。
+> **SFU ＋ 反代的部署看** [voice-deploy-quickstart.md](./voice-deploy-quickstart.md)（浏览器 `/voice` 那套的部署工具 2027-01-02 已归档，见 [ARCHIVED.md](./ARCHIVED.md)）。
 >
 > 本文档保留是因为：(1) Caddy / livekit-server / frontend 部分的手动步骤仍然有效，是
 > `scripts/install-livekit.sh` 的实现参考；(2) 排查老机器上的 PoC 残留时需要它。

@@ -27,7 +27,7 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
   （或者把分支 rebase 到 revert 之后的 main 上再合）。
 - 2027-01-02 这批的分支和 tag 先只在本地建，审完再推：
   `git push origin archive/zello archive/discord-voice`，
-  `git push origin archive/zello-20270102 archive/discord-voice-20270102 archive/web-voice-call-20270102 archive/avatar-20270102`。
+  `git push origin archive/zello-20270102 archive/discord-voice-20270102 archive/web-voice-call-20270102 archive/avatar-20270102 archive/live2d-web-voice-tools-20270102`。
 
 ---
 
@@ -91,7 +91,7 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 | 移除的文件 | `closecrab/voice/livekit_io.py`、`closecrab/voice/instant_ack.py`、`closecrab/voice/web/index.html` |
 | 改掉的调用点 | `channels/host/channel.py`：构造参数 `livekit_config`、`_voice_io`、启动时起 `LiveKitVoiceIO`（含 HMAC secret 回写 Firestore）和退出时收它；`main.py` 不再传 `livekit_config`（`livekit_enabled` 还算，只喂给 `build_system_prompt` 那个早作废的参数）；`channels/host/app_hooks.on_bot_speech` 里推 broadcast page 的两处；sidecar 的 `set_broadcast_reply` / `_broadcast_reply_in_flight`（`hint_allowed` 少一条「LiveKit broadcast 在播」）；`channels/host/commands.py` 的 `_handle_voice_command`。**`/voice` 命令保留，只回一句「浏览器语音通话已停用，语音请用 CloseCrab App」**：从命令表里删掉的话，`/voice` 会落进 `turn.py` 的「语音模式」开关判断、悄悄切语音模式 |
 | 挪走的 | `strip_voice_summary_and_file`（4 个 a2ui / ask_user / 表情测试在用）从 `livekit_io` 挪到 `closecrab/ui/tags.py`（没放 `core/speech.py`：它要调 `ui.tags.strip_ui_tags`，core 不能依赖 ui，分层检查会挡） |
-| 没动的 | `speech/chirp_stt.py`、`gemini_stt.py`、`gemini_tts.py`（agents SDK 的 STT / TTS 插件，脚本 `voice-corpus-push.py`、`local-stack-voicecheck.py` 还在用）；`bot/tool_voice_phrases.py`（BotCore 的工具提示在用）；`infra/livekit/`（SFU / Next.js 前端 / Gemini Live agent 的安装模板，SFU 还是 App 的传输）；`scripts/config-manage.py set-livekit`、`scripts/install-livekit.sh`、`scripts/voice-healthcheck.sh`、`docs/voice-deploy-quickstart.md`（写的是这套的部署，现在装出来没人用，要不要一起归档见 architecture.md 第八节）；依赖 `livekit-agents`、`livekit-plugins-silero`（`speech/stt.py` 用 Silero 判人声、上面几个插件和数字人还在用） |
+| 没动的 | `speech/chirp_stt.py`、`gemini_stt.py`、`gemini_tts.py`（agents SDK 的 STT / TTS 插件，脚本 `voice-corpus-push.py`、`local-stack-voicecheck.py` 还在用）；`bot/tool_voice_phrases.py`（BotCore 的工具提示在用）；`infra/livekit/`（SFU / Next.js 前端 / Gemini Live agent 的安装模板，SFU 还是 App 的传输）；部署工具（`set-livekit`、`install-livekit.sh` 的 frontend / agent 组件、`voice-healthcheck.sh`、quickstart 的浏览器部分）当时没动，**同日在下面「浏览器语音部署工具 ＋ Live2D 素材」一项归档**；依赖 `livekit-agents`、`livekit-plugins-silero`（`speech/stt.py` 用 Silero 判人声、上面几个插件和数字人还在用） |
 | 恢复时还要做 | 取回三个文件；`HostChannel` 接回 `livekit_config` 参数、启动 / 退出两段和 `_voice_io`，`main.py` 传回去；`on_bot_speech` 接回 broadcast page 两处和 `set_broadcast_reply` 举旗（**必须 try/finally**，漏落旗会把中间播报永久静音）；`/voice` 接回 `_handle_voice_command`；`livekit_io` 里 `strip_voice_summary_and_file` 改成从 `ui.tags` 导入。浏览器端还要把 `infra/livekit/` 的 SFU ＋ 前端装起来并 `config-manage.py set-livekit <bot> --enable` |
 | 依赖的配置 | Firestore `bots/{name}.livekit`（`enabled`、`url`、`api_key`、`frontend_url`、`hmac_secret`、`vertex_*`、`stt_provider`、`stt_phrase_boost`，**都没删**）；Secret Manager `livekit-api-secret` |
 
@@ -107,9 +107,26 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 | 移除提交 | main 上标题为 `archive(avatar): ...` 的那个提交 |
 | 移除的文件 | 上面三组文件；测试 `test_avatar_link`、`test_avatar_policy`、`test_avatar_ready_gate`、`test_avatar_sink_rotation` |
 | 改掉的调用点 | `voice/livekit_out.py`（LiveKit 出声热路径）：`_sink` 全局和 `_set_sink`、`clear()` 里的 `_sink.interrupt()`、`_pump` 里说完一句的 `_sink.end_utterance()` 和「有 sink 就改道」（现在恒发本地音轨，跟原来 `_sink is None` 时逐行等价）、断线 / 卡死时的 `_set_sink(None)`、`local_ready` 里 `choose_mode(avatar=_sink is not None)`（不传 ＝ 默认 False，跟原来一样）、`_session` 里的 `avatar_link.attach(...)` 和收尾的 `avatar_link.reset()`；`scripts/app-livekit-e2e.py` 里桩掉 `attach` 那行；`run.sh` 里 source `~/.closecrab-liveavatar` 那段（只导出数字人网关的环境变量）；`tests/test_livekit_out_gate.py` 的数字人用例 |
-| 没动的 | `playback/playstate.choose_mode` 的 `avatar` 参数（共用播放状态接口，动得越少越好；没人传了，恒 False）；token 里的 `can_update_own_metadata`（最早为 `cc.avatar.state` 开，现在 `cc.bot.state` / `cc.status` 也靠它）；外部契约包 `closecrab_avatar`、网关 / 模型仓库（另外的仓库，stack-overview 里已标归档）；`assets/live2d/`（模型资源）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`（设计文档，注明了文件去向）——这三样要不要一起归档见 architecture.md 第八节第 6 条 |
+| 没动的 | `playback/playstate.choose_mode` 的 `avatar` 参数（共用播放状态接口，动得越少越好；没人传了，恒 False）；token 里的 `can_update_own_metadata`（最早为 `cc.avatar.state` 开，现在 `cc.bot.state` / `cc.status` 也靠它）；外部契约包 `closecrab_avatar`、网关 / 模型仓库（另外的仓库，stack-overview 里已标归档）；`assets/live2d/`（模型资源）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`（设计文档）当时没动，**同日在下面「浏览器语音部署工具 ＋ Live2D 素材」一项归档** |
 | 恢复时还要做 | 取回 `avatar_link.py`、`avatar_policy.py` 和四个测试；`livekit_out` 接回 `from . import avatar_link`、`_sink` / `_set_sink`、`clear` / `_pump` / 断线三处、`local_ready` 的 `avatar=`、`_session` 里的 `attach` / `reset`（照 tag 里的 `livekit_out.py` 对着改，改动都在这几个函数里）；`run.sh` 接回 source 那段；机器上装契约包 `closecrab_avatar`、配 `~/.closecrab-liveavatar`（`LIVEAVATAR_GATEWAY_URL` / `LIVEAVATAR_KEY_ID` / `LIVEAVATAR_SECRET`）；网关和 GPU worker 起起来。Live2D 文件直接取回即可，没有调用方 |
 | 依赖的配置 | 环境变量 `LIVEAVATAR_*`（`~/.closecrab-liveavatar`）；App 写的房间属性（数字人开关）；`config/livekit` 的 url / api_key 和 Secret Manager `livekit-api-secret`（给数字人签 token） |
+
+---
+
+## 浏览器语音部署工具 ＋ Live2D 素材
+
+| 项 | 内容 |
+|---|---|
+| 是什么 | 上面「浏览器 `/voice` 语音通话」和「数字人」两项归档后留下的**部署工具和素材**：`scripts/config-manage.py set-livekit`（写 `bots/{name}.livekit`：url / api_key / `frontend_url` / `enabled` / vertex / `stt_provider` / `stt_phrase_boost`，并保留 `hmac_secret`），连同 `set livekit` 整体覆盖的防呆（理由是保护 `hmac_secret`）；`scripts/install-livekit.sh` 的 `frontend`（clone `agent-starter-react` ＋ 盖 `infra/livekit/frontend/` 补丁 ＋ `.env.local` ＋ unit）和 `agent`（Gemini Live agent 的 venv ＋ `agent.py` ＋ personas ＋ `.env` ＋ unit）两个组件；`scripts/voice-healthcheck.sh`（查 livekit-frontend、`:3000`、HMAC key 文件、`livekit.enabled` 的 bot）；`docs/voice-deploy-quickstart.md` 里「从零部署带 `/voice` 的飞书 bot」那部分；`assets/live2d/`（Natori 模型资源，25 个文件）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md` |
+| 为什么归档 | 代码那头已经没有读顶层 `bots/{name}.livekit` 的了（A3 之后只剩 `main.py` 算一个早作废的 `livekit_enabled` 传给 `build_system_prompt`），`set-livekit` 写进去没人读；`livekit-frontend` 和 `lk-gemini-agent` 两个服务 2026-12-09 起 disable，App 取票改由签票服务（`infra/native-token/`）提供；Live2D 没有调用方（网页文件 A4 已归档，线上 Demo 在 CC Pages，不靠仓库里这份）。Chris 2027-01-02 拍板归档 |
+| tag | `archive/live2d-web-voice-tools-20270102` → `a64b940`（移除前的 main，只打 tag，不留长期分支；本地，待推） |
+| 移除提交 | 标题为 `archive(web-voice-tools): ...` 的那个提交 |
+| 移除的文件 | `assets/live2d/`、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`、`scripts/voice-healthcheck.sh`、`infra/livekit/frontend-env.local.tmpl`、`infra/livekit/livekit-frontend.service.tmpl` |
+| 改掉的 | `scripts/config-manage.py`：删 `set-livekit` 子命令和 `cmd_set` 里 `set livekit` 的防呆；`scripts/install-livekit.sh`：删 `frontend` / `agent` 组件（安装、刷新、轮换、体检、卸载五处）、`need_keys`、房间白名单（`--allowed-rooms` 和回写 `config/livekit.allowed_rooms`），以及只给前端用的旗标 `--public-wss-url` `--agent-name` `--admin-url` `--native-wss-url` `--allow-insecure-token`，传 `--component frontend` / `agent` 直接报「已归档」；`deploy.sh`：删 `--voice-public-wss-url` `--voice-allowed-rooms`，帮助和示例改成 `sfu,caddy`；`docs/voice-deploy-quickstart.md` 改写成只讲 SFU ＋ 反代；README / README.en / `infra/livekit/README.md` 的装法段落跟着改 |
+| 挪了位置的 | App 签票用的 native 共享密钥（Secret Manager `livekit-native-secret`）原来由 frontend 组件确保（没有就生成、有就复用、`--rotate-native-secret` 才换），**改挂到 `sfu` 组件上**，三条规则不变；`--rotate-native-secret` 不带 `sfu` 组件时报错 |
+| 没动的（App 链路 / 分不清的先留） | `install-livekit.sh` 的 `sfu` / `caddy` 组件和 `--rotate-keys`、`--check`、`--uninstall`；Caddy 两个模板（gclb-iap 那份挂着 App 的 `/native/*` 路由；direct 那份同时回源前端和 SFU，分不开，整份留）和 `--frontend-domain` / `--frontend-upstream`（是 Caddy 站点名和回源地址，名字像前端）；`infra/lk-hk/`、`infra/native-token/`、LiveKit 服务器模板；**`infra/livekit/frontend/`**（token / rooms 路由和 `lib/native-auth.ts` 是签票服务逐项照抄的原型，`tests/test_app_chat.py` 对拍它的 identity 规则）；**`infra/livekit/agent/`、`lk-gemini-agent.service.tmpl`、`lk-gemini-agent.service.d/`**（Gemini Live 助手，App「语音常开」接的就是它，12-09 起停着、本体另有仓库 `~/lk-gemini-agent`；只摘了安装脚本里装它的组件）；`scripts/cleanup-livekit-poc.sh`；`main.py` / `infra/config_store.py` 里透传 `bots/{name}.livekit` 的代码（`livekit_enabled` 参数删不删见 architecture.md 第八节第 4 条）；`requirements/voice.*` |
+| 恢复时还要做 | 最省事是 revert 移除提交。按文件恢复：从 tag 取回上面的文件，`install-livekit.sh` 和 `config-manage.py` 直接整份取 tag 里的版本（改动都是删段落，tag 里那份就是完整的旧版，但 native 密钥会回到只由 frontend 组件确保），`deploy.sh` 接回两个旗标的转发。浏览器 `/voice` 本身还要先按上面那项恢复 `livekit_io` |
+| 依赖的配置 | Firestore `bots/{name}.livekit`（**都没删**，无人读）、`config/livekit.allowed_rooms`（签票服务 12-12 起按房间登记表推名单，只在一次都没读成功时用 env 里的 `ALLOWED_ROOMS` 兜底，不读这个字段）；agent 组件要 `GEMINI_API_KEY`（Developer API） |
 
 ---
 

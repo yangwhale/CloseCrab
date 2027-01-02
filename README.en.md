@@ -55,7 +55,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 | **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback chain |
 | **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot-to-bot real-time messaging (Firestore `on_snapshot`) |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | Single-instance daemon on a 30 s tick; scheduled jobs and long-run watchers share one timeline |
-| **Voice install** | `scripts/install-livekit.sh` | LiveKit SFU + frontend + Gemini Live agent + Caddy, installed per component |
+| **Voice install** | `scripts/install-livekit.sh` | LiveKit SFU + Caddy, installed per component |
 
 ---
 
@@ -152,39 +152,34 @@ Live and replay collapsed into the same path too: while TTS is still generating,
 
 ### Installing the LiveKit voice stack
 
-The LiveKit voice stack is four components, and they **can live on different machines**, so the installer installs per component (it used to serve the browser `/voice` call, archived on 2027-01-02; the SFU is still the App's transport):
+The SFU is the App's transport. The installer works per component, and only two are left (the browser `/voice` stack's `frontend` / `agent` components were archived on 2027-01-02, see [docs/ARCHIVED.md](docs/ARCHIVED.md)):
 
 | Component | What it is |
 |---|---|
 | `sfu` | livekit-server itself + `/etc/livekit/config.yaml` + systemd unit |
-| `frontend` | Next.js frontend + systemd unit |
-| `agent` | The Gemini Live agent (the one that answers the call) + systemd unit |
 | `caddy` | Reverse-proxy site fragment (**a drop-in — it does not overwrite the main Caddyfile**) |
 
-```bash
-# On the frontend machine: frontend + reverse proxy only, SFU points at another box
-./deploy.sh --voice --voice-component frontend,caddy \
-    --voice-frontend-domain voice.example.com \
-    --voice-sfu-url ws://10.0.0.1:7880
+> The production SFU and the App token service run on a dedicated LiveKit machine and are installed there with [infra/lk-hk/install.sh](infra/lk-hk/install.sh) (see [infra/lk-hk/README.md](infra/lk-hk/README.md)); the path below is for self-hosted setups.
 
-# The installer has a dozen more flags; deploy.sh does not mirror them one by one —
-# pass them through verbatim via the escape hatch
+```bash
+# SFU + reverse proxy
+./deploy.sh --voice --voice-component sfu,caddy \
+    --voice-frontend-domain voice.example.com
+
+# deploy.sh does not mirror every installer flag — pass the rest through the escape hatch
 ./deploy.sh --voice --voice-component caddy \
-    --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880 \
-    --voice-arg --allow-insecure-token
+    --voice-frontend-domain voice.example.com \
+    --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880
 
 # Health check / re-render configs only / rotate keys — none of these touch binaries
 scripts/install-livekit.sh --check
-scripts/install-livekit.sh --component frontend --refresh-templates
+scripts/install-livekit.sh --component sfu --refresh-templates
+scripts/install-livekit.sh --component sfu --rotate-keys
 ```
 
-**Three places where a mistake fails silently:**
+**Caddy uses a drop-in fragment.** Two site blocks for the same address make Caddy refuse to load **the entire config**, taking every site on that machine down with it. So if the main Caddyfile already has a site with that name the script refuses by default; `--force-caddy` overrides.
 
-- **The room name is the bot name**, and it spans three processes — the frontend takes `?room=`, checks it against the `--allowed-rooms` whitelist and signs the token; the agent reads `personas/<room>.md` under the same name to pick persona and voice. A mismatch raises nothing: **every bot just answers with the default persona**, and all three logs stay green.
-- **`--agent-name` must be left empty** (the Gemini Live agent registers anonymously and relies on automatic dispatch). Give it a name and it becomes explicit dispatch; when the two sides disagree the browser spins forever and **neither side logs an error**.
-- **Caddy uses a drop-in fragment.** Two site blocks for the same address make Caddy refuse to load **the entire config**, taking every site on that machine down with it. So if the main Caddyfile already has a site with that name the script refuses by default; `--force-caddy` overrides.
-
-Details in [infra/livekit/README.md](infra/livekit/README.md); a full walkthrough in [docs/voice-deploy-quickstart.md](docs/voice-deploy-quickstart.md).
+Details in [infra/livekit/README.md](infra/livekit/README.md); maintenance commands in [docs/voice-deploy-quickstart.md](docs/voice-deploy-quickstart.md).
 
 ---
 
@@ -311,21 +306,6 @@ scripts/boot-autostart.sh [--check]
 ```
 
 Order: fill in cron's minimal environment → wait for DNS → gcsfuse → OpenClaw Gateway → `launcher.sh start all`. **The cron-daemon is not started here** — the first bot's run.sh brings it up, so it inherits the same PATH the bots have.
-
-### Adding voice calling (incremental)
-
-```bash
-# Install the voice stack per component (they may live on different machines)
-./deploy.sh --voice --voice-component frontend,caddy \
-    --voice-frontend-domain voice.example.com \
-    --voice-sfu-url ws://10.0.0.1:7880
-
-# Configure voice credentials for a specific bot
-python3 scripts/config-manage.py set-livekit <bot> --auto-detect \
-    --frontend-url https://voice.example.com --enable
-```
-
-Full component breakdown in [Installing the LiveKit voice stack](#installing-the-livekit-voice-stack).
 
 ---
 
@@ -598,8 +578,8 @@ scripts/send-to-discord.sh --channel <id> "<msg>"
 | [Kilo Worker design](docs/kilo-worker-design.md) | HTTP SSE, part.delta + emitted_len invariant |
 | [Kilo optimization notes](docs/kilo-worker-optimization.md) | Streaming chunk threshold, partial flush tuning |
 | [DSH Worker deploy](docs/dsh-worker-deploy.md) | DeepSeek Harness + the LiteLLM gateway requirement, and the two counter-intuitive rules of profile patches |
-| [LiveKit voice stack](infra/livekit/README.md) | Per-component deployment across machines, the room-name contract, the Caddy drop-in |
-| [Voice deploy quickstart](docs/voice-deploy-quickstart.md) | Getting STT/TTS and the voice lanes running |
+| [LiveKit voice stack](infra/livekit/README.md) | Installing the SFU + Caddy drop-in, the room-name contract (the web frontend / Gemini Live agent parts are archived) |
+| [SFU deploy quickstart](docs/voice-deploy-quickstart.md) | Installing and maintaining a self-hosted LiveKit SFU + reverse proxy |
 | [GBrain integration](docs/gbrain-integration.md) | PGLite memory bank + OAuth MCP + per-bot deployment (optional) |
 | [Blog: Hybrid Agent Runtimes](https://blog.higcp.com/2026/05/17/hybrid-agent-runtimes/) | Design philosophy: how agent runtimes absorb each other's capabilities |
 

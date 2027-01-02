@@ -23,7 +23,7 @@
 #                            # 需配合 --voice-component (装哪几个组件)
 #
 # 组合示例:
-#   ./deploy.sh --bot --voice --voice-component frontend,agent
+#   ./deploy.sh --bot --voice --voice-component sfu,caddy --voice-frontend-domain live.example.com
 #
 # 前提: Claude Code CLI 已安装 (curl -fsSL https://claude.ai/install.sh | bash)
 
@@ -72,14 +72,12 @@ VOICE_CADDY_MODE=""
 VOICE_FRONTEND_DOMAIN=""
 VOICE_SIGNALING_DOMAIN=""
 VOICE_ADMIN_EMAIL=""
-VOICE_PUBLIC_WSS_URL=""
-VOICE_ALLOWED_ROOMS=""
 VOICE_FRONTEND_UPSTREAM=""
 VOICE_SFU_URL=""
 # 上面那几个是常用的, 给个好记的名字。**但不要把安装脚本的旗标在这里逐条抄一遍**
 # —— 它每长一个新开关, 这里就得跟着改一次, 漏一次就变成「那个参数 deploy.sh
 # 传不了」。剩下的一律走这个逃生口, 原样透传:
-#   --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880 --voice-arg --allow-insecure-token
+#   --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880 --voice-arg --force-caddy
 VOICE_EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -94,8 +92,6 @@ while [[ $# -gt 0 ]]; do
         --voice-frontend-domain)  VOICE_FRONTEND_DOMAIN="$2"; shift 2 ;;
         --voice-signaling-domain) VOICE_SIGNALING_DOMAIN="$2"; shift 2 ;;
         --voice-email)            VOICE_ADMIN_EMAIL="$2"; shift 2 ;;
-        --voice-public-wss-url)   VOICE_PUBLIC_WSS_URL="$2"; shift 2 ;;
-        --voice-allowed-rooms)    VOICE_ALLOWED_ROOMS="$2"; shift 2 ;;
         --voice-frontend-upstream) VOICE_FRONTEND_UPSTREAM="$2"; shift 2 ;;
         --voice-sfu-url)          VOICE_SFU_URL="$2"; shift 2 ;;
         --voice-arg)              VOICE_EXTRA_ARGS+=("$2"); shift 2 ;;
@@ -112,40 +108,29 @@ Voice IO (LiveKit) 选项 (任何 mode 都可叠加):
   --voice                          启用 voice 安装 (Python 依赖 + LiveKit infra)
   --voice-component LIST           **必填**。装哪几个组件, 逗号分隔:
                                      sfu       livekit-server (SFU 那台)
-                                     frontend  Next.js 网页入口
-                                     agent     Gemini Live agent
                                      caddy     反代站点片段
-                                   这几样通常**不在同一台机器上**, 所以没有默认值 ——
+                                   (frontend / agent 2027-01-02 已归档, 见 docs/ARCHIVED.md)
+                                   SFU 跟 bot 通常**不在同一台机器上**, 所以没有默认值 ——
                                    猜一个默认等于在别人的机器上装别人的东西。
   --voice-caddy-mode MODE          gclb-iap (默认, 现行生产) | direct
   --voice-frontend-domain DOMAIN   对外域名 (装 caddy 时要)
   --voice-signaling-domain DOMAIN  独立 signaling 域名 (只有 direct 模式要)
   --voice-email EMAIL              Let's Encrypt 邮箱 (只有 direct 模式要)
-  --voice-public-wss-url URL       浏览器侧 signaling URL (gclb-iap 下是 wss://<域名>/lk)
-  --voice-allowed-rooms LIST       网页入口的房间白名单 (== bot 名)
-                                   会写回 Firestore config/livekit.allowed_rooms；不传则沿用那里的
-  --voice-frontend-upstream H:P    Caddy 回源前端的地址。**跨机时必须给** ——
-                                   反代跟前端常常不在一台机器上
-  --voice-sfu-url ws://H:P         frontend/agent 连 SFU 的内网地址
-                                   (不给就用 Firestore config/livekit.url)
+  --voice-frontend-upstream H:P    direct 模式下 Caddy 回源前端的地址
+  --voice-sfu-url ws://H:P         SFU 的内网 ws 地址, 写进 Firestore config/livekit.url
+                                   (不给就保留那里已有的)
 
   --voice-arg TOKEN                原样透传给 install-livekit.sh 的逃生口, 可重复。
                                    上面没列出的开关都走这里, 带值的写两次:
                                      --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880
-                                     --voice-arg --allow-insecure-token
+                                     --voice-arg --force-caddy
 
   完整旗标见 scripts/install-livekit.sh --help。上面只是常用的几个 ——
   **参数齐不齐由那个脚本判断**, deploy.sh 不重复一遍。
 
-示例 (bot 机器: 网页入口 + Gemini Live agent):
-  ./deploy.sh --voice --voice-component frontend,agent \
-      --voice-public-wss-url wss://live.example.com/lk \
-      --voice-allowed-rooms  bunny,jarvis
-
 示例 (SFU 机器: 服务端 + 反代片段):
   ./deploy.sh --voice --voice-component sfu,caddy \
-      --voice-frontend-domain live.example.com \
-      --voice-frontend-upstream 10.0.0.5:3000
+      --voice-frontend-domain live.example.com
 HELP
             exit 0
             ;;
@@ -1584,7 +1569,7 @@ print(f"  可用 channels: {ok}")
 }
 
 # ====================================================================
-# install_voice — 安装 LiveKit voice infra (server + frontend + caddy)
+# install_voice — 安装 LiveKit voice infra (SFU + caddy)
 # ====================================================================
 
 install_voice() {
@@ -1594,9 +1579,9 @@ install_voice() {
     # 第二份 —— 抄第二份就会出现「deploy.sh 说缺参数, 直接跑安装脚本却好好的」。
     if [[ -z "$VOICE_COMPONENT" ]]; then
         echo "  ERROR: --voice 必须配合 --voice-component <list>"
-        echo "    sfu / frontend / agent / caddy, 逗号分隔"
-        echo "  这几样通常不在同一台机器上, 所以没有默认值。例如:"
-        echo "    ./deploy.sh --voice --voice-component frontend,agent"
+        echo "    sfu / caddy, 逗号分隔"
+        echo "  SFU 跟 bot 通常不在同一台机器上, 所以没有默认值。例如:"
+        echo "    ./deploy.sh --voice --voice-component sfu,caddy --voice-frontend-domain live.example.com"
         exit 1
     fi
 
@@ -1605,8 +1590,6 @@ install_voice() {
     [[ -z "$VOICE_FRONTEND_DOMAIN"   ]] || args+=(--frontend-domain   "$VOICE_FRONTEND_DOMAIN")
     [[ -z "$VOICE_SIGNALING_DOMAIN"  ]] || args+=(--signaling-domain  "$VOICE_SIGNALING_DOMAIN")
     [[ -z "$VOICE_ADMIN_EMAIL"       ]] || args+=(--admin-email       "$VOICE_ADMIN_EMAIL")
-    [[ -z "$VOICE_PUBLIC_WSS_URL"    ]] || args+=(--public-wss-url    "$VOICE_PUBLIC_WSS_URL")
-    [[ -z "$VOICE_ALLOWED_ROOMS"     ]] || args+=(--allowed-rooms     "$VOICE_ALLOWED_ROOMS")
     [[ -z "$VOICE_FRONTEND_UPSTREAM" ]] || args+=(--frontend-upstream "$VOICE_FRONTEND_UPSTREAM")
     [[ -z "$VOICE_SFU_URL"           ]] || args+=(--sfu-url           "$VOICE_SFU_URL")
     # 逃生口里的东西原样追加, 不解析不校验 —— 由安装脚本自己判。
