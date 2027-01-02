@@ -31,7 +31,7 @@ Kilo Code、DeepSeek Harness……），自己只负责「消息怎么进来、�
 | 🎙️ | **语音进、语音出** | 聊天平台里发语音消息会先转写再交给 agent，回复可附带语音；App 里走 LiveKit 实时音频 |
 | 🤝 | **多个 bot 协作** | Leader / Teammate 角色，群里 @ 派活；bot 之间走 Firestore 收件箱实时投递；多阶段任务协议把「中间进度」和「最终交接」分开，不白烧 token |
 | ⏰ | **定时和盯梢** | `cron-tool` 到点叫醒某个 bot；`watch-task` 定期派一个小模型去看长跑任务，没变化就不出声，有进展才汇报，跑完自动交接 |
-| 🔄 | **7 种 worker 可换** | `claude` `gemini` `agy` `jetski` `openclaw` `kilo` `dsh` —— 改一条配置、重启 bot 就换了「大脑」，通道、身份、团队角色不变 |
+| 🔄 | **6 种 worker 可换** | `claude` `gemini` `agy` `openclaw` `kilo` `dsh` —— 改一条配置、重启 bot 就换了「大脑」，通道、身份、团队角色不变 |
 
 每一项的细节和截图见 **[功能展示](docs/features.md)**。
 
@@ -78,7 +78,7 @@ flowchart LR
 
 - **一个 bot 一个进程**，由 `run.sh` 按退出码决定要不要重启（`/restart` 走 42、配置错误走 1 不重启……，见 [退出码](docs/quick-start.md#退出码)）。
 - **配置全在 Firestore**：机器上的 `.env` 只有 `FIRESTORE_PROJECT` 和 `FIRESTORE_DATABASE` 两行，平台凭据、模型、白名单、团队角色都在 `bots/{name}` 文档里，用 `scripts/config-manage.py` 改。
-- **worker 是可插拔的**：Claude Code 走 Unix socketpair 上的 stream-JSON；Gemini CLI / agy / jetski / OpenClaw 走 ACP（JSON-RPC over NDJSON）；Kilo 走 HTTP + SSE；DeepSeek Harness 走 stdio JSON-RPC。
+- **worker 是可插拔的**：Claude Code 走 Unix socketpair 上的 stream-JSON；Gemini CLI / agy / OpenClaw 走 ACP（JSON-RPC over NDJSON）；Kilo 走 HTTP + SSE；DeepSeek Harness 走 stdio JSON-RPC。
 - 代码结构、分层和搬家计划见 [docs/architecture.md](docs/architecture.md)。
 
 ---
@@ -103,7 +103,7 @@ scripts/launcher.sh start mybot
 
 ## 优点
 
-- **不造 agent，只接 agent。** 直接驱动官方 CLI，skill / MCP / 插件零适配；同一套通道、团队、定时能力在 7 种 worker 上通用。
+- **不造 agent，只接 agent。** 直接驱动官方 CLI，skill / MCP / 插件零适配；同一套通道、团队、定时能力在 6 种 worker 上通用。
 - **为「一直开着」设计。** 进程看护和退出码约定、开机自启（Linux `@reboot` / macOS LaunchAgent）、启动时读不到 Firestore 会退避重试、部署后有体检脚本。
 - **省 token 是一等需求。** 只通知不推理的消息不触发 turn；盯梢用小模型探针，没变化就静默；多阶段任务只有最后一步才让主 bot 推理一次。
 - **一处改配置，多机多 bot 生效。** Firestore 当控制面，不用挨台机器 ssh 改文件；`/status`、`session-status.py`、`prompt-audit.py` 能看到每个 bot 的模型、用量和冷启动 token 账。

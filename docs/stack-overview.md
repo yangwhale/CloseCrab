@@ -57,7 +57,7 @@
 | 功能 | 在哪 | 备注 |
 |---|---|---|
 | 多平台聊天 bot | CloseCrab | 飞书 / Lark、Discord 文字、钉钉、web；每个 bot 一个 active 通道 |
-| 7 种 worker | CloseCrab | claude / gemini / agy / jetski / openclaw / kilo / dsh，按 `worker_type` 切，重启生效 |
+| 6 种 worker | CloseCrab | claude / gemini / agy / openclaw / kilo / dsh，按 `worker_type` 切，重启生效 |
 | Bot 间协作 | CloseCrab | Firestore 收件箱 ＋ 多阶段任务协议 ＋ 汇报经理 |
 | 定时与盯梢 | CloseCrab | `cron-tool.py` / `watch-task.py`，共用一条 timeline |
 | 语音输入（STT） | CloseCrab | 聊天平台的语音消息、App 的按住说话 |

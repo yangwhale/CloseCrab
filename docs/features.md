@@ -8,7 +8,7 @@ CloseCrab 能做的事，按「用的人能感觉到什么」来排。每一节�
 - [3. iPhone 和 Mac 上的 App](#3-iphone-和-mac-上的-app)
 - [4. 多个 bot 协作](#4-多个-bot-协作)
 - [5. 定时任务和盯梢](#5-定时任务和盯梢)
-- [6. 7 种 worker，随时换大脑](#6-7-种-worker随时换大脑)
+- [6. 6 种 worker，随时换大脑](#6-6-种-worker随时换大脑)
 - [7. 记忆与会话](#7-记忆与会话)
 - [8. Skills 和 MCP](#8-skills-和-mcp)
 - [9. 运维：一直开着](#9-运维一直开着)
@@ -196,7 +196,7 @@ python3 scripts/watch-task.py stop train-run
 
 ---
 
-## 6. 7 种 worker，随时换大脑
+## 6. 6 种 worker，随时换大脑
 
 worker 是 CloseCrab 和 Agent CLI 之间的那层适配。通道、身份、团队、定时这些能力对所有 worker 通用。
 
@@ -205,7 +205,6 @@ worker 是 CloseCrab 和 Agent CLI 之间的那层适配。通道、身份、团
 | `claude`（默认） | [Claude Code](https://github.com/anthropics/claude-code) | Unix socketpair 上的 stream-JSON | 功能最全；默认经 Vertex AI 调 Claude |
 | `gemini` | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | ACP（JSON-RPC over NDJSON） | 需要 `GEMINI_API_KEY` |
 | `agy` | Antigravity CLI | ACP | 本地一键版默认用它 |
-| `jetski` | 与 `agy` 同协议的另一发行版 | ACP | 二进制由环境变量 `JETSKI_BIN` 指定，本仓库不提供 |
 | `openclaw` | OpenClaw | ACP，连本机 OpenClaw Gateway | 见 [OpenClaw 部署](openclaw-deploy-quickstart.md) |
 | `kilo` | Kilo Code CLI（`kilo serve`） | HTTP + SSE | 见 [Kilo 设计](kilo-worker-design.md) |
 | `dsh` | DeepSeek Harness | stdio 上的 JSON-RPC | 模型经 LiteLLM 网关，需要 `LITELLM_KEY`，见 [部署](dsh-worker-deploy.md) |
@@ -226,7 +225,7 @@ python3 scripts/config-manage.py set-model mybot claude-opus-5   # 按预设换�
 ## 7. 记忆与会话
 
 - **会话**：每个用户一个会话，`/sessions` 切换历史会话，`/end` 结束当前会话。bot 重启后会话能续上（取决于 worker 是否支持恢复）。
-- **长期记忆**：Claude Code 的 auto memory（`MEMORY.md` 加分主题文件）每次对话自动注入；对 Gemini CLI / OpenClaw / agy / jetski 这几种 worker，CloseCrab 启动时把 `MEMORY.md` 拼进它们的 system prompt。
+- **长期记忆**：Claude Code 的 auto memory（`MEMORY.md` 加分主题文件）每次对话自动注入；对 Gemini CLI / OpenClaw / agy 这几种 worker，CloseCrab 启动时把 `MEMORY.md` 拼进它们的 system prompt。
 - **历史召回**：每个 bot 在本地维护一份 SQLite FTS5 全文索引，消息够长时自动检索相关的历史片段附在 prompt 前面（不额外调用模型）。
 - **对话日志**：每一轮都写进 Firestore `bots/{name}/logs`，含用时、用量、worker、完整回复和过程轨迹，`scripts/session-status.py <bot>` 可以按天汇总。
 
@@ -288,7 +287,6 @@ python3 scripts/config-manage.py create webbot --channel web --web-port 8800
 |---|---|---|
 | 入站防抖 | 连发几条消息会合并成一轮（bot 会先「等一下」），省 token | `closecrab/channels/host/debouncer.py` |
 | 历史召回 | 见第 7 节，会往 prompt 前面加一段历史片段 | `closecrab/infra/session_recall.py` |
-| 拒答兜底 | Claude worker 收到 Vertex 的 Usage Policy 拒答时，先尝试用已经流出来的那部分回复；不够再用 SDK 以另一个模型（默认 `claude-opus-4-6@default`，环境变量 `USAGE_POLICY_FALLBACK_MODEL` 可改）**不带工具**地重发一次。所以偶尔你拿到的回复不是配置里那个模型出的，日志里有记录 | `closecrab/bot/usage_policy_fallback.py` |
 | 启动时 prompt 体检 | 每次启动在后台跑一次 `prompt-audit.py`，把冷启动 token 分项写进 `bot.log` | `closecrab/main.py` |
 | 权限模式 | Claude Code 以跳过权限确认的方式启动（root 下除外），`/mode` 可以临时收紧 | `closecrab/workers/claude_code.py` |
 

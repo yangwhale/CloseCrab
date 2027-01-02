@@ -33,7 +33,7 @@ Every upstream skill, MCP server and plugin works as-is, and CLI upgrades arrive
 | 🎙️ | **Voice in, voice out** | Voice messages on chat platforms are transcribed before reaching the agent, and replies can come back as voice; the app uses LiveKit real-time audio |
 | 🤝 | **Bots working together** | Leader / Teammate roles and @-mention dispatch in a team group; bot-to-bot messages through a Firestore inbox with real-time delivery; a multi-phase task protocol that separates progress updates from the final hand-off, so you don't pay for extra turns |
 | ⏰ | **Schedules and watchers** | `cron-tool` wakes a bot at a given time; `watch-task` periodically sends a small model to check a long-running job — silent when nothing changed, reports on progress, hands off when done |
-| 🔄 | **7 swappable workers** | `claude` `gemini` `agy` `jetski` `openclaw` `kilo` `dsh` — change one config field and restart to swap the "brain"; channels, identity and team role stay the same |
+| 🔄 | **6 swappable workers** | `claude` `gemini` `agy` `openclaw` `kilo` `dsh` — change one config field and restart to swap the "brain"; channels, identity and team role stay the same |
 
 ---
 
@@ -78,7 +78,7 @@ flowchart LR
 
 - **One process per bot**, restarted by `run.sh` according to the exit code (42 = `/restart`, 1 = config error, no restart, …).
 - **All config lives in Firestore.** The local `.env` holds only `FIRESTORE_PROJECT` and `FIRESTORE_DATABASE`; platform credentials, model, allowlist and team role live in the `bots/{name}` document, edited with `scripts/config-manage.py`.
-- **Pluggable workers.** Claude Code over stream-JSON on a Unix socketpair; Gemini CLI / agy / jetski / OpenClaw over ACP (JSON-RPC over NDJSON); Kilo over HTTP + SSE; DeepSeek Harness over stdio JSON-RPC.
+- **Pluggable workers.** Claude Code over stream-JSON on a Unix socketpair; Gemini CLI / agy / OpenClaw over ACP (JSON-RPC over NDJSON); Kilo over HTTP + SSE; DeepSeek Harness over stdio JSON-RPC.
 
 ---
 
@@ -102,7 +102,7 @@ To try the app on a Mac without cloud Firestore, see the [local one-command stac
 
 ## Strengths
 
-- **Wraps agents instead of rebuilding them.** Official CLIs, zero adaptation for skills / MCP / plugins; channels, teams and schedules work across all 7 workers.
+- **Wraps agents instead of rebuilding them.** Official CLIs, zero adaptation for skills / MCP / plugins; channels, teams and schedules work across all 6 workers.
 - **Built to stay on.** Process supervision with exit-code rules, start on boot (Linux `@reboot` / macOS LaunchAgent), back-off when Firestore is briefly unreachable at startup, a post-deploy smoke test.
 - **Token cost is a first-class concern.** Notify-only messages never trigger a turn; watchers use a small model and stay silent when nothing changed; multi-phase tasks make the main bot reason only once, at the end.
 - **One control plane for many bots on many machines.** No ssh-ing around to edit files; `/status`, `session-status.py` and `prompt-audit.py` show each bot's model, usage and cold-start token budget.
