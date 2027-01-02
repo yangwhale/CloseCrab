@@ -526,6 +526,372 @@ LiveKit 和 App 全靠它；后半才是 Discord 语音专用。符号级分配�
 它只是兜底调一次）；`load_feishu_style`、`_send_long`、`_create_feishu_card_envelope`（确实是讲飞书平台的）；
 进程内的通道标记 `"feishu"`（channels.md 定过）；`BotVoiceClient`；`dsh_worker.py`。
 
+### 3.5 第 9 批：依赖倒置设计
+
+> 状态：**设计稿（2027-01-02），待 Chris 审，代码没动。** 行号以 main `4efca79` 为准。
+> 范围：R9～R13（第 7、8 批显形的 24 条分层违规、15 个模块对），外加同层的小环 `app.chat_shadow ⇄ app.files`（下文叫 C2）。
+
+#### 3.5.1 目标和验收口径
+
+- `python3 scripts/arch-deps.py layers` 裸跑 **0 条**；`cycles` 的 top 和 top+lazy 两份都是 **0 组**。
+  `docs/architecture-baseline.txt` 删到只剩文件头注释。
+- **行为逐条不变**：RPC 名、topic、参与者属性、磁盘路径、logger 名不变；每个调用在哪条线程上跑、先后顺序如何，也都不变。
+  这一批只改「谁认识谁」，不改「做什么」。
+- 做完以后 `livekit/`、`playback/` 两个包**不再出现 `closecrab.app` 和 `closecrab.bot`**，包括字符串形式的模块名。
+  不装 App 也能单独 import 它们、单独测。App 接到下层的地方只剩 `app/wiring.py` 这一个文件，由 `main.py` 调一次。
+- 用模拟核对过（把下表要消掉的边从 `arch-deps` 的依赖图里删掉，再重算强连通分量）：删掉 24 条违规边 ＋ C2 的一条边以后，两组环都没了，也不会冒出新环。
+  新加的边全是向下的：`main → app.wiring`，`app.wiring → livekit / playback / app.*`，`playback.* → playback.device_sync / playback.unsynth`，
+  `app.chat_shadow / app.files → core.attach_markers`。
+
+#### 3.5.2 逐条清单：谁引用谁、为什么
+
+每一行都对照源码核对过。L 是 `arch-deps` 报的行号，「用途」写的是这一行 import 进来以后实际调了什么。
+
+**R9：房间连接替 App 装配（`livekit.room`，10 条 / 8 对）**
+
+| # | 边 | 写法 / 行 | 用途 |
+|---|---|---|---|
+| 1 | `room → app.attention` | top L50 | `_session` 连上后调 `app_attention.register(room)`：注册 `cc.attention` RPC，并补写一次 `cc.attention` 属性 |
+| 2 | `room → app.chat_shadow` | top L50 | `_session` 调 `register_history_rpc(room)`（`cc.history`）；`start()` 在起线程前调 `configure(bot_name, room)` |
+| 3 | `room → app.history_audio` | top L50 | `_session` 调 `register_audio_rpc(room)`（`cc.audio` / `cc.audio.regen`）；`start()` 调 `configure(room)` |
+| 4 | `room → app.profile` | top L50 | `_session` 调 `register(room)`（`cc.profile.set` ＋ 补写 `cc.lecture_media`）；`start()` 起线程后调 `init(bot, room)`，再把 `registry_fields()` 作为 `livekit_registry.register(extra=…)` 一起写进 LiveKit 库 |
+| 5 | `room → app.status` | top L51 | 连上后读 `status._last_status_text`，有就补发底部状态行 |
+| 6 | `room → app.status` | top L52 | 同上，补发用的是 `_spawn_publish_status` |
+| 7 | `room → app.playback_rpc` | lazy L349 | `_session` 调 `_register_playback_rpc(room)`（`cc.playback.*` 八个 RPC） |
+| 8 | `room → app.playsync` | lazy L350 | `_session` 调 `_register_reply_rpc(room)`（`cc.reply.got/done`）；有 App 进房和刚连上时调 `publish_play_state(...)` |
+| 9 | `room → app.playsync` | lazy L482 | `start()` 开头 `import playsync` 只为了它的 import 副作用：把 `publish_play_state` 挂成 `playstate.STATE.listener`（第 7 批留下的临时边） |
+| 10 | `room → playback.playstate` | top L53 | 上面两处补发用 `playstate.STATE.touch()` 取快照 |
+
+另外 `room → core.turn_steps`（lazy L375，`register_turn_steps_rpc`）不算违规（livekit 在 3 层，core 在 1 层），但它注册的是 App 的 RPC。按 2.2「livekit 不放任何业务 RPC」，这一处一起挪走。
+
+**R10：出声那头问播放器（1 条）**
+
+| # | 边 | 写法 / 行 | 用途 |
+|---|---|---|---|
+| 11 | `speaker → playback.output` | lazy L90 | `_pump` 等了一秒没新音频时调 `_still_playing()`：播放器还在播这一段（TTS 句间停顿）就不关轨，播完了或暂停了才关 |
+
+**R12：重播缓存写盘后清「没合成」记录（1 条）**
+
+| # | 边 | 写法 / 行 | 用途 |
+|---|---|---|---|
+| 12 | `replay_buf → app.history_audio` | lazy L244 | `_write_buf_file` 写好完整 PCM 以后调 `clear_unsynthesized(fid)`：这段已经有音频了，`cc.audio` 不该再回「没合成」 |
+
+**R11：说话队列直接驱动 App 设备同步（`playback.speak_queue`，11 条 / 4 对）**
+
+| # | 边 | 写法 / 行 | 所在函数 → 调了什么 |
+|---|---|---|---|
+| 13 | `→ app.history_audio` | lazy L895 | `_note_unsynthesized` → `note_unsynthesized(fid, text, why)`：合成失败时记一笔 |
+| 14 | `→ app.playsync` | lazy L364 | `_cancel_reply_jobs` → `publish_reply_stop(seq)`：打断时让 App 停本地播放 |
+| 15 | `→ app.playsync` | lazy L390 | `_play_job` → `publish_reply_turn`（none / local / live / skip，可带 paused）、`local_ready`、`mark_local_paused`、`wait_local_done` |
+| 16 | `→ app.playsync` | lazy L584 | `_play_replay` → `local_ready`、`publish_reply_turn`、`wait_local_done` |
+| 17 | `→ app.playsync` | lazy L1000 | `is_paused_for_user` → `local_paused(cur)` |
+| 18 | `→ app.playsync` | lazy L1047 | `user_returned` → `clear_local_pause(cur)` |
+| 19 | `→ app.playsync` | lazy L1133 | `_drop_item` → `publish_reply_turn(fid, seq, "skip")` |
+| 20 | `→ app.reply_audio` | lazy L259 | `_do_speak` 流水线外的老路径（带 fid、但不在合成流水线里的段）：整段落盘后 `publish_reply_audio(fid, path)` |
+| 21 | `→ app.reply_audio` | lazy L322 | `_on_synth_done` → `publish_reply_audio_pcm(...)`：合成完提前推 |
+| 22 | `→ app.reply_audio` | lazy L827 | `_finish_missing` → `publish_reply_audio_pcm(...)`：截断的段补完后推完整版 |
+| 23 | `→ app.reply_text` | lazy L1279 | `_publish_reply_text_now` → `publish_reply_text(...)`：播放器收下回复时，文字立刻进 App 聊天框 |
+
+**R13：播放控制 RPC 找门面（1 条）**
+
+| # | 边 | 写法 / 行 | 用途 |
+|---|---|---|---|
+| 24 | `app.playback_rpc → bot.voice_client` | lazy L57 | `_register_playback_rpc` 里 `get_client()`：六个改状态的 RPC 交给 `BotVoiceClient.rpc`（唯一执行入口，12-15 定的规矩），`progress` 查询和 replay 的入参校验也要用 `progress()` |
+
+**C2：同层小环（不算分层违规，`cycles` 会报）**
+
+| 边 | 写法 / 行 | 用途 |
+|---|---|---|
+| `app.chat_shadow → app.files` | lazy L218 | `AppChatShadow.record` 兜底：正文里漏进来的附件标记用 `scrub_markers` 抹掉服务器路径（纯文本函数） |
+| `app.files → app.chat_shadow` | lazy L149 | `room_name()` 兜底：附件仓库没配过房间时，跟聊天影子用同一个房间 |
+
+**13 个模块那组环是怎么连起来的**：环里每一条「回头」的边，都正好是上表 R9～R13 的某一条。
+例如 `room → app.playsync → room`、`speak_queue → app.history_audio → speak_queue`、
+`speaker → playback.output → livekit.room → speaker`、`app.playback_rpc → bot.voice_client → livekit.room → app.playback_rpc`。
+`playback.synth`、`playback.replay_buf` 被卷进来，是因为 `replay_buf → app.history_audio → speak_queue → synth → replay_buf`。
+模拟结果：9a～9c 做完，违规少 3 条，大环还在（缩到 10 个模块）；再做完 9d（R9），这组环就没了（逐批预期见 3.5.6）。
+
+#### 3.5.3 总体做法：接口放哪一层、谁注册、谁调用
+
+原则就一条：**接口由用它的一方定义，放在下层；上层去实现，由装配点（`main.py`）把两边接上。**
+不能倒置的地方（数据本来就属于下层，或者只是个纯函数），直接把它挪到下层，不绕回调。
+
+| 机制 | 接口定义在 | 实现者 | 谁注册 | 谁调用 | 消掉 |
+|---|---|---|---|---|---|
+| 房间插件 `RoomPlugin` | `livekit/room.py`（3 层） | `app/wiring.py::AppRoomPlugin` | `main` → `app.wiring.install()` → `room.add_plugin()` | `room.start()`、`room._session()` | R9（#1～#10）|
+| 设备同步端口 `DeviceSync` | 新文件 `playback/device_sync.py`（4 层） | `app/wiring.py::AppDeviceSync` | 同上 → `device_sync.install()` | `speak_queue` | R11 里的 #14～#23 |
+| 播放探针（一个 `Callable[[], bool]`） | `livekit/speaker.py` | `playback/output.py::player_sounding` | `playback.output.get_player()` 建播放器时 | `speaker._still_playing()` | R10（#11）|
+| 播放控制 `PlaybackControl` | `app/playback_rpc.py`（5 层） | `bot.voice_client.BotVoiceClient`（签名本来就对得上） | `main` 把 `get_client` 交给 `app.wiring.install(playback_control=…)` → `playback_rpc.set_controller()` | `cc.playback.*` 的 handler | R13（#24）|
+| 下沉：「没合成」账本 | 新文件 `playback/unsynth.py` | — | — | `speak_queue`、`replay_buf` 写；`app.history_audio` 读 | R12（#12）、R11 里的 #13 |
+| 下沉：附件标记抹路径 | 新文件 `core/attach_markers.py` | — | — | `app.chat_shadow`、`app.files` | C2 |
+| 播放状态主监听 | 已有的 `playstate.STATE.listener` 槽位 | `app.playsync.publish_play_state` | `app.wiring.install()` 显式赋值，删掉 import 副作用 | `PlayState` 每次变化 | R9 里的 #9 |
+
+接口长这样（评审用的草图，落地时 docstring 照现有风格补全）：
+
+```python
+# livekit/room.py
+class RoomPlugin:
+    """挂在这条房间连接上的插件。四个阶段都有空实现，插件只覆盖用得到的。"""
+    def starting(self, bot_name: str, room_name: str) -> None: ...   # 【调 start() 的线程】起连接线程之前
+    def started(self, bot_name: str, room_name: str) -> dict | None: ...  # 【同上】线程起来之后；返回要并进房间登记的字段
+    def attach(self, room) -> None: ...      # 【livekit 线程】每次连上（含重连）、置 _connected 之前：在新 room 上注册 RPC / 事件
+    def connected(self, room) -> None: ...   # 【livekit 线程】置 _connected 之后：补发属性 / 状态
+
+def add_plugin(p: RoomPlugin) -> None: ...   # 幂等；要在 start() 之前挂
+def remove_plugin(p: RoomPlugin) -> None: ...
+
+# playback/device_sync.py
+class DeviceSync(Protocol):
+    """播放这一层要让「远端设备」知道的事和要问它们的事。现在只有 App 实现它。"""
+    def reply_text(self, text: str, fid: str, *, turn_log: str | None) -> None: ...          # 【任意线程】
+    def reply_audio_file(self, fid: str, path: str) -> None: ...                           # 【任意线程】
+    def reply_audio_pcm(self, fid: str, pcm: bytes, seq: int, *, what: str) -> None: ...   # 【任意线程】
+    def turn(self, fid: str, seq: int, mode: str, *, paused: bool = False) -> None: ...    # 【任意线程】
+    def stop(self, seq: int) -> None: ...                                                  # 【任意线程】
+    def local_ready(self, fid: str) -> bool: ...                                           # 【任意线程】
+    def mark_local_paused(self, fid: str) -> None: ...
+    def local_paused(self, fid: str) -> bool: ...
+    def clear_local_pause(self, fid: str) -> None: ...
+    async def wait_local_done(self, fid: str, timeout: float, *, cancelled, follow_state: bool) -> str: ...
+        # 【语音线程 loop】只准轮询线程安全的账，不准 await 别的 loop 上的东西
+
+class NoDevices:   # 默认值：没有设备 ＝ 今天「LiveKit 没连上」时的行为
+    # 推送类全部空操作；local_ready / local_paused → False；wait_local_done → "no_app"
+
+def install(impl: DeviceSync | None) -> None: ...   # None ＝ 换回 NoDevices
+def current() -> DeviceSync: ...
+
+# livekit/speaker.py
+def set_playing_probe(fn: Callable[[], bool] | None) -> None: ...
+
+# app/playback_rpc.py
+class PlaybackControl(Protocol):
+    def rpc(self, method: str, payload: dict | None = None, who: str = "") -> bool: ...
+    def progress(self): ...     # (played, total, active, fid, paused) 或 None
+def set_controller(provider: Callable[[], PlaybackControl] | None) -> None: ...
+
+# app/wiring.py
+def install(*, playback_control: Callable[[], "PlaybackControl"]) -> None:
+    """幂等。挂 AppRoomPlugin、装 AppDeviceSync、设 STATE.listener、交出播放控制。main 在 AppChannel.attach 之前调一次。"""
+```
+
+两条落地细则，目的是让现有测试和脚本里的 monkeypatch 不失效：
+
+1. `AppRoomPlugin` 和 `AppDeviceSync` 里**一律写 `模块.函数(...)`**（如 `playsync.publish_reply_turn(...)`、`app_chat_shadow.configure(...)`），
+   每次调用时现查，不在 import 或注册时把函数捕获下来。这样今天对 `playsync.local_ready`、`reply_audio.publish_reply_audio_pcm` 打的补丁照样生效，
+   `scripts/app-livekit-e2e.py` 对 `app_chat_shadow.configure` 的替换也照样生效。
+2. 插件的 `attach` 里，注册顺序照抄今天 `_session` 的顺序：playback RPC → history → turn_steps → audio → reply RPC → attention → profile → 进房事件。
+   room 先跑全部插件的 `attach`，再跑老的 `_room_handlers`（AppChannel 的文字 / 语音 / 附件）。这样整体次序跟今天逐条一致。
+
+#### 3.5.4 每条为什么这么选
+
+**R9 用「带生命周期的插件」，不用另外几种**
+- 不用「每个阶段一个回调列表」（`on_start` / `on_started` / `add_room_handler` / `on_connected` 四个口子）：
+  一个功能要分别挂四处，漏挂一处就静默失效（这个仓库吃过好几次「做好了没挂上」的亏）。插件是一个对象一次注册，四个阶段齐了。
+- 不用发布订阅：`started()` 要有返回值（名片字段要跟 `enabled: true` 在同一次写入里进 LiveKit 库，今天就是一次写，拆成两次会多一次 Firestore 写、顺序也变）；
+  `connected()` 必须排在 `state._connected = True` **之后**（见 3.5.5 里状态行的例子）。这两点发布订阅都表达不了。
+- 不在 room 里留一张「要注册的模块清单」：那样 room 仍然知道 App 有哪些功能，只是从 import 换成了字符串。
+- 基类带空实现，而不是 ABC 强制全实现：插件多半只用一两个阶段（AppChannel 只用 `attach`）。
+- `add_room_handler` 保留（AppChannel 在用，`test_app_chat` 钉着），内部不改。AppChannel 要不要也改成插件，不在这一批做。
+
+**R10 用「单个探针回调」，由播放器的主人注册**
+- 要问的只是一个布尔值，一个 `Callable` 就够了。为它定义 Protocol 是多余的仪式。
+- 不改成「播放器主动通知 speaker 开关轨」：开关轨的时机（一秒没新数据才问一次）是 09-24 实测调出来的。改成推送等于重写这段逻辑，不是倒置依赖。
+- 不放到 `app/wiring` 里注册：这一条是 playback 和 livekit 之间的事，跟 App 无关。
+  注册点放在 `output.get_player()`（建播放器单例的那一刻），是因为有一个现成的不变式：**音频只能经播放器的 sink 写进 speaker**，
+  所以 speaker 里一旦有数据，探针必然已经挂上。没挂的时候按「不在播」处理，跟今天播放器里没有段时的答案一样。
+- 行为上唯一的差别：今天 `_still_playing()` 会顺手 `get_player()`，把播放器线程建出来（`test_livekit_speaker_gate` 的注释专门为这个收尾）。
+  改完以后不再有这个副作用，播放器照旧在第一次出声时建。
+
+**R11 用「一个端口（Protocol）＋ 空对象默认值 ＋ 单槽注册」**
+- 不拆成十个独立回调：十个操作里有三个要返回值、一个是协程，它们是同一个对端（房间里的 App）的同一份握手协议。
+  一份有类型的契约、一个注册点、测试里一个假实现，比十个散落的槽位好维护。
+- 不用发布订阅：`local_ready`、`local_paused`、`wait_local_done` 必须有唯一的回答者，还要有返回值。
+  推送类（turn / stop / 音频 / 文字）看着像通知，但它们和 `playstate` 广播之间有严格的先后（见 3.5.5 第 1 条），只有一个订阅者（App），没必要上总线。
+- 用空对象（`NoDevices`），而不是在 20 来个调用点写 `if hook is None`：「没有设备时该怎么办」只写一处，
+  而且就等于今天 LiveKit 没连上时的行为（推送静默丢、`local_ready` 为假所以走直播、`wait_local_done` 立刻回 `no_app`）。
+- 接口按十个方法一起放，不再按「推送」和「本地播放握手」拆两个接口：实现者只有一个，生命周期相同，拆开以后要注册两次。需要时可以再拆，记为可选。
+- `speak_queue` 里现有的 `lk_room.is_connected()` 判断**原样留着**：playback → livekit 是合法的方向，挪进适配器等于改了「没连上时打哪行日志」，
+  这一批不夹带这种改动。
+
+**R12 和 #13：把「没合成」账本挪进 playback，不做倒置**
+- 这份账本记的是播放这一层的事实：这段回复没有音频，原文是什么。它由 `speak_queue` 写、由 `replay_buf` 清，只有 `cc.audio` 在读。
+  数据的主人应该是写它的一层。用回调的话，数据留在 app、由 playback 去「通知」，这本来不是通知，而是状态，回调只会多绕一圈。
+- 挪成 `playback/unsynth.py`：`UNSYNTH_DIR`、`UNSYNTH_KEEP_*`、`_unsynth_path`、`note_unsynthesized`、`unsynthesized`、`clear_unsynthesized`、`_prune_unsynth`。
+  **磁盘目录 `~/.closecrab/reply-unsynth` 不变**，logger 名保留 `closecrab.voice.app_audio`，`history_audio` 从它导入。新旧代码读写同一份数据，回滚不用迁移。
+
+**R13 用「控制器提供者注入」，接口由 App 这边定义**
+- `PlaybackControl` 由用它的一方（`app/playback_rpc.py`）定义。`BotVoiceClient` 不用改、不用继承，签名本来就满足这个接口。
+- 注入的是提供者（`get_client` 这个函数），不是实例：现有注释写明「client 每次现取，不在注册时捕获」，测试也会换单例，传提供者就保住了这一点。
+- 不把 `playback_rpc` 挪进 `bot/`：它是 App 协议，按 2.2 的判据（删掉 App 就该整个删掉）属于 `app/`。
+- 不让 handler 绕过门面、直接调 `speak_queue` / `output`：那会破坏 12-15 定下的「播放控制唯一执行入口」。
+- 没连上控制器时，handler 回 `{"ok": false, "error": "播放控制没接上"}`，并记一条 WARNING。今天这种情况不会发生（单例总能取到），将来漏接了也看得见。
+
+**C2：纯函数下沉到 core（照第 2 批 `line_ids` 的做法）**
+- 把 `scrub_markers`、`MARKER_RE`、`_FAILED_IMG_RE`、`IMAGE_EXTS`、`sanitize_name` 挪进 `core/attach_markers.py`，`app/files.py` 再从那里导入，
+  这样 `app_files.scrub_markers` 这些调用写法（`channels/app`、`scripts/app-chat-scrub-paths.py`、`test_app_files`）都不用改。
+- 另一种断法是砍 `files → chat_shadow`：由装配层在启动时就给附件仓库配好房间。但那会让附件清理线程提前启动，是行为改动。下沉纯函数则是零行为改动。
+
+**统一禁止的做法：用字符串找模块来绕分层。** `sys.modules.get("closecrab.app.…")`、`importlib.import_module("closecrab.bot…")`
+这类写法 `arch-deps` 看不见，但依赖照样存在（第七节表里 R14 那一行就是前车之鉴）。9g 加一条守卫测试：
+`livekit/`、`playback/`、`speech/`、`core/`、`infra/` 下出现指向更上层的模块名字符串就失败。
+现有的 `bot.voice_client` 用 `sys.modules.get("closecrab.app.playsync")`、`app.playback_rpc` 用 `sys.modules.get("closecrab.playback.speak_queue")`，
+都是上层查下层，方向合法，不动。
+
+#### 3.5.5 线程和 asyncio 的边界
+
+**现状（读代码确认）**：一个 bot 进程里跟这批有关的线程有下面这些。
+
+| 线程 | 里面跑什么 | 事件循环 |
+|---|---|---|
+| 主线程 / 主通道的 loop | BotCore 一轮、`BotVoiceClient.say` → `stream_speak_text`、`_publish_reply_text_now` | 主通道自己的 |
+| `livekit-out` | `room._run` / `_session` / `_pump`、LiveKit SDK 派发的全部 RPC handler 和房间事件、`run_in_room` 起的 task | `state._loop` |
+| `voice-sidecar-loop` | 说话队列 consumer、`_play_job` / `_play_replay`、合成流水线、`wait_local_done` 的轮询 | `speak_queue._voice_loop` |
+| `voice-player` | `UnifiedPlayer` 的时钟：按帧喂 sink（→ `speaker.write_threadsafe`），回调 `output._on_progress` → `STATE.reanchor` → 监听器 | 无 |
+| executor / 后台线程 | `history_audio` 的 `run_in_executor`、名片读写、房间登记心跳、附件清理 | 无 |
+
+现在的代码靠五条规矩保证跨线程安全，第 9 批一条都不破：
+
+1. **进 livekit 线程只走 `call_soon_threadsafe`**：`_publish_reliable`、`run_in_room`、`app.status` 的 `publish_*`、`reply_audio` / `reply_text` 的发送，
+   都是在调用方线程上把 payload 编好，再送进 `state._loop`。唯一的例外是只读快照：`has_listener`、`identity._current_apps` 跨线程读 `remote_participants`，注释里写明了差一拍无所谓。
+   因为都是 FIFO 送进同一个 loop，**同一线程先后发出的包，到 App 的顺序跟调用顺序一致**。比如 `_play_job` 里先 `publish_reply_turn`、再 `STATE.start(...)`（后者经监听器发 `cc.playback.state`），两包的先后就靠这一点保证。
+2. **进语音线程只走 `run_coroutine_threadsafe` / `call_soon_threadsafe`**：`stream_speak_text`、`barge_in` → `_drain_speak_queue`、`request_replay` 里的 `_go`。
+3. **共享的账都用 `threading.Lock`**：`playsync._ack_lock`、`PlayState._lock`、播放器的 `RLock`、`attention`、`history_audio._lock`。`PlayState` 的监听器在锁外调用。
+4. **语音线程等 App 用轮询，不跨 loop await**：`wait_local_done` 每 0.1 秒读一次加锁的回执簿，不拿 livekit loop 上的 future。
+5. **RPC handler 在 livekit 线程上同步调门面**：`BotVoiceClient.rpc` 改的是播放器（RLock）、`STATE`（Lock），`request_*` 再自己跳进语音线程。
+
+**第 9 批给新接口定的规矩**
+
+- **钩子在调用方线程上同步执行，调用点就是今天直接调用的那一行。** 不引入总线线程，也不引入队列。这样规矩 1 里的包序、返回值、异常位置全部不变。
+  这也是 R11 不选发布订阅的第二个理由：异步派发会让 `cc.reply.turn` 和 `cc.playback.state` 的先后变得不确定。
+- **每个接口方法标线程标签**（沿用仓库里已有的【任意线程】/【语音线程 loop】/【livekit 线程】写法，见 3.5.3 草图）。实现必须不阻塞；要去别的线程就自己跳过去。
+  `AppDeviceSync` 全是转调今天的函数，这些函数本来就满足这一点。
+- **`DeviceSync.wait_local_done` 是在调用方的 loop（语音线程）里跑的协程**：实现只准轮询线程安全的状态，不准 await 绑在 livekit loop 上的对象。今天的实现满足。
+- **插件阶段和「已连上」标志的先后是契约**：`attach` 在 `state._connected = True` 之前，`connected` 在它之后。
+  例子：`app.status.publish_status_line` 是「先记 `_last_status_text`，再看 `_connected`」，`_session` 是「先置 `_connected`，再读 `_last_status_text`」。
+  两边这样交叉，任何一份状态都不会两边都错过。`connected()` 必须留在置位之后，3.5.6 的 9d 用源码顺序测试把它钉住（今天 `test_app_status` 就是这么钉的）。
+- **注册只在启动时发生一次**：在 `main` 里，`AppChannel.attach()` 和 `BotVoiceClient.start()` 之前，这时 livekit 线程和语音线程都还没起。
+  之后槽位只读不写，读是一次属性访问，不加锁。插件列表照 `_run_room_handlers` 的做法先 `list(...)` 拷一份再遍历。
+- **每个钩子调用都包一层 try / log**，跟今天各调用点的写法一致：App 那边出错，不能把播放或连接带崩。
+  `starting` / `started` 出错的处理从「跟着 `start()` 一起抛」变成「按插件隔离、记 exception」。今天能抛的只有 `history_audio.configure`，它只做赋值，实际上不会抛，所以实际行为等价。
+- **插件不得跨连接缓存 room**：每次重连都是新的 room 对象，要晚点发东西就用 `run_in_room`，跟今天一样。
+
+#### 3.5.6 小批：怎么切、每批做什么
+
+先做三个跟语音热路径无关、零行为改动的（9a～9c），再做装配层（9d），最后是两个依赖 9d 的（9e、9f）。每批一到两个 commit，可以单独 revert。
+依赖关系：9a、9b、9c 互不依赖，也不依赖后面；9e、9f 依赖 9d；9e 和 9f 之间互不依赖。回滚 9d 之前要先回滚 9e、9f。
+
+| 批 | 改什么 | layers（条 / 对） | cycles（top+lazy） | 估计改动 | 实机回归 |
+|---|---|---|---|---|---|
+| 开工前 | — | 24 / 15 | 2 组（13 ＋ 2） | — | — |
+| **9a** C2 | `core/attach_markers.py` | 24 / 15 | 1 组（13） | 约 60 行（多是搬） | 轻 |
+| **9b** R12 ＋ #13 | `playback/unsynth.py` | 22 / 13 | 1 组（11） | 约 200 行（多是搬） | 轻 |
+| **9c** R10 | speaker 探针 | 21 / 12 | 1 组（10） | 约 60 行 | 中 |
+| **9d** R9 | `RoomPlugin` ＋ `app/wiring.py` | 11 / 4 | **0** | 约 450 行 | **全量** |
+| **9e** R13 | `PlaybackControl` 注入 | 10 / 3 | 0 | 约 120 行 | 播放控制 |
+| **9f** R11 | `DeviceSync` 端口 | **0 / 0** | 0 | 约 450 行 | **全量** |
+| **9g** 收尾 | 守卫测试、CI 改严、文档 | 0 / 0 | 0 | 约 120 行 | 不用 |
+
+行数是按调用点数和要搬的函数长度估的，包括测试，不包括文档。每批的验证照 6.1 第 3 步那套（`check-imports`、`import closecrab.main`、ruff、全量 pytest、layers、cycles），
+外加在本批的提交里删掉基线里对应的行。
+
+**9a：断 C2**
+- 范围：新建 `core/attach_markers.py`，放 `scrub_markers`、`MARKER_RE`、`_FAILED_IMG_RE`、`IMAGE_EXTS`、`sanitize_name`。`app/files.py` 改成从那里导入（名字照旧能从 `app_files` 上取到）；
+  `chat_shadow.record` 里那行 lazy import 改成顶层导入 `core.attach_markers`。
+- 测试：新增 `tests/test_attach_markers.py`，把 `test_app_files` 里 `scrub_markers` 的用例挪过去直接测 core，并断言 `app_files.scrub_markers is attach_markers.scrub_markers`。
+- 实机：飞书发一张带图的消息，App 聊天记录（含断线补拉）里那行显示「[图片] 名」，不带服务器路径。
+
+**9b：「没合成」账本下沉**
+- 范围：新建 `playback/unsynth.py`（函数和常量见 3.5.4）。`history_audio` 改成从它导入，`note_unsynthesized` / `clear_unsynthesized` / `unsynthesized` 这些名字仍然能从 `history_audio` 上取到；
+  `speak_queue._note_unsynthesized` 和 `replay_buf._write_buf_file` 改成调同层的 `unsynth`。
+- 测试：`test_tts_short_batch`、`test_app_audio`、`test_voice_reply_pipeline` 三处对 `A.UNSYNTH_DIR` 的补丁按 3.2 规则 4 改打在 `playback.unsynth` 上。
+  新增一条用例：import `playback.replay_buf` 写一段 PCM 以后，记录被清掉，而且整个过程 `sys.modules` 里没有 `closecrab.app.*`（在子进程里跑，跟别的测试隔离）。
+- 实机：对一条已经记过「没合成」的旧回复点播放，App 显示「语音没生成」；点「重新生成」能播，`~/.closecrab/reply-unsynth/` 里那个 fid 的文件随后消失。再验一次普通回复照常出声。
+
+**9c：speaker 的播放探针**
+- 范围：`output.py` 新增公开函数 `player_sounding()`，内容就是今天 `_still_playing` 里判断的那两行；`get_player()` 建好播放器以后调 `speaker.set_playing_probe(player_sounding)`。
+  `speaker._still_playing()` 改成调探针（没挂就返回 False），函数名保留，因为 `test_livekit_speaker_gate` 对它打补丁。
+- 测试：`test_voice_playback_state::test_live_gate_ignores_local_state` 改测 `output.player_sounding()`；新增探针的三种情况（没挂、挂了返回真、探针抛异常按假）。
+  `test_livekit_speaker_gate` 里为「顺手建出播放器」写的收尾可以删掉。
+- 实机：说一段 30 秒以上、句间有停顿的回复，中途不出现「本地音轨静音」（bot.log 里应该是「缓冲空了一秒但播放器还在播」）；播放中按暂停，出现静音那行；按继续，重新打开。
+
+**9d：房间插件和装配层（R9，风险最高的一批之一）**
+- 范围：
+  - `livekit/room.py`：加 `RoomPlugin` / `add_plugin` / `remove_plugin` / `_run_plugins`。`start()` 里按「starting → 起线程 → started（合并 extra）→ 登记」跑；
+    `_session()` 里按「发布音轨 → 插件 attach → `_room_handlers` → 置 `_connected` → 插件 connected → 关门 `_gate(False)`」跑。
+    删掉 L50～L53 的 import、L349～L350 的 lazy import、`start()` 开头的 `import playsync`，以及对 `turn_steps`、`status`、`playstate` 的直接调用。
+    没挂任何插件时，`start()` 记一条 WARNING（「房间连接上没有插件：App 的 RPC 都不会注册」），措辞里不提 App 的具体模块。
+  - 新建 `app/wiring.py`：`AppRoomPlugin` 四个阶段的内容逐行搬自 `room.py`，`install()` 负责挂插件、设 `STATE.listener = playsync.publish_play_state`；
+    `app/playsync.py` 删掉 import 时那行副作用。
+  - `main.py`：在 `AppChannel(...)` 之前加一段 `from .app import wiring; wiring.install(...)`，包 try/warning，跟上下文写法一致。
+  - `scripts/app-livekit-e2e.py`：`lk_room.start` 之前补一行 `wiring.install(...)`。
+- 测试（都能在 Linux 上跑，不装 livekit SDK）：
+  - 新增 `tests/test_room_plugins.py`：用假插件驱动 `start()`（登记 / 线程都换成假的），验证阶段顺序、一个插件抛异常不影响别的、`started()` 返回的字段并进 `livekit_registry.register(extra=…)`；
+    源码顺序测试钉住「attach → `_run_room_handlers` → 置 `_connected` → connected」。
+  - 新增 `tests/test_app_wiring.py`：在假 room 上跑 `AppRoomPlugin.attach`，注册到的 RPC 名集合写死在测试里，就是今天 `_session` 注册的 17 个：`cc.playback.*` 8 个、`cc.history`、`cc.turn.steps`、`cc.turn.step.detail`、`cc.audio`、`cc.audio.regen`、`cc.reply.got`、`cc.reply.done`、`cc.attention`、`cc.profile.set`，不多不少，并且每个都在 `contracts/app-livekit.v1.json` 的 `rpcs` 里；
+    `connected()` 补发状态行和播放状态（补丁打在 `_publish_reliable`）；`install()` 调两次只挂一次；装完以后 `STATE.listener is playsync.publish_play_state`。
+  - 改：`test_app_chat` 第 243～244 行的源码顺序断言改成新的写法；`test_app_status::test_session_resends_last_status_after_connect` 改成钉插件 `connected` 的位置；
+    `test_voice_playback_state::test_state_is_published_on_livekit_topic` 先 `wiring.install()`（fixture）。
+  - 新增一条装配测试：`main.py` 源码里 `wiring.install(` 在 `AppChannel(` 和 `init_client(` 之前。
+- 实机：6.2 的全量清单，重点看 `/lkoff` → `/lkon`、`/restart` 后 App 立刻有底部状态行和播放状态（不用等下一次变化）、第二台设备进房立刻对齐、历史补拉和旧语音行播放、
+  改头像、步骤详情页、手机闲置联动。每次连上房间，bot.log 里这些「已注册」都要在：播放控制 RPC、聊天补拉 RPC、步骤详情 RPC（两行）、历史音频 RPC（两行）、用户活跃 RPC、bot 名片 RPC（`cc.reply.got/done` 注册成功不打日志，靠 App 上出现 local 播放来验）。
+
+**9e：播放控制注入（R13）**
+- 范围：`app/playback_rpc.py` 加 `PlaybackControl`、`set_controller()`，handler 里的 `get_client()` 换成 `_controller()`；`wiring.install(playback_control=…)` 转交；`main` 传 `bot.voice_client.get_client`。
+- 测试：`test_playback_rpc` 今天为了不 import 模块，把函数源码抠出来 exec。改完以后可以直接 import，传一个假控制器，这个 exec 的办法可以退掉。
+  `test_live_lecture_stage::_call_playback_rpc` 也改成先 `set_controller(假的)`。新增「没接控制器时回 ok=false 并记 WARNING」。
+- 实机：App 上的暂停 / 继续 / 跳过（含 `scope=section`）/ 重播（含 `queue`）/ seek / progress；两台设备互相跟着停。飞书卡片五个按钮走的是 `intent` → `rpc`，不经过这里，顺带验一遍。
+
+**9f：设备同步端口（R11，另一批高风险）**
+- 范围：新建 `playback/device_sync.py`（`DeviceSync`、`NoDevices`、`install`、`current`）；`app/wiring.py` 加 `AppDeviceSync`（纯转调，照 3.5.3 细则 1 现查模块属性），由 `install()` 装上。
+  `speak_queue` 里 10 处函数体内的 `from ..app import …` 和后面的调用换成 `device_sync.current().xxx(...)`，每处原来的 try / except 和日志照旧。
+- 测试：
+  - 新增 `tests/test_speak_queue_devices.py`：只用 `FakeDeviceSync`（记调用、可设定 `local_ready` 和 `wait_local_done` 的结果）加假播放器，驱动 `_play_job` 的 none / local / live / 两段之间暂停 / 跳过，
+    以及 `_play_replay`、`_drop_item`、`_cancel_reply_jobs`、`user_returned`，断言发给设备的调用序列。用子进程断言整个过程没有 import 任何 `closecrab.app.*`。
+  - 新增 `NoDevices` 的语义测试（等于「没连上」）。
+  - 现有对 `playsync.*` / `reply_audio.*` / `reply_text.*` 打补丁的测试（`test_voice_reply_pipeline`、`test_voice_pause_queue`、`test_voice_playback_state`、`test_reply_audio`、
+    `test_voice_loop_without_discord`、`test_voice_tts_watchdog`、`test_reply_text_before_voice`、`test_voice_display_full_reply`、`test_card_timing`）加一个装好真 `AppDeviceSync` 的 fixture。
+    补丁点不用改，因为适配器是现查的。
+- 实机：6.2 全量清单，加上预合成这一路特有的：两台设备都回 got 以后走 local（bot.log 里「→ local」）、两段之间按暂停（下一段装好先停住）、按住说话自动暂停后松手继续、
+  暂停着发新消息（那段被搁置，之后能从原位置继续）、说话中打断、合成截断后补完再推（出现「从第 N 字起补完了」）。
+
+**9g：收尾**
+- 守卫测试（见 3.5.4 最后一段）；`arch-deps.py cycles` 加 `--strict`（有环退 1），CI 的 `arch` job 改成 `layers --strict`（不带基线）加上 `cycles --strict`，同步改 `docs/ci.md`。
+- 文档：本文件第一节 1.4 表、第七节现状和预演表、第九节；`.claude/rules/` 里提到 `room._session` 注册 App 功能的地方；`playstate.py`、`playsync.py`、`room.py` 模块 docstring 里「由 `_session` 注册」的说法。
+- 删掉 `architecture-baseline.txt` 里最后的注释分组，只留文件头。
+
+#### 3.5.7 做完以后
+
+- 按 3.5.6 全做完，`layers` 是 0 条，`cycles` 两份都是 0 组。**没有哪条做不到**，也没有哪条不值得做：
+  最大的两批（9d、9f）是真重构，但都只是「把调用点换成接口」，函数体不重写。
+- 不在这一批做、但会记下来的：
+  - `core.turn_steps.register_turn_steps_rpc` 把一个 LiveKit RPC 的注册写在 core 里。分层上合法（它只对 room 做鸭子类型调用），但跟 2.2「core 不做 IO」有点出入。这次只把调用挪进 App 插件，函数本身不动。
+  - `history_audio.REPLY_BUF_DIR` 跟 `replay_buf._BUF_DIR` 是同一个目录的两份常量（注释里自己写了「三处同一个目录」）。9b 之后 app 可以直接从 playback 导入，是个顺手的清理，不在本批。
+  - AppChannel 从 `add_room_handler` 改成插件。
+
+#### 3.5.8 风险和回滚
+
+| 风险 | 表现 | 防法 |
+|---|---|---|
+| 某条启动路径漏调 `wiring.install` | App 的 RPC 没注册、推送全被 `NoDevices` 吞掉，而且**不报错** | 启动时没插件记 WARNING；装配源码测试；e2e 脚本同步改；实机看 bot.log 里那几行「已注册」。`scripts/closecrab-smoke-test.sh` 可以加一项：近一次启动的日志里要有「播放控制 RPC 已注册」 |
+| 注册或包的先后变了 | 偶发的「重连后状态行没补发」「新设备进房不对齐」 | 插件 attach 先于老 handler、connected 后于置位，两处都用源码顺序测试钉住；钩子同步执行，不引入异步派发 |
+| 测试补丁悄悄落空 | 测试还绿，但测的已经不是真路径 | 适配器和插件一律现查模块属性；新测试用假实现直接测 playback，不依赖补丁 |
+| 用字符串找模块绕过分层 | `arch-deps` 看不见的反向依赖又长回来 | 9g 守卫测试 |
+| 半新半旧的进程 | `git pull` 了没重启，旧进程 lazy import 新文件时 ImportError 或新旧模块混用 | 照 5.3：拉代码紧接着 `scripts/launcher.sh restart all`，每台跑 smoke test |
+
+- **回滚**：每个小批一到两个 commit，`git revert` 即可；9d 要连同 9e、9f 一起倒序回滚。
+  这批不改 Firestore、不改 App 协议（契约 `contracts/app-livekit.v1.json` 不动，`test_app_contract` 照常对拍）、不改磁盘路径和 logger 名，所以回滚不用迁移数据，App 也不用跟着回滚。
+- **上线节奏**：每批合并以后先在一个 bot 上跑实机回归，过了再 `launcher.sh restart all`。9d 和 9f 各自单独占一个白天，不跟别的批次合在一起上。
+
+#### 3.5.9 需要 Chris 拍板的
+
+1. **`wiring.install()` 在哪调**：推荐放在 `main.py`，紧挨着 `AppChannel.attach()` 之前。main 是装配点，`BotVoiceClient` 管的是「说话」，替 App 往房间上挂 RPC 不是它的事。
+   另一个选项是放进 `BotVoiceClient.start()`：好处是所有「起语音」的路径都自动带上，坏处是 bot 层的门面要认识 App 的装配。
+2. **「没合成」账本下沉到 `playback/`**（推荐），还是留在 `app/`、改用回调通知。
+3. **开工前提**：第九节第 7、8 批两行还写着「未合 main，等实机回归」，但代码已经在 main 上了。要确认这两批的实机回归是否已经做过：9d 以后的改动都叠在它们上面。
+4. **CI 要不要连环一起挡**（9g，推荐）：`cycles --strict` 进 `arch` job，以后新长出来的 lazy 环也会让 CI 变红。
+5. **实机回归的时间**：9d、9f 各要一轮两台设备的全量回归，9c、9e 各要一轮短的。9a、9b 可以跟在别的批次后面顺带验。
+
 ---
 
 ## 四、Discord 语音 / Zello / 网页语音通话 / 数字人 归档
@@ -683,7 +1049,7 @@ tag 要打在搬完、归档之前的提交上，恢复说明里的文件路径�
 | A1～A4 | 四个归档（第四节），各自一个 commit ＋ tag ＋ `docs/ARCHIVED.md` 登记 ＋ 实机 App 回归 | — | **高（热路径）** | 白天 |
 | **7** | `livekit_out` 拆分（3.3.4）、改名 | 测试约 30 | 中高：共享状态改 `state.X` | 白天，A4 之后 |
 | **8** | `discord_voice_sidecar` 拆分（3.3.5）；加 `voice/discord_voice_sidecar.py` 壳 | 测试约 60（归档后少一半） | 中高 | 白天，A2 之后 |
-| **9** | 依赖倒置：R9～R13（`app/wiring.py`、speak_queue 的设备同步钩子、speaker 的播放状态回调、playback RPC 注入）；删分层基线里对应的行 | 另行设计 | 高：真重构，要实机回归 | 单独排期 |
+| **9** | 依赖倒置：R9～R13（`app/wiring.py`、speak_queue 的设备同步钩子、speaker 的播放状态回调、playback RPC 注入）；删分层基线里对应的行 | 设计见 3.5，拆成 9a～9g 七个小批 | 高：真重构，9d、9f 要全量实机回归 | 单独排期 |
 | 收尾 | 删兼容壳（5.2 的条件满足以后）；删 `docs/architecture-moves.tsv`；`arch-deps.py` 的 `--planned` 说明去掉例子 | — | 低 | 一周后 |
 
 **实机回归清单**（A1～A4、第 7、8、9 批做完都要跑）：
@@ -778,4 +1144,4 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | A5 浏览器语音部署工具 ＋ Live2D | 完成 | 本行所在提交（`archive(web-voice-tools): ...`） | 按第八节第 6、7 条（Chris 2027-01-02 拍板）。删 `assets/live2d/`（25 个文件）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`、`scripts/voice-healthcheck.sh`、`infra/livekit/frontend-env.local.tmpl`、`livekit-frontend.service.tmpl`；`config-manage.py` 删 `set-livekit` 和 `set livekit` 防呆；`install-livekit.sh` 删 `frontend` / `agent` 组件、房间白名单和只给前端用的 5 个旗标（1093 → 699 行），`deploy.sh` 删两个只转发给前端的旗标；`voice-deploy-quickstart.md` 改写成只讲 SFU ＋ 反代。跟第八节的出入：App 签票的 native 共享密钥原来只由 frontend 组件确保，改挂到 `sfu` 组件（规则不变）；`infra/livekit/frontend/` 没删（签票服务照抄的原型，`test_app_chat` 对拍），`infra/livekit/agent/` 和它的 unit 模板没删（App「语音常开」的 Gemini Live 助手，只摘了安装组件）；Caddy 两个模板整份留（gclb-iap 挂 App 的 `/native/*`，direct 回源前端和 SFU 分不开）。SFU、签票、TURN、`infra/lk-hk/` 一行没动。tag `archive/live2d-web-voice-tools-20270102` → `a64b940`（本地，待推） |
 | 7 | 完成 | 378e74e（rename）＋ 0a31b6e（`arch batch 7: split livekit_out ...`） | 按 3.3.4 拆成 `livekit/{state,identity,room,speaker}` ＋ `app/{status,reply_text,reply_audio,playsync,playback_rpc}`，按 3.4 改名 `enable` / `disable`、`_playback_engine`、`is_app_identity` / `app_identities`、`publish_agent_state` / `publish_status_line`。134 个顶层符号 AST 比对：除 import、`global` 和 `state.X` / `模块.X` 的写法外逐字不变（唯一的正文差异是 `app_identities` 的 docstring 里旧名 `_app_sender_ok` 改成新名）。出入见 3.3.4 末尾「第 7 批实际做法」：旧路径不留壳；少数被测试打补丁的名字写成 `模块.X`；`_log` 归 `reply_text`。分层：这批把 R9 / R10 / R13 搬进分层表，`layers` 显出 12 条（10 个模块对），全是第七节预演表里的，登记进 `architecture-baseline.txt`（带 R 编号注释），`--baseline --strict` 0 条新违规。循环：top 边 0 组；top+lazy 仍是 2 组，大组里 `voice.livekit_out` 换成了它拆出来的 `livekit.room`、`livekit.speaker`、`app.playsync`、`app.playback_rpc`、`app.reply_text`（7 → 11 个模块），没有新的组。**；2027-01-02 在 tiemu 上实机回归通过（Chris 16:20），快进合入 main 4efca79 |
 | 8 | 完成 | 2be71f8（rename）＋ 4367f87（`arch batch 8: split discord_voice_sidecar ...`） | 按 A2 之后的实际文件调整 3.3.5（见该节末尾「第 8 批按 A2 之后的实际文件做」）：拆成 `playback/{replay_buf,batching,synth,speak_queue}` ＋ `speech/cloud_tts`，旧路径留壳指向 `playback.synth`（第五节）。按 3.4 改名 `_voice_loop` / `_voice_thread`、`set_host_bridge`。126 个顶层符号 AST 比对（含 `global` 声明逐个核对）：除 import 和 8 个写成 `模块.X` 的名字外逐字不变，函数体里的 import 一行没动。分层：R11 / R12 显形，`layers` 从 12 条到 24 条（新增 5 个模块对，全在第七节预演表里），登记进基线，`--baseline --strict` 0 条新违规。循环：top 边 0 组；top+lazy 仍是 2 组，大组里 `voice.discord_voice_sidecar` 换成 `playback.replay_buf`、`playback.speak_queue`、`playback.synth`（11 → 13 个模块），`batching`、`cloud_tts` 不在环里。**；2027-01-02 在 tiemu 上实机回归通过（Chris 16:20），快进合入 main 4efca79 |
-| 9 | 未排期 | | |
+| 9 | 设计稿待审 | | 方案见 3.5（2027-01-02，`day/batch9-design`），代码未动 |
