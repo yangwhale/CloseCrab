@@ -35,6 +35,16 @@ class CommandsMixin:
 
     # ── 文本指令处理 ──
 
+    async def _cmd_reply(self, chat_id: str, user_key: str, text: str) -> None:
+        """文本指令的回话。没连飞书时飞书那条发不出去（替身客户端直接跳过），
+        指令只可能是从 App 来的，所以同时当一条 notice 推给其他通道（App），
+        不然 App 上发了指令什么反应都没有（2027-01-02 Chris：/lkoff 被拒也没提醒）。"""
+        await self._async_send_text(chat_id, text)
+        if not getattr(self, "_feishu_link", True):
+            core = getattr(self, "_core", None)
+            if core is not None:
+                await core.broadcast_external("notice", text, self, origin="command", user_key=user_key)
+
     async def _handle_text_command(self, cmd: str, user_key: str, chat_id: str, message_id: str, arg: str = ""):
         """处理文本指令。arg 为命令后的剩余文本（如 /model 的模型名）。"""
         if cmd == "/status":
@@ -44,11 +54,11 @@ class CommandsMixin:
 
         elif cmd == "/end":
             result = await self._core.end_session(user_key)
-            await self._async_send_text(chat_id, result or "No active session.")
+            await self._cmd_reply(chat_id, user_key, result or "No active session.")
 
         elif cmd == "/restart":
             if not self._open_id_allowed(user_key):
-                await self._async_send_text(chat_id, "Not authorized.")
+                await self._cmd_reply(chat_id, user_key, "Not authorized.")
                 return
             await self._say_restart_status("🔄 正在重启…", chat_id)
             await asyncio.sleep(0.5)        # App 那行在另一个线程发，给它一点时间，别跟着进程一起没了
@@ -75,38 +85,38 @@ class CommandsMixin:
         elif cmd == "/stop":
             interrupted = await self._core.interrupt_worker(user_key)
             if interrupted:
-                await self._async_send_text(chat_id, "⏹ 已中断当前操作。")
+                await self._cmd_reply(chat_id, user_key, "⏹ 已中断当前操作。")
             else:
-                await self._async_send_text(chat_id, "当前没有正在执行的操作。")
+                await self._cmd_reply(chat_id, user_key, "当前没有正在执行的操作。")
 
         elif cmd == "/docs":
             from ...constants import G
-            await self._async_send_text(chat_id, f"{G.CC_PAGES_URL}/pages/index.html")
+            await self._cmd_reply(chat_id, user_key, f"{G.CC_PAGES_URL}/pages/index.html")
 
         elif cmd == "/lkon":
             # 连进 LiveKit 房间，TTS 往里推一路（App 听的就是它）。
             from ...bot.voice_client import get_client
-            await self._async_send_text(chat_id, "正在接进 LiveKit 房间…")
+            await self._cmd_reply(chat_id, user_key, "正在接进 LiveKit 房间…")
             ok, msg = await asyncio.to_thread(get_client().enable, "livekit")
-            await self._async_send_text(chat_id, msg)
+            await self._cmd_reply(chat_id, user_key, msg)
 
         elif cmd == "/lkoff":
             # 没连飞书的 bot，命令只可能是从 App 发来的；App 走的就是 LiveKit 房间，
             # 一关等于把唯一的入口锯掉，之后连 /lkon 都没地方发（2027-01-02 Chris 在 tiemu 上踩到）。
             if not getattr(self, "_feishu_link", True):
-                await self._async_send_text(
-                    chat_id,
+                await self._cmd_reply(
+                    chat_id, user_key,
                     "这个 bot 没连飞书，App 是唯一的入口；关掉 LiveKit 之后就没地方再发 /lkon 了，所以不执行。"
                     "想让它重连房间，用 /restart。")
                 return
             from ...bot.voice_client import get_client
             ok, msg = await asyncio.to_thread(get_client().disable, "livekit")
-            await self._async_send_text(chat_id, msg)
+            await self._cmd_reply(chat_id, user_key, msg)
 
         elif cmd == "/context":
             usage = self._core.get_context_usage(user_key)
             if not usage:
-                await self._async_send_text(chat_id, "No active session.")
+                await self._cmd_reply(chat_id, user_key, "No active session.")
                 return
             # 并发拉 prompt-audit breakdown (Chris R5 增强可观测性)
             audit_data = await self._fetch_prompt_audit()
@@ -119,11 +129,11 @@ class CommandsMixin:
         elif cmd == "/voice":
             # 浏览器 /voice 通话 2027-01-02 归档（docs/ARCHIVED.md）。命令留着只回一句，
             # 免得 `/voice` 落到下面「语音模式」开关那条判断里、悄悄把语音模式切了。
-            await self._async_send_text(chat_id, "浏览器语音通话已停用，语音请用 CloseCrab App。")
+            await self._cmd_reply(chat_id, user_key, "浏览器语音通话已停用，语音请用 CloseCrab App。")
 
         elif cmd == "/cmp":
             import time as _time
-            await self._async_send_text(chat_id, "🗜 Compact 中... (预计 ~60s, 1MB ctx)")
+            await self._cmd_reply(chat_id, user_key, "🗜 Compact 中... (预计 ~60s, 1MB ctx)")
             _start = _time.monotonic()
             _stop = asyncio.Event()
 
@@ -136,8 +146,8 @@ class CommandsMixin:
                     except asyncio.TimeoutError:
                         elapsed = int(_time.monotonic() - _start)
                         try:
-                            await self._async_send_text(
-                                chat_id, f"🗜 还在压缩... ({elapsed}s elapsed)"
+                            await self._cmd_reply(
+                                chat_id, user_key, f"🗜 还在压缩... ({elapsed}s elapsed)"
                             )
                         except Exception:
                             log.debug("压缩心跳消息发送失败，停止心跳", exc_info=True)
@@ -157,14 +167,14 @@ class CommandsMixin:
                     if getattr(asyncio.current_task(), "cancelling", lambda: 0)():
                         raise       # 本任务被取消：别再发「Compacted」
             elapsed = int(_time.monotonic() - _start)
-            await self._async_send_text(
-                chat_id, f"✅ Compacted in {elapsed}s | {result[:400]}"
+            await self._cmd_reply(
+                chat_id, user_key, f"✅ Compacted in {elapsed}s | {result[:400]}"
             )
 
         elif cmd in ("/low", "/medium", "/high", "/xhigh"):
             level = cmd[1:]  # 去掉前导 /
             result = await self._core.set_effort(user_key, level)
-            await self._async_send_text(chat_id, result)
+            await self._cmd_reply(chat_id, user_key, result)
 
         elif cmd == "/model":
             if not arg:
@@ -179,16 +189,16 @@ class CommandsMixin:
                     lines.append(f"| **{alias}** | `{mid}` | {desc} |")
                 lines.append("")
                 lines.append("例: `/model O46` 切到 Opus 4.6")
-                await self._async_send_text(chat_id, "\n".join(lines))
+                await self._cmd_reply(chat_id, user_key, "\n".join(lines))
                 return
             resolved = _MODEL_ALIASES.get(arg.strip().upper(), (arg, ""))[0]
             result = await self._core.set_model(user_key, resolved)
-            await self._async_send_text(chat_id, result)
+            await self._cmd_reply(chat_id, user_key, result)
 
         elif cmd == "/think":
             if not arg:
-                await self._async_send_text(
-                    chat_id,
+                await self._cmd_reply(
+                    chat_id, user_key,
                     "用法 `/think <tokens>` 设思考预算上限（对下一条消息生效）。\n"
                     "例: `/think 0`（基本关思考，秒回）/ `/think 2000`（轻思考）/ "
                     "`/think 32000`（深思考）。",
@@ -197,10 +207,10 @@ class CommandsMixin:
             try:
                 n = int(arg.split()[0])
             except ValueError:
-                await self._async_send_text(chat_id, "tokens 必须是整数，例 `/think 2000`。")
+                await self._cmd_reply(chat_id, user_key, "tokens 必须是整数，例 `/think 2000`。")
                 return
             result = await self._core.set_thinking(user_key, n)
-            await self._async_send_text(chat_id, result)
+            await self._cmd_reply(chat_id, user_key, result)
 
         elif cmd == "/mode":
             raw = arg.split()[0].lower() if arg else ""
@@ -212,8 +222,8 @@ class CommandsMixin:
                 "bypasspermissions": "bypassPermissions",
             }
             if raw not in _alias:
-                await self._async_send_text(
-                    chat_id,
+                await self._cmd_reply(
+                    chat_id, user_key,
                     "**`/mode <模式>` 热切权限模式**（不重启不丢 session）\n"
                     "- `/mode P` — plan 计划模式（只读，先出方案给你审批）\n"
                     "- `/mode D` — default 默认（敏感操作逐个审批）\n"
@@ -223,27 +233,27 @@ class CommandsMixin:
                 )
                 return
             result = await self._core.set_permission_mode_cmd(user_key, _alias[raw])
-            await self._async_send_text(chat_id, result)
+            await self._cmd_reply(chat_id, user_key, result)
 
         elif cmd == "/mcp":
             parts = arg.split() if arg else []
             sub = parts[0].lower() if parts else "status"
             if sub == "status":
                 result = await self._core.mcp_status_cmd(user_key)
-                await self._async_send_text(chat_id, result)
+                await self._cmd_reply(chat_id, user_key, result)
             elif sub == "reconnect":
                 if len(parts) < 2:
-                    await self._async_send_text(
-                        chat_id,
+                    await self._cmd_reply(
+                        chat_id, user_key,
                         "用法 `/mcp reconnect <name>` 重连指定 MCP server。\n"
                         "先用 `/mcp` 看 server 名字。",
                     )
                     return
                 result = await self._core.mcp_reconnect_cmd(user_key, parts[1])
-                await self._async_send_text(chat_id, result)
+                await self._cmd_reply(chat_id, user_key, result)
             else:
-                await self._async_send_text(
-                    chat_id,
+                await self._cmd_reply(
+                    chat_id, user_key,
                     "用法 `/mcp` 查 MCP 连接状态，"
                     "`/mcp reconnect <name>` 重连挂掉的 server（不重启不丢 session）。",
                 )
