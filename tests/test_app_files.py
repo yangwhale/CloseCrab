@@ -239,14 +239,6 @@ def test_upload_retry_same_id_is_idempotent(store, room):
         env.close()
 
 
-def test_sanitize_name_blocks_traversal_and_marker_breakers():
-    assert AF.sanitize_name("../../etc/passwd") == "passwd"
-    assert AF.sanitize_name("a (saved at x).png") == "a _saved at x_.png"
-    assert AF.sanitize_name("meta.json") == "_meta.json"
-    assert AF.sanitize_name("") == "file"
-    assert len(AF.sanitize_name("x" * 500 + ".pdf")) <= 120
-
-
 # ── 2. 提交 cc.post ──────────────────────────────────────────────────────
 
 def _post(env, payload, caller=GOOD):
@@ -735,12 +727,6 @@ def test_feishu_marker_with_missing_file_still_scrubbed(store, room, shadow):
         assert row["text"] == "💬 飞书：[文件] r.pdf" and "atts" not in row
     finally:
         env.close()
-
-
-def test_scrub_script_logic():
-    t = "💬 飞书：看\n[Attached file: a.jpg (saved at /tmp/feishu_1.jpg)] [NOTE: x]\n[Attached file: b.mp4 (saved at /tmp/f.mp4)]"
-    out, n = AF.scrub_markers(t)
-    assert n == 2 and out == "💬 飞书：看\n[图片] a.jpg\n[文件] b.mp4"
 
 
 def test_fallback_text_uses_only_three_forms():

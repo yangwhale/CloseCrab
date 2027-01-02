@@ -56,6 +56,11 @@ import time
 import uuid
 from typing import Optional
 
+from ..core.attach_markers import (  # noqa: F401  名字照旧能从 app_files 上取到
+    _BAD_NAME_CHARS, _FAILED_IMG_RE, _META, _MODEL, _RESERVED, _THUMB, IMAGE_EXTS, MARKER_RE,
+    sanitize_name, scrub_markers,
+)
+
 log = logging.getLogger("closecrab.voice.app_files")
 
 # ── 协议常量（键名、topic 跟设计文档逐字一致） ───────────────────────────────
@@ -94,13 +99,8 @@ THUMB_MAX_BYTES = 50_000
 #: Claude 认的四种图片格式（Pillow 的 format 名）。别的格式另存一份 model.jpg 给模型，原件留着。
 MODEL_FORMATS = {"JPEG", "PNG", "GIF", "WEBP"}
 _MIME_BY_FORMAT = {"JPEG": "image/jpeg", "PNG": "image/png", "GIF": "image/gif", "WEBP": "image/webp"}
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 AV_EXTS = {".ogg", ".mp3", ".wav", ".m4a", ".flac", ".aac", ".mp4", ".webm", ".mov"}
 
-_META = "meta.json"
-_THUMB = "thumb.jpg"
-_MODEL = "model.jpg"
-_RESERVED = {_META, _THUMB, _MODEL}
 _INCOMING = ".incoming"
 
 _room_name: Optional[str] = None
@@ -161,25 +161,6 @@ def valid_id(x) -> bool:  # noqa: ANN001
 
 def new_id(prefix: str = "f") -> str:
     return f"{prefix}{uuid.uuid4().hex[:20]}"
-
-
-_BAD_NAME_CHARS = re.compile(r"[\x00-\x1f\x7f/\\\[\]()<>]")
-
-
-def sanitize_name(name: str, fallback: str = "file") -> str:
-    """App / bot 给的文件名 → 落盘用的名字：只取最后一段、去掉控制符和会搅乱
-    `[Attached …: 名 (saved at …)]` 那行的括号、截到 120 字符。空的、`.` 开头的、跟保留名撞的加前缀。"""
-    n = os.path.basename(str(name or "").replace("\\", "/")).strip()
-    n = _BAD_NAME_CHARS.sub("_", n)
-    n = re.sub(r"\s+", " ", n).strip(" .")
-    if not n:
-        n = fallback
-    if len(n) > 120:
-        root, ext = os.path.splitext(n)
-        n = root[: 120 - len(ext[:16])] + ext[:16]
-    if n in _RESERVED or n.startswith("."):
-        n = "_" + n
-    return n
 
 
 def _room_dir(room: Optional[str] = None, root: Optional[str] = None) -> Optional[str]:
@@ -625,32 +606,7 @@ def bot_line_text(atts: list[dict]) -> str:
     return "\n".join(out)
 
 
-# ── 飞书标记：`[Attached image|file: 名 (saved at 路径)]` ─────────────────────
-
-#: 跟 App `CCChatText.attachments` 认的同一种格式。后面可能跟飞书那段 [NOTE: …]，一并吃掉（那是写给模型的）。
-MARKER_RE = re.compile(
-    r"\[Attached (image|file): ([^\]\n]*?) \(saved at (/[^)\n]+)\)\]"
-    r"(?:\s*\[NOTE: [^\]\n]*\])?")
-_FAILED_IMG_RE = re.compile(r"\[Failed to download image: [^\]\n]*\]")
-
-
-def scrub_markers(text: str) -> tuple[str, int]:
-    """只抹路径、不登记（一次性清理脚本、影子兜底用）：标记换成「[图片] 名」/「[文件] 名」。返回 `(新文字, 换了几处)`。"""
-    n = 0
-
-    def _sub(m):  # noqa: ANN001
-        nonlocal n
-        n += 1
-        word, name = m.group(1), sanitize_name(m.group(2).strip())
-        ext = os.path.splitext(name)[1].lower()
-        if word == "image" or ext in IMAGE_EXTS:
-            return f"[图片] {name}"
-        return f"[文件] {name}"
-
-    out = MARKER_RE.sub(_sub, text or "")
-    out, k = _FAILED_IMG_RE.subn("[图片下载失败]", out)
-    return out, n + k
-
+# ── 飞书标记：`[Attached image|file: 名 (saved at 路径)]`（正则和抹路径在 core/attach_markers.py） ──
 
 def register_markers(text: str, *, src: str = "feishu", room: Optional[str] = None,
                      root: Optional[str] = None) -> tuple[str, list[dict]]:

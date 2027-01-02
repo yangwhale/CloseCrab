@@ -74,6 +74,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from ..core.attach_markers import scrub_markers
 from ..core.line_ids import UI_PREFIX
 
 log = logging.getLogger("closecrab.voice.app_chat_shadow")
@@ -215,7 +216,6 @@ class AppChatShadow:
             # 最后一道闸：附件标记里的服务器路径（飞书 `[Attached …(saved at /tmp/…)]`）不进影子。
             # 正常路径上调用方已经换成「[图片]」并带了 atts，这里只兜漏网的。
             if "(saved at /" in text or "[Failed to download image:" in text:
-                from .files import scrub_markers
                 text = scrub_markers(text)[0]
             if side not in SIDES:
                 _log.debug("影子：未知 side %r，按 bot 记", side)

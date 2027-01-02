@@ -528,7 +528,7 @@ LiveKit 和 App 全靠它；后半才是 Discord 语音专用。符号级分配�
 
 ### 3.5 第 9 批：依赖倒置设计
 
-> 状态：**设计稿（2027-01-02），待 Chris 审，代码没动。** 行号以 main `4efca79` 为准。
+> 状态：**设计已审（Chris 2027-01-02 16:48 拍板，见 3.5.9）；9a～9c 已做（分支 `day/batch9abc`，等实机回归），9d～9g 未动。** 3.5.2 的行号以 main `4efca79` 为准（做 9a～9c 之前）。
 > 范围：R9～R13（第 7、8 批显形的 24 条分层违规、15 个模块对），外加同层的小环 `app.chat_shadow ⇄ app.files`（下文叫 C2）。
 
 #### 3.5.1 目标和验收口径
@@ -883,14 +883,14 @@ def install(*, playback_control: Callable[[], "PlaybackControl"]) -> None:
   这批不改 Firestore、不改 App 协议（契约 `contracts/app-livekit.v1.json` 不动，`test_app_contract` 照常对拍）、不改磁盘路径和 logger 名，所以回滚不用迁移数据，App 也不用跟着回滚。
 - **上线节奏**：每批合并以后先在一个 bot 上跑实机回归，过了再 `launcher.sh restart all`。9d 和 9f 各自单独占一个白天，不跟别的批次合在一起上。
 
-#### 3.5.9 需要 Chris 拍板的
+#### 3.5.9 拍板结果（Chris 2027-01-02 16:48）
 
-1. **`wiring.install()` 在哪调**：推荐放在 `main.py`，紧挨着 `AppChannel.attach()` 之前。main 是装配点，`BotVoiceClient` 管的是「说话」，替 App 往房间上挂 RPC 不是它的事。
-   另一个选项是放进 `BotVoiceClient.start()`：好处是所有「起语音」的路径都自动带上，坏处是 bot 层的门面要认识 App 的装配。
-2. **「没合成」账本下沉到 `playback/`**（推荐），还是留在 `app/`、改用回调通知。
-3. **开工前提**：第九节第 7、8 批两行还写着「未合 main，等实机回归」，但代码已经在 main 上了。要确认这两批的实机回归是否已经做过：9d 以后的改动都叠在它们上面。
-4. **CI 要不要连环一起挡**（9g，推荐）：`cycles --strict` 进 `arch` job，以后新长出来的 lazy 环也会让 CI 变红。
-5. **实机回归的时间**：9d、9f 各要一轮两台设备的全量回归，9c、9e 各要一轮短的。9a、9b 可以跟在别的批次后面顺带验。
+1. **`wiring.install()` 放在 `main.py`，紧挨在 App 通道挂接（`AppChannel.attach()`）之前。已定。** 9d 用到，9d 照这个做。
+   不放进 `BotVoiceClient.start()`：bot 层的门面不认识 App 的装配。
+2. **「没合成」账本下沉到 `playback/`。已定，就是 9b**（`playback/unsynth.py`，磁盘目录、logger 名不变），不改成回调。
+3. **开工前提已满足**：第 7、8 批 2027-01-02 在 tiemu 上实机回归通过（Chris 16:20），见第九节。
+4. **环的检查要挡合并。已定，在 9g 做**：`cycles --strict` 进 CI 的 `arch` job，以后新长出来的 lazy 环也会让 CI 变红。
+5. 实机回归的节奏照 3.5.8：9a～9c 一起推 `day/batch9abc`，先在 tiemu 上实机回归，过了再合 main；9d、9f 各自单独占一个白天。
 
 ---
 
@@ -1144,4 +1144,5 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | A5 浏览器语音部署工具 ＋ Live2D | 完成 | 本行所在提交（`archive(web-voice-tools): ...`） | 按第八节第 6、7 条（Chris 2027-01-02 拍板）。删 `assets/live2d/`（25 个文件）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`、`scripts/voice-healthcheck.sh`、`infra/livekit/frontend-env.local.tmpl`、`livekit-frontend.service.tmpl`；`config-manage.py` 删 `set-livekit` 和 `set livekit` 防呆；`install-livekit.sh` 删 `frontend` / `agent` 组件、房间白名单和只给前端用的 5 个旗标（1093 → 699 行），`deploy.sh` 删两个只转发给前端的旗标；`voice-deploy-quickstart.md` 改写成只讲 SFU ＋ 反代。跟第八节的出入：App 签票的 native 共享密钥原来只由 frontend 组件确保，改挂到 `sfu` 组件（规则不变）；`infra/livekit/frontend/` 没删（签票服务照抄的原型，`test_app_chat` 对拍），`infra/livekit/agent/` 和它的 unit 模板没删（App「语音常开」的 Gemini Live 助手，只摘了安装组件）；Caddy 两个模板整份留（gclb-iap 挂 App 的 `/native/*`，direct 回源前端和 SFU 分不开）。SFU、签票、TURN、`infra/lk-hk/` 一行没动。tag `archive/live2d-web-voice-tools-20270102` → `a64b940`（本地，待推） |
 | 7 | 完成 | 378e74e（rename）＋ 0a31b6e（`arch batch 7: split livekit_out ...`） | 按 3.3.4 拆成 `livekit/{state,identity,room,speaker}` ＋ `app/{status,reply_text,reply_audio,playsync,playback_rpc}`，按 3.4 改名 `enable` / `disable`、`_playback_engine`、`is_app_identity` / `app_identities`、`publish_agent_state` / `publish_status_line`。134 个顶层符号 AST 比对：除 import、`global` 和 `state.X` / `模块.X` 的写法外逐字不变（唯一的正文差异是 `app_identities` 的 docstring 里旧名 `_app_sender_ok` 改成新名）。出入见 3.3.4 末尾「第 7 批实际做法」：旧路径不留壳；少数被测试打补丁的名字写成 `模块.X`；`_log` 归 `reply_text`。分层：这批把 R9 / R10 / R13 搬进分层表，`layers` 显出 12 条（10 个模块对），全是第七节预演表里的，登记进 `architecture-baseline.txt`（带 R 编号注释），`--baseline --strict` 0 条新违规。循环：top 边 0 组；top+lazy 仍是 2 组，大组里 `voice.livekit_out` 换成了它拆出来的 `livekit.room`、`livekit.speaker`、`app.playsync`、`app.playback_rpc`、`app.reply_text`（7 → 11 个模块），没有新的组。**；2027-01-02 在 tiemu 上实机回归通过（Chris 16:20），快进合入 main 4efca79 |
 | 8 | 完成 | 2be71f8（rename）＋ 4367f87（`arch batch 8: split discord_voice_sidecar ...`） | 按 A2 之后的实际文件调整 3.3.5（见该节末尾「第 8 批按 A2 之后的实际文件做」）：拆成 `playback/{replay_buf,batching,synth,speak_queue}` ＋ `speech/cloud_tts`，旧路径留壳指向 `playback.synth`（第五节）。按 3.4 改名 `_voice_loop` / `_voice_thread`、`set_host_bridge`。126 个顶层符号 AST 比对（含 `global` 声明逐个核对）：除 import 和 8 个写成 `模块.X` 的名字外逐字不变，函数体里的 import 一行没动。分层：R11 / R12 显形，`layers` 从 12 条到 24 条（新增 5 个模块对，全在第七节预演表里），登记进基线，`--baseline --strict` 0 条新违规。循环：top 边 0 组；top+lazy 仍是 2 组，大组里 `voice.discord_voice_sidecar` 换成 `playback.replay_buf`、`playback.speak_queue`、`playback.synth`（11 → 13 个模块），`batching`、`cloud_tts` 不在环里。**；2027-01-02 在 tiemu 上实机回归通过（Chris 16:20），快进合入 main 4efca79 |
-| 9 | 设计稿待审 | | 方案见 3.5（2027-01-02，`day/batch9-design`），代码未动 |
+| 9 | 进行中 | | 设计见 3.5（Chris 2027-01-02 16:48 拍板，结果记在 3.5.9）。9a～9c 在分支 `day/batch9abc`（rebase 在 main `a9da93f` 上），**未合 main，等 tiemu 实机回归**；9d～9g 未动 |
+| 9a C2 | 完成 | 本行所在提交（`arch batch 9a: ...`） | 新建 `core/attach_markers.py`，`app/files.py` 改成从它导入（`app_files.scrub_markers` 等旧写法照旧能用，`channels/app`、`scripts/app-chat-scrub-paths.py` 没改）；`chat_shadow.record` 里那行 lazy import 改成顶层导入 core。10 个名字 AST 比对逐字不变（含 docstring），`files.py` 其余 66 个、`chat_shadow.py` 47 个顶层符号除 import 外逐字不变。**跟设计的出入**：除了设计列的 5 个名字，`sanitize_name` 还要用 `_BAD_NAME_CHARS` 和 `_RESERVED`，`_RESERVED` 又由附件目录的三个保留文件名 `_META` / `_THUMB` / `_MODEL` 组成，这 4 个一起挪下来（只有一份定义，`files.py` 从 core 导入）。测试：新增 `test_attach_markers.py`（6 条：抹路径三条、`sanitize_name`、`app_files` 上的旧名字 `is` core 里的对象、子进程里 import core 不带进 `closecrab.app.*`），`test_app_files` 里 `sanitize_name` 和 `scrub_markers` 两条挪过去。pytest 1809 过（基线 1805 ＋ 新 6 − 挪走 2）；ruff 过；`check-imports` 0；`layers --baseline --strict` 0 条新违规。`layers` 24 条不变；`cycles` top 0 组，top+lazy 2 → **1 组**（13 个模块，`chat_shadow ⇄ files` 那组没了）。基线文件没有要删的行（C2 是同层环，不在基线里） |
