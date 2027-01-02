@@ -439,7 +439,7 @@ class TurnMixin:
                 return
 
             # 文本指令处理
-            cmd = _ctl_body.split()[0].lower() if _ctl_body else ""
+            cmd = _ctl_body.split()[0].lower().rstrip("。.!！?？,，") if _ctl_body else ""
             if cmd in _TEXT_COMMANDS:
                 arg = _ctl_body[len(cmd):].strip()
                 await self._handle_text_command(cmd, user_key, chat_id, message_id, arg)
@@ -476,7 +476,7 @@ class TurnMixin:
                 await self._async_send_text(chat_id, "✅ 已关闭语音模式, 恢复正常回复。")
                 return
             # 单说"语音模式" / "语言模式" 当 toggle: 当前关→开, 当前开→关
-            if normalized in ("语音模式", "语言模式", "/voice-mode", "/voice"):
+            if normalized in ("语音模式", "语言模式", "/voice-mode"):
                 if user_key in self._text_voice_mode_users:
                     self._text_voice_mode_users.discard(user_key)
                     self._persist_voice_mode_users()

@@ -286,3 +286,13 @@ def test_botcore_app_turn_normal_sentence():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_voice_command_with_trailing_punct_not_toggle():
+    # 语音转写常带句号：「/voice。」也要走已停用提示那条命令，不能落到语音模式开关
+    for text in ("/voice", "/voice。", "/voice.", "/voice！"):
+        core = _Core()
+        ch = _feishu(core)
+        _inject(ch, APP_TEXT + text)
+        assert ch.cmds and ch.cmds[0][0] == "/voice", (text, ch.cmds)
+        assert ch._text_voice_mode_users == set(), text
