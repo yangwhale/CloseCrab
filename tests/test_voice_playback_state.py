@@ -453,15 +453,15 @@ def test_state_is_published_on_livekit_topic(monkeypatch):
 
 
 def test_live_gate_ignores_local_state(monkeypatch):
-    """LiveKit 音轨开关只看播放器：App 本地播（状态在放、播放器空着）时音轨照样关，不白发静音包。"""
-    from closecrab.livekit import speaker as lk_speaker
+    """LiveKit 音轨开关只看播放器：App 本地播（状态在放、播放器空着）时音轨照样关，不白发静音包。
+    （第 9 批 9c 起判据在 `output.player_sounding`，由 `get_player()` 挂成 speaker 的探针。）"""
     from closecrab.playback import output as P
     from closecrab.playback.player import Sink, UnifiedPlayer
     pl = UnifiedPlayer([Sink(name="x", write=lambda b: None, online=lambda: True)], frame_interval_s=FRAME_S)
     monkeypatch.setattr(P, "_player", pl)
     PS.STATE.start("A", 1, PS.LOCAL, 10.0)
     assert P.progress()[2] is True, "对外的进度认状态"
-    assert lk_speaker._still_playing() is False, "音轨开关不认"
+    assert P.player_sounding() is False, "音轨开关不认"
 
 
 def test_snapshot_op_marks_explicit_vs_reanchor():

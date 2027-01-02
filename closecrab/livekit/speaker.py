@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import audioop
 import logging
+from typing import Callable
 
 from . import state
 
@@ -79,19 +80,32 @@ def clear() -> None:
 _WARMUP_MS = 200
 
 
+#: 「播放器还在播吗」的探针（第 9 批 9c）。由播放器的主人 `playback.output.get_player()` 建播放器时挂上：
+#: 音频只能经播放器的 sink 写进这里，所以这里一旦有数据，探针必然已经挂上。没挂就按不在播处理。
+_playing_probe: Callable[[], bool] | None = None
+
+
+def set_playing_probe(fn: Callable[[], bool] | None) -> None:
+    """【任意线程，启动时调一次】挂上 / 摘掉「播放器还在播吗」的探针。None ＝ 摘掉。"""
+    global _playing_probe
+    _playing_probe = fn
+
+
 def _still_playing() -> bool:
     """播放器是不是还在播当前这一段（在播 ＝ 有段在、没 IDLE、没暂停）。
 
     暂停算「不在播」—— 暂停时就该静音：不发包，客户端也才知道真停了。
     问不到就当不在播：宁可偶尔多关一次（下次开口会重新打开），
-    也别因为一个异常让轨一直开着白发包。
+    也别因为一个异常让轨一直开着白发包。探针没挂（播放器还没建）也按不在播。
+
+    判什么由探针决定（`playback.output.player_sounding`）；这里不认识播放器（第 9 批 9c，
+    以前 lazy import `playback.output`，livekit 反向依赖了 playback，docs/architecture.md R10）。
     """
+    probe = _playing_probe
+    if probe is None:
+        return False
     try:
-        from ..playback import output as playback
-        # 只看播放器本身（2026-12-15）：`playback.progress()` / `is_paused()` 现在会把 App 本地播的段
-        # （服务端状态里在放、播放器不经手）也算进去，拿它判会让这条音轨在没声音时一直开着白发包。
-        p = playback.player_progress()
-        return bool(p and p[2]) and not playback.get_player().is_paused
+        return bool(probe())
     except Exception:
         log.debug("问播放器状态失败，按不在播处理", exc_info=True)
         return False

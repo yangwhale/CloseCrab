@@ -141,17 +141,14 @@ def _restore_livekit_state():
     """_reset() 直接改 `livekit.state` 的模块全局；用完放回去，别漏给同进程后面的测试。"""
     names = ("_track", "_source", "_pending", "_has_data", "_stopping")
     saved = {n: getattr(lk_state, n) for n in names if hasattr(lk_state, n)}
-    from closecrab.playback import output as playback
-    had_player = playback._player is not None
+    # 探针也摘掉再放回：同进程前面的测试建过播放器就会挂上真探针，这里的场景要的是「没有播放器」。
+    # （第 9 批 9c 以前 `_still_playing()` 会顺手建出播放器单例，这里原来要收尾；现在 speaker 不认识播放器了。）
+    saved_probe = lk_speaker._playing_probe
+    lk_speaker.set_playing_probe(None)
     yield
     for n, v in saved.items():
         setattr(lk_state, n, v)
-    # _pump 每秒问一次 `_still_playing()` → playback.player_progress() → get_player()，
-    # 会顺手建出进程级的统一播放器单例（带一条 voice-player 线程）。原来没有就收掉，
-    # 不然后面的测试（播放口令、三端对称那几份）会撞上一个本不该存在的播放器。
-    if not had_player and playback._player is not None:
-        playback._player.close()
-        playback._player = None
+    lk_speaker.set_playing_probe(saved_probe)
 
 
 def test_gate_main():

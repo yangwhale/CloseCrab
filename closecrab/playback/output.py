@@ -136,6 +136,11 @@ def get_player() -> UnifiedPlayer:
             )
             _player.start()
             log.info("统一播放器已启动 (livekit)")
+            # LiveKit 音轨关之前要问「播放器还在播吗」（speaker._still_playing）。探针由播放器的主人在这里挂：
+            # 音频只能经上面的 sink 写进 speaker，所以 speaker 里有数据时探针必然已经挂上（第 9 批 9c）。
+            k = _lk_speaker()
+            if k is not None:
+                k.set_playing_probe(player_sounding)
         return _player
 
 
@@ -386,6 +391,15 @@ def stop() -> bool:
 def player_progress():
     """只看播放器（LiveKit 音轨开关用：播放器里有没有声音要出去）。"""
     return get_player().progress()
+
+
+def player_sounding() -> bool:
+    """播放器是不是还在播当前这一段（有段在、没 IDLE、没暂停）。LiveKit 音轨开关的探针，
+    `get_player()` 建播放器时挂到 `livekit.speaker` 上；speaker 一秒没新音频时问它，在播就不关轨（TTS 句间停顿）。"""
+    # 只看播放器本身（2026-12-15）：`playback.progress()` / `is_paused()` 现在会把 App 本地播的段
+    # （服务端状态里在放、播放器不经手）也算进去，拿它判会让这条音轨在没声音时一直开着白发包。
+    p = player_progress()
+    return bool(p and p[2]) and not get_player().is_paused
 
 
 def progress():
