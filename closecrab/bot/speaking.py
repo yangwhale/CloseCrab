@@ -41,7 +41,7 @@ class SpeakingMixin:
 
         `speech` 给了就用它、不看 metadata —— 给那些「回复要念、但这一轮原来没有中间播报」
         的路（飞书 inbox 派活、卡片按钮答案、后台回报）：标记挂到 metadata 上会顺带装上中间播报。
-        返回哪条路收下了（``"player"`` / ``"zello"`` / ``""``），见 `speak_text`。
+        返回收没收下（``"player"`` / ``""``），见 `speak_text`。
         通道显示完回复再调它（飞书：回复卡片 patch 完之后），声音和画面的先后照旧。
 
         这一轮有讲课分段计划（`dispatch_ui` 按 show 卡切的）且整段念：每段各自交给播放器（`_speak_segments`）。
@@ -183,7 +183,7 @@ class SpeakingMixin:
         # 2) 交给播放器：第一段不进播放器 ⇒ 整个退回老路
         for n, (_k, sp, dp, fid) in enumerate(segs):
             try:
-                route = vc.say_route(sp, fid=fid, zello_fallback=False, turn_log=turn_log, display=dp,
+                route = vc.say_route(sp, fid=fid, turn_log=turn_log, display=dp,
                                      publish_text=False, feishu_card=(n == 0))
             except Exception:  # noqa: BLE001
                 log.debug("say_route 失败", exc_info=True)
@@ -202,7 +202,7 @@ class SpeakingMixin:
         try:
             from ..core.speech import heard_live
             ls = vc.live_listeners()
-            live = heard_live(streaming=True, zello_took=False, discord_connected=bool(ls.get("discord")),
+            live = heard_live(streaming=True, discord_connected=bool(ls.get("discord")),
                               livekit_listener=bool(ls.get("livekit")))
         except Exception:  # noqa: BLE001
             log.debug("判断语音听众失败，按没人听处理", exc_info=True)
@@ -222,7 +222,7 @@ class SpeakingMixin:
         原来是飞书的 `_send_voice_summary` 前半段，一个字没改：先滤（只念带情绪标签的段落，
         漏标签的补 [casually]）→ 新 fid → `say_route` → 判有没有真人在流式听 →
         告诉各通道「这段在播」。返回哪条路收下了：``"player"``（统一播放器，App 的回复
-        文字和整段音频也由它推）/ ``"zello"`` / ``""``（一个出口都不在线）。
+        文字和整段音频也由它推）/ ``""``（一个出口都不在线）。
 
         `display`：推 App 聊天框 / 影子行的那份文字（完整回复，含代码块 / 表格）。
         不给就跟原来一样用念的那份（过滤后的）—— 提示、后台回报这些本来就只有一份。
@@ -246,9 +246,6 @@ class SpeakingMixin:
         except Exception:
             log.debug("say_route 失败", exc_info=True)
         streaming = route == "player"
-        zello_took = route == "zello"
-        if zello_took:
-            log.info("Voice summary via Zello (Discord offline, fid=%s)", fid)
         # 「播放器收下了」≠「有人听见了」—— 判据在 `speech.heard_live()` 里。
         discord_on = livekit_listener = False
         if streaming and vc is not None:
@@ -257,7 +254,7 @@ class SpeakingMixin:
                 discord_on, livekit_listener = bool(ls.get("discord")), bool(ls.get("livekit"))
             except Exception:
                 log.debug("判断语音听众失败，按没人听处理", exc_info=True)
-        live = heard_live(streaming=streaming, zello_took=zello_took,
+        live = heard_live(streaming=streaming,
                           discord_connected=discord_on, livekit_listener=livekit_listener)
         for ch in list(self._channels):
             try:
@@ -277,7 +274,7 @@ class SpeakingMixin:
 
         闸门只此一份，问过了再分给各路（统一播放器 ＋ 通道自己的路，例如飞书那条
         LiveKit broadcast page）—— 复制一份迟早分叉，表现是「有时候挡得住有时候挡不住」。
-        无 fid ＝ 只出声那一档：不落盘、不可回放、不占进度条。中间播报原来就不走 Zello 独立路径。
+        无 fid ＝ 只出声那一档：不落盘、不可回放、不占进度条。
         开场白里的 `<display>` 块不念（`drop_blocks`）。
         """
         from ..core.display_tags import drop_blocks
@@ -296,7 +293,7 @@ class SpeakingMixin:
             return
         try:
             from .voice_client import get_client
-            get_client().say(text, zello_fallback=False)
+            get_client().say(text)
         except Exception:
             log.debug("中间播报交给 Voice Client 失败", exc_info=True)
         for ch in list(self._channels):

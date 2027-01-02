@@ -15,7 +15,7 @@ bot 进程里以 `<bot>-speaker` 进房的那条连接收下（livekit_out），
   4. 注入参数：open_id / chat_id 原样、content 四行格式、source="closecrab-app"、voice=False
   5. 主通道没就绪 ⇒ 丢弃并 warning；飞书接不了（主人没私聊过）⇒ BotCore 自己跑、回复回 App
   6. 处理器注册在 `lk.chat` 上（挂在 livekit_out 那条连接上，跟播放 RPC 同一处）；main.py 挂了通道；
-     inject_synthetic_text 带 source 参数且默认仍是 zello-stt（Zello 不用改）
+     inject_synthetic_text 带 source 参数，默认空串（Zello 2027-01-02 归档）
 
 跑法：`python3 -m pytest -q test_app_chat.py` 或 `python3 test_app_chat.py`。
 不起 LiveKit、不连飞书：见 `_livekit_harness.py`。
@@ -289,10 +289,10 @@ def test_session_owner_logic():
 def test_inject_synthetic_text_has_source_param():
     src = source_of("closecrab.channels.host")
     m = re.search(r"async def inject_synthetic_text\(self, open_id: str, chat_id: str, text: str,\s*"
-                  r"source: str = \"zello-stt\", voice: bool = False(?:, app_line: str = \"\")?\):", src)
-    assert m, "inject_synthetic_text 要带 source 参数，默认 zello-stt（Zello 调用方不改）"
+                  r"source: str = \"\", voice: bool = False(?:, app_line: str = \"\")?\):", src)
+    assert m, "inject_synthetic_text 要带 source 参数，默认空串"
     body = src[m.end():m.end() + 2500]
-    assert 'synthetic_id = f"{source}-' in body
+    assert 'synthetic_id = f"{source or \'injected\'}-' in body
     assert "Zello inject" not in body
 
 

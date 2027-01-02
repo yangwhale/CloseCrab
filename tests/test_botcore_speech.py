@@ -8,7 +8,7 @@
        不带    → 不调 say
   2. 念了之后告诉每个通道「这段 fid 在播」，有没有真人在听（heard_live）由 BotCore 判；
      飞书据此发播放控制卡片（没人听不发）
-  3. 中间播报（开场白、工具提示）：语音模式这一轮由 BotCore 装回调、问闸门、say(zello_fallback=False)；
+  3. 中间播报（开场白、工具提示）：语音模式这一轮由 BotCore 装回调、问闸门、say(text)（不带 fid）；
      非语音模式不装；同一工具连发 ≥2 次跳过；超长开场白不念
   4. 主通道接不了（BotCore 自己跑）：语音模式先念，播放器收下就不再把文字发回 App（防同一句两个气泡）
   5. 飞书通道代码里不再调 Voice Client 的说话入口（say / say_route / hint_allowed）
@@ -130,7 +130,6 @@ def test_heard_live_from_listeners_and_route():
     cases = [("player", {"discord": False, "livekit": True}, True),
              ("player", {"discord": True, "livekit": False}, True),
              ("player", {"discord": False, "livekit": False}, False),
-             ("zello", {"discord": False, "livekit": False}, True),
              ("", {"discord": True, "livekit": True}, False)]
     for route, ls, want in cases:
         async def go():
@@ -244,7 +243,7 @@ def test_hints_only_in_voice_mode_and_gated():
     ch = _turn_with_events("voice", events, vc)
     texts = [t for t, _ in vc.hints]
     assert texts[0] == "[casually] 好我去查"                       # 开场白
-    assert all(zf is False for _, zf in vc.hints)                   # 中间播报不走 Zello 独立路径
+    assert all(fid == "" for _, fid in vc.hints)                   # 中间播报不带 fid
     assert len(texts) == 4, texts                                  # 开场白 + Bash×2 + Read
     assert all(fid == "" for _, _, fid, _ in ch.speech)            # 通道收到的都是无 fid 那一档
     assert vc.said == []                                           # 中间播报不进正式那一档
@@ -378,7 +377,7 @@ def test_feishu_does_not_call_voice_client_speak():
 
 def test_botcore_is_the_one_calling_say():
     src = source_of("closecrab.bot")  # BotCore 拆成 mixin，整个包一起查
-    assert "vc.say_route(text, fid=fid, turn_log=turn_log, display=display)" in src and "get_client().say(text, zello_fallback=False)" in src
+    assert "vc.say_route(text, fid=fid, turn_log=turn_log, display=display)" in src and "get_client().say(text)" in src
 
 
 # ── 6. 文本过滤逐字搬家 ────────────────────────────────────────────────

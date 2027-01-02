@@ -11,8 +11,8 @@
 
 ## 这一层**只转调，不改行为**（第 1 步）
 
-每个方法内部原样调现有函数 —— `discord_voice_sidecar`、`playback`、`livekit_out`、
-`zello_voice_sidecar` 里的那些。全局状态还在那几个模块里，这里一个都没搬
+每个方法内部原样调现有函数 —— `discord_voice_sidecar`、`playback`、`livekit_out`
+里的那些（Zello 2027-01-02 归档，见 docs/ARCHIVED.md）。全局状态还在那几个模块里，这里一个都没搬
 （那是第 3 步）。所以「一个进程一个实例」现在是**约定**不是隔离：
 `init_client()` / `get_client()` 拿到的永远是同一个。
 
@@ -87,11 +87,6 @@ def _dvs():
     return m
 
 
-def _zsv():
-    from ..voice import zello_voice_sidecar as m
-    return m
-
-
 def _lko():
     from ..voice import livekit_out as m
     return m
@@ -159,7 +154,7 @@ class BotVoiceClient:
     # ── 起停 ────────────────────────────────────────────────────────────
 
     def start(self) -> None:
-        """开机自启：TTS 音色 → 语音线程 → Discord 语音 sidecar → Zello → LiveKit 输出。
+        """开机自启：TTS 音色 → 语音线程 → Discord 语音 sidecar → LiveKit 输出。
 
         跟 main.py 原来那几段一模一样：顺序不变，每一路各自 try，一路失败不影响别的，
         各路照旧按 Firestore 里持久化的开关决定起不起。
@@ -170,7 +165,7 @@ class BotVoiceClient:
         """
         bot = self.bot_name
 
-        # TTS 音色: bot 级设置, Discord 和 Zello 共用。必须在两个 sidecar 之前、
+        # TTS 音色: bot 级设置, 所有出口共用。必须在 sidecar 之前、
         # 且不受 voice_sidecar 开关影响 —— 挂在 Discord 启动流程里的话,
         # /discordoff 之后重启就没人读它了。
         try:
@@ -196,13 +191,7 @@ class BotVoiceClient:
             except Exception as e:
                 log.warning(f"Discord 语音 sidecar 启动失败 (non-fatal): {e}")
 
-        # Zello PTT 语音 sidecar
-        try:
-            _zsv().start(bot)
-        except Exception as e:
-            log.warning(f"Zello sidecar 启动失败 (non-fatal): {e}")
-
-        # LiveKit 输出旁路 (发送方向: TTS → LiveKit 房间)。跟 Discord / Zello 并联,
+        # LiveKit 输出旁路 (发送方向: TTS → LiveKit 房间)。跟 Discord 并联,
         # 由 /lkon /lkoff 控制, 开关状态在 channels.livekit.enabled, 这里按它自启。
         try:
             _lko().start(bot)
@@ -212,7 +201,7 @@ class BotVoiceClient:
     def stop(self) -> None:
         """停掉本进程里的出口，**不改持久化开关**（下次启动照旧按开关来）。
 
-        ⚠️ 只停 LiveKit 和 Zello。Discord sidecar 现在只有一个会把
+        ⚠️ 只停 LiveKit。Discord sidecar 现在只有一个会把
         `voice_sidecar=false` 写回 Firestore 的停法（`stop_sidecar`），
         拿它当「进程退出时收尾」会让下次重启不再连 Discord —— 所以这里不碰它，
         第 3 步把状态收进实例时再补一个不落盘的停法。要关 Discord 用 `disable("discord")`。
@@ -221,69 +210,53 @@ class BotVoiceClient:
             _lko().stop()
         except Exception:
             log.warning("停 LiveKit 输出失败", exc_info=True)
-        try:
-            _zsv().stop()
-        except Exception:
-            log.warning("停 Zello sidecar 失败", exc_info=True)
 
     def enable(self, outlet: str) -> tuple[bool, str]:
-        """按出口打开（飞书 /discordon /zelloon /lkon /hlson），并持久化。返回 (ok, 给用户看的话)。
+        """按出口打开（飞书 /discordon /lkon），并持久化。返回 (ok, 给用户看的话)。
 
-        discord / zello / livekit 会阻塞几秒等连上 —— 在事件循环里请包 `asyncio.to_thread`。
+        discord / livekit 会阻塞几秒等连上 —— 在事件循环里请包 `asyncio.to_thread`。
         """
         if outlet == "discord":
             return _dvs().start_sidecar(self.bot_name)
-        if outlet == "zello":
-            return _zsv().start_sidecar(self.bot_name)
         if outlet == "livekit":
             return _lko().start_sidecar(self.bot_name)
-        if outlet == "hls":
-            return True, _zsv().start_hls()
         raise ValueError(f"未知出口: {outlet}")
 
     def disable(self, outlet: str) -> tuple[bool, str]:
-        """按出口关闭（飞书 /discordoff /zellooff /lkoff /hlsoff），并持久化。
+        """按出口关闭（飞书 /discordoff /lkoff），并持久化。
 
         discord 只断 Discord 连接，语音线程照跑，别的出口不受影响。
         """
         if outlet == "discord":
             return _dvs().stop_sidecar(self.bot_name)
-        if outlet == "zello":
-            return _zsv().stop_sidecar(self.bot_name)
         if outlet == "livekit":
             return _lko().stop_sidecar(self.bot_name)
-        if outlet == "hls":
-            return True, _zsv().stop_hls()
         raise ValueError(f"未知出口: {outlet}")
 
     # ── 说话 ────────────────────────────────────────────────────────────
 
-    def say(self, text: str, fid: str = "", backend: str = "", *,
-            zello_fallback: bool = True) -> bool:
+    def say(self, text: str, fid: str = "", backend: str = "") -> bool:
         """带情绪标签的文字 → 合成 → 出声 → 存档 → 推 App。立即返回，不阻塞。
 
         fid 非空 = 正式回复（落盘可重播、上进度条）；空 = 中间提示音。
         一个出口都不在线返回 False。
-
-        zello_fallback：统一播放器没收下、而 Zello 连着时，走 Zello 那条独立 TTS
-        （原来散在飞书 / livekit_io 三处的写法）。飞书中间播报原来不走这条，传 False。
         """
-        return bool(self.say_route(text, fid, backend, zello_fallback=zello_fallback))
+        return bool(self.say_route(text, fid, backend))
 
     def say_route(self, text: str, fid: str = "", backend: str = "", *,
-                  zello_fallback: bool = True, turn_log: str | None = None,
+                  turn_log: str | None = None,
                   display: str | None = None, publish_text: bool = True,
                   feishu_card: bool = True) -> str:
-        """同 `say`，但告诉你是哪条路收下的：``"player"`` / ``"zello"`` / ``""``。
+        """同 `say`，但告诉你有没有收下：``"player"`` / ``""``。
 
-        飞书判「有没有真人在流式听」要分这两条路（`_heard_live`）：
-        Zello 独立路径自己认账，统一播放器那条还得再问出口上有没有人。
+        收下了还得再问出口上有没有真人在听（`heard_live`）。
+        （2027-01-02 前还有一条 ``"zello"``：Zello 独立 TTS 路径，随 Zello 归档删掉。）
 
         `turn_log`：这段回复属于哪一轮（日志 id，空串＝不属于任何一轮，None＝调用方不知道）。
         播放器收下时连同回复文字一起推给 App，见 `livekit_out.publish_reply_text`。
 
         `display`：推给 App 显示的那份（完整回复，含代码块 / 表格）；None ＝ 跟念的同一份。
-        只念 `text`。Zello 那条不推 App，用不到它。
+        只念 `text`。
 
         `publish_text` / `feishu_card`：见 `discord_voice_sidecar.stream_speak_text`（讲课投屏分段用）。
         """
@@ -299,18 +272,7 @@ class BotVoiceClient:
                                                  display=display, **kw))
         except Exception:
             log.debug("统一播放器 say 失败", exc_info=True)
-        if took:
-            return "player"
-        if not zello_fallback:
-            return ""
-        try:
-            z = _zsv()
-            if z.is_connected():
-                z.speak_text(text, fid=fid)
-                return "zello"
-        except Exception:
-            log.debug("Zello say 失败", exc_info=True)
-        return ""
+        return "player" if took else ""
 
     def interrupt(self, reason: str = "", queue: str = "all") -> None:
         """打断：三路一起停。`queue` 决定还没播的那些怎么办，见 `INTERRUPT_QUEUE_MODES`。
@@ -639,7 +601,7 @@ class BotVoiceClient:
                 "livekit": bool(_lko().has_listener())}
 
     def online(self) -> dict[str, bool]:
-        """各出口此刻在不在线：{"discord", "zello", "livekit"}。"""
+        """各出口此刻在不在线：{"discord", "livekit"}。"""
         return self._pb().outlets()
 
 

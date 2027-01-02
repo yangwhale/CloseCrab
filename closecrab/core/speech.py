@@ -206,7 +206,7 @@ def is_inbox_turn(msg) -> bool:  # noqa: ANN001
     return "[from: inbox" in head.lower()
 
 
-def heard_live(*, streaming: bool, zello_took: bool,
+def heard_live(*, streaming: bool,
                discord_connected: bool, livekit_listener: bool) -> bool:
     """这条回复有没有**真人正在流式听**。决定要不要让通道发播放控制卡片。
 
@@ -221,15 +221,12 @@ def heard_live(*, streaming: bool, zello_took: bool,
       （只挂飞书的那几个就是）`stream_speak_text` 在第一道门就返回 False，
       一个字节都没进队列 —— 这时候房间里有人也没人听得见。
 
-    所以是两级：先问**有没有人收下**（`streaming` / `zello_took`），
-    再问**收下的那头有没有人在听**。三个出口的「有人听」判据不一样：
+    所以是两级：先问**有没有人收下**（`streaming`），
+    再问**收下的那头有没有人在听**。两个出口的「有人听」判据不一样：
 
-    - Discord / Zello —— 连着就算。人先在频道里，bot 才进去。
+    - Discord —— 连着就算。人先在频道里，bot 才进去。
     - LiveKit —— 必须真去数房间里有没有非 agent 的参与者（`has_listener()`）。
 
-    Zello 走的是 `say_route` 里那条独立分支、不经统一播放器，
-    所以它自己认账，不看 `streaming`。
+    （2027-01-02 前还有 `zello_took`：Zello 独立路径自己认账。随 Zello 归档删掉。）
     """
-    if zello_took:
-        return True
     return bool(streaming and (discord_connected or livekit_listener))

@@ -2,14 +2,23 @@
 
 停用但将来可能恢复的功能，从主代码树移除后在这里登记。每一项都有一个 git tag
 （`archive/<功能>-<日期>`）指向**移除前**的提交，恢复时从那个 tag 取文件。
+以后可能还要用的（Zello、Discord 语音）另有一个长期分支 `archive/<功能>`，**优先从分支恢复**，
+tag 只是冗余指针（两者指向同一个提交）。
 
 恢复的通用做法：
 
 ```bash
+# 有长期分支的（优先）
+git fetch origin archive/<功能>
+git checkout origin/archive/<功能> -- <下面列的文件>
+# 只有 tag 的
 git fetch --tags
 git checkout archive/<功能>-<日期> -- <下面列的文件>
 # 再按该项「恢复时还要做」一节把调用点接回去、补配置，跑它自带的测试
 ```
+
+整块接回（文件 ＋ 全部调用点）最省事的是在 main 上 `git revert` 该项的移除提交（提交标题见各项）；
+冲突多了再退回上面按文件取、手工接调用点的做法。
 
 ---
 
@@ -29,34 +38,27 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 
 ---
 
+## Zello 对讲 ＋ HLS 直播
+
+| 项 | 内容 |
+|---|---|
+| 是什么 | `closecrab/voice/zello_voice_sidecar.py`（1532 行）：Zello Channel API 收发语音（收：Opus → STT → 注入主通道；发：复用 TTS → Opus → Zello），同一文件里还有 HLS 直播（ffmpeg 推 HLS 分片，`/hlson` `/hlsoff`） |
+| 为什么归档 | 所有 bot 的 `channels.zello.enabled` 都是 false 或没设，`hls_enabled` 没有一个是 true；归档前（2027-01-02）查本机各 bot 最近 7 天日志，Zello 只有启动时「未配置」两行，TTS 出口日志一直是 `zello=False` |
+| 长期分支 / tag | 分支 **`archive/zello`**（优先）；tag `archive/zello-20270102`（冗余）。两者都指向 `a64b940`（移除前的 main） |
+| 移除提交 | main 上标题为 `archive(zello): ...` 的那个提交 |
+| 移除的文件 | `closecrab/voice/zello_voice_sidecar.py` |
+| 改掉的调用点 | `playback/output.py`：zello sink、`_zsv` / `_zello_online` / `_zello_write`、`_on_progress` 里播完时的 `zello_signal_done_threadsafe` 和它用的 `_last_active`，`outlets()` 去掉 `"zello"` 键（sidecar 两处「TTS 出口」日志跟着改，**日志格式从 `discord= zello= livekit=` 变成 `discord= livekit=`**）；`bot/voice_client.py`：`start` / `stop` 里的 Zello、`enable` / `disable` 的 `"zello"` `"hls"`、`say` / `say_route` 的 `zello_fallback` 参数和返回值 `"zello"`；`core/speech.heard_live` 的 `zello_took`；`bot/speaking.py`、`bot/self_restart.py`、`channels/app/protocol.py` 的调用；`channels/host/`：`/zelloon` `/zellooff` `/hlson` `/hlsoff` 四个命令（`core/text_commands.py` 一并删）、Zello 桥注册；`inject_synthetic_text(source=)` 默认值从 `"zello-stt"` 改成 `""`（合成 id 变成 `injected-<…>`） |
+| 恢复时还要做 | 把上一格的调用点接回去（最省事是 revert 移除提交）。**排他闸门不能丢**：全网只有一个 Zello 账号，同账号双登会互踢、被踢的一方重连，2026 年 6～7 月实测峰值 12396 次/天；`start_sidecar` 里先查 Firestore 有没有别的 bot 占着那段必须跟着回来。开发者 token 由本地私钥每次登录现签，不要写死 |
+| 依赖的配置 | Firestore `config/zello`（username / password / channel / network）、`bots/{name}.channels.zello.enabled`、`bots/{name}.hls_enabled`（**这几个字段都没删**，留在 Firestore 里无人读）；本机 ffmpeg、libopus（ctypes 直接调，不走 pip 包）；HLS 还依赖 CC Pages 的挂载目录和反代把 `/assets/live/*` 转到本机端口 |
+| 没动的 | `tools/cc_api_live.py`（CC Pages API 里 serve HLS 分片和 SSE 的路由）：它是另一个服务的一部分，还带 SSE 事件，这次不碰；没有 ffmpeg 往里写，路由只会返回 404 |
+
+---
+
 ## 待归档（还没动，原因见下）
 
-下面两项按方向应当归档，但它们跟统一播放器 / LiveKit 共用的代码缠在一起，**这次没移除**。
+下面这项按方向应当归档，但它们跟统一播放器 / LiveKit 共用的代码缠在一起，**这次没移除**。
 要做需要改共用代码，建议白天单独做、带着实机 LiveKit 语音回归。
 完整改法（含网页 `/voice` 通话、数字人两项）、风险和跟搬家的先后顺序见 [`architecture.md`](architecture.md) 第四节。
-
-### Zello 对讲 ＋ HLS 直播
-
-- 是什么：`closecrab/voice/zello_voice_sidecar.py`（约 1500 行）。Zello Channel API 收发语音
-  （收：Opus → FunASR STT → 进主通道；发：复用 TTS → Opus → Zello），同一文件里还有
-  HLS 直播（ffmpeg 推 `assets/live/stream.m3u8`，`/hlson` `/hlsoff`）。
-- 现状：所有 bot `channels.zello.enabled=false`，`hls_enabled` 无一为 true。
-- 依赖的配置：Firestore `config/zello`（username / password / channel / network）、
-  `bots/{name}.channels.zello`、`bots/{name}.hls_enabled`；本机 ffmpeg、libopus；
-  HLS 还依赖 CC Pages 的挂载目录和反代把 `/assets/live/*` 转到本机端口。
-- 为什么这次没移除：入口不止 Zello 模块自己——
-  - 统一播放器 `voice/playback.py` 的三个 sink 之一就是 zello（`_zello_write` / `_zello_online` /
-    播完时 `zello_signal_done_threadsafe`），`outlets()` 返回值里有 `"zello"` 键，
-    `discord_voice_sidecar` 打日志时直接取 `outs["zello"]`；
-  - `BotVoiceClient.say / say_route` 的 `zello_fallback` 参数和返回值 `"zello"`，
-    调用方有 `core/bot.py`、`core/self_restart.py`、`channels/livekit.py`；
-    `core/speech.heard_live(zello_took=...)`；
-  - `test_voice_fanout.py`（测统一播放器三路扇出，直接 import Zello 模块）、
-    `test_voice_playback_wiring.py`、`test_tts_short_batch.py`。
-- 建议的做法：一次改完——删模块；`playback` 去掉 zello sink 与 `outlets()` 的键（同步改
-  sidecar 两处日志）；`say_route` 去掉 `zello_fallback` 与 `"zello"` 返回值并改全部调用方；
-  `heard_live` 去掉 `zello_took`；`host.py` 删 `/zelloon` `/zellooff` `/hlson` `/hlsoff` 与
-  Zello 飞书桥注册；改那三个测试。tag 仍打在 `ca6a304`（`archive/zello-20270102`）即可。
 
 ### Discord 语音通道专用代码
 

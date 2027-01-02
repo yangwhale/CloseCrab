@@ -346,7 +346,7 @@ Discord User ID 获取方式：开启开发者模式（设置 → 高级 → 开
 | 会话 | `/status` `/end` `/restart` `/stop` `/context` `/sessions` `/docs` |
 | 模型与推理档位 | `/model` `/low` `/medium` `/high` `/xhigh` `/think` `/mode` `/mcp` |
 | 上下文压缩 | `/cmp`（透传 Claude Code 的 compact） |
-| 语音 | `/voice` · `/discordon` `/discordoff` · `/zelloon` `/zellooff` · `/lkon` `/lkoff` · `/hlson` `/hlsoff` |
+| 语音 | `/voice` · `/discordon` `/discordoff` · `/lkon` `/lkoff` |
 
 > bot 菜单项的 `event_key` 填命令名即可（带不带 `/` 都行）。
 
@@ -450,7 +450,6 @@ FIRESTORE_DATABASE=closecrab
       "client_id": "CLIENT_ID",
       "client_secret": "CLIENT_SECRET"
     },
-    "zello": { "enabled": false }
   },
 
   "email": {
@@ -491,7 +490,6 @@ FIRESTORE_DATABASE=closecrab
 | `channels.discord.tts_voice` | — | **bot 级音色**，Gemini TTS 的 15 个 voice 之一（如 `Orus` / `Leda` / `Puck`）。流式直播和 ogg 语音消息共用它；**没配则任何 TTS 调用直接抛错** |
 | `channels.feishu.log_chat_id` | — | 专门转发日志的群 |
 | `channels.feishu.voice_mode_users` | — | 这些 open_id 发来的消息按 voice 模式处理 |
-| `channels.zello.enabled` | — | Zello PTT 开关，`/zelloon` `/zellooff` 会改写它。账号在 `config/zello`（全 bot 共享） |
 | `channels.livekit.enabled` | — | LiveKit 房间输出开关，`/lkon` `/lkoff` 会改写它。url / api_key 在 `config/livekit`、api_secret 在 Secret Manager `livekit-api-secret`（全 bot 共享，同一台 SFU 一对 key）；房间名默认 == bot 名 |
 | `email` | — | 飞书企业邮件 |
 | `team` | — | 团队配置 |
@@ -876,18 +874,16 @@ python3 scripts/watch-task.py list|stop <name>
 |---|---|---|
 | 语音消息 | 用户发语音 | Channel 层 STT（Gemini→Chirp2→Whisper）→ BotCore → 回复 + TTS ogg |
 | Discord 常驻语音频道 | `/discordon` | 边生成边推流（首帧 ~0.9s），DAVE E2EE，暂停/继续/重播 |
-| Zello PTT 对讲 | `/zelloon` | Zello Channel API：Opus 解码 → STT → 飞书消息通道；回复反向推 PTT 流 |
 | LiveKit 房间输出 | `/lkon` | 常驻连进同名房间，把 TTS **额外**推一路进去。`can_subscribe=False` + `kind=agent` 两道锁保证只发不收。断线自动退避重连（最长 30s）—— **房里只剩 bot 一个人时 SFU 会把房间当空房关掉**（实测 120s），没有重连就会悄无声息地哑掉：日志一切正常，分流打着 `livekit=False`，人在房间里怎么等都没声 |
 
 **音色是 bot 级配置**，存 `bots/{name}.channels.discord.tts_voice`（Gemini TTS 15 个 voice）。
 流式与 ogg 两条路**共用同一个来源** `closecrab/speech/tts_config.py`，没配就直接抛错 ——
 不做静默兜底，否则「改了配置不生效」这类问题查起来极其费劲。
 
-**开关落盘**：`/discordon` `/discordoff` `/zelloon` `/zellooff` `/lkon` `/lkoff` 都写回 Firestore，跨重启保持。
+**开关落盘**：`/discordon` `/discordoff` `/lkon` `/lkoff` 都写回 Firestore，跨重启保持。
+（Zello PTT 对讲 ＋ HLS 直播 2027-01-02 归档，见 [`ARCHIVED.md`](ARCHIVED.md)。）
 
-**Discord / Zello 互斥，LiveKit 并联。** 前两个回答的是同一个问题（人的耳朵挂在哪），所以是 if/elif；LiveKit 回答的是另一个问题（要不要往房间里也灌一份），所以它必须是独立的 if。`_do_speak()` 里那个 `_fanout()` 就是这条规则的落点。
-Zello 全网只有一个账号，`/zelloon` 会先检查有没有别的 bot 占着（同账号双登会互踢）。
-Zello 的开发者 token 由本地私钥**每次登录现签**，不写死（写死的会过期）。
+**LiveKit 跟 Discord 并联**，各自判在线，谁也不压着谁（统一播放器的 sink 各问各的 `online()`）。
 
 ### 接收方向怎么工作的（三条通道各不相同）
 
@@ -897,26 +893,11 @@ Zello 的开发者 token 由本地私钥**每次登录现签**，不写死（写
 |---|---|---|---|
 | 语音消息 | 平台给一个完整音频文件 | 不需要 | `speech/stt.py` |
 | Discord 语音频道 | `vc.start_recording` 连续 PCM，DAVE/MLS 逐人解密 | **silero VAD** | Gemini STT |
-| Zello | Channel API 推 Opus 帧，PTT 天然分段 | 按 PTT 起止 | 同上 |
 
 Discord 那条最复杂：解密后的 PCM 进 sink → 连续流 → silero VAD 断句 → STT →
 **复用飞书的 `CloseCrabLLM`**（Discord 只当麦克风和喇叭）→ Gemini TTS 推回。
 `instant_ack.py` 在模型还在想的时候先出一声，避免对话空着 ——
-它被 Zello 子线程和 livekit_io 主线程共用，单独抽出来是为了避免
-Zello import livekit_io 触发 silero 的主线程注册限制。
-
-### Zello：全网单账号，这不是限制是事故来源
-
-所有 bot 共用一个 Zello 账号。同账号双登会**互相踢下线**，而被踢的一方会重连，
-于是变成无限循环。2026 年 6 月底到 7 月初实测峰值 **12396 次/天**，
-根因是多个 bot 各自回落到同一份本地配置、拿同一个账号登同一个频道。
-
-所以 `/zelloon` 必须先查 Firestore 有没有别的 bot 占着 —— 这个闸门不是优化，
-是防止风暴复活的必要条件。**只续签 token 而不修排他，风暴会当场回来。**
-
-> 顺带一个排查教训：那段时间日志"很安静"，因为 7 月 10 日开发者令牌过期后谁都登不上，
-> 踢人风暴自动停了。**安静不是变好，是坏得更彻底所以没声了。**
-> 数错误频率要按类型全量分组，别拿 `tail` 看最近几条就下结论。
+它单独成一个模块、不依赖 livekit，避免 import livekit_io 触发 silero 的主线程注册限制。
 
 > **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，`discord_voice_sidecar` 在新系统上
 > import 不了，需要先装 `audioop-lts`。`tts_config.py` 刻意做成零重依赖，不受影响。
@@ -1546,7 +1527,6 @@ CloseCrab/
 │   │   └── kilo.py             # KiloWorker: HTTP SSE + part.delta 流式
 │   ├── voice/
 │   │   ├── discord_voice_sidecar.py  # Discord 常驻语音频道推流 + DAVE E2EE
-│   │   ├── zello_voice_sidecar.py    # Zello PTT 对讲（Channel API + Opus）
 │   │   ├── tts_config.py             # TTS 音色单一来源（零重依赖，3.13+ 也能 import）
 │   │   ├── gemini_tts.py             # Gemini TTS
 │   │   ├── gemini_stt.py / chirp_stt.py / funasr_stt.py

@@ -179,7 +179,7 @@ def side(monkeypatch, tmp_path):
     from closecrab.voice import livekit_out as M
     from closecrab.playback import output as P
     ev = []
-    outs = {"discord": False, "zello": False, "livekit": True}
+    outs = {"discord": False, "livekit": True}
 
     def outlets():
         o = dict(outs)
@@ -260,7 +260,7 @@ def test_play_job_local_still_plays_discord(side):
     async def go():
         await side.D._play_job(await _done_job("f1")())
     run(go())
-    assert seen == [{"discord": True, "zello": False, "livekit": False}]
+    assert seen == [{"discord": True, "livekit": False}]
     assert ("wait_playout", 11.0) in side.ev and ("wait_local", "f1", 16.0) in side.ev
 
 

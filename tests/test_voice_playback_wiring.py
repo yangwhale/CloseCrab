@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""接线回归 —— `playback.py` 把统一播放器接到三个真出口上，这里测那层接线。
+"""接线回归 —— `playback.py` 把统一播放器接到真出口上，这里测那层接线。
 
 播放逻辑本身在 `test_voice_player.py` 里测过了（假出口、离线、10 倍速）。这份测的
 是**只有接上真东西才会坏的那些地方**：
 
-- Discord 和 Zello 的互斥（人的耳朵只在一边）
+- Discord 和 LiveKit 并联
 - 追帧垫：py-cord 那边空了就先垫静音，不空一帧都不加
 - 暂停时 Discord 仍要收到帧，否则 py-cord 的 idle 自停会把播放掐了
-- Zello 的收尾发在**播完**那一刻，不是 TTS 生成完那一刻
+- 直播段边合成边播，LiveKit 一字不差收到全部实音
 - 位置写回 sidecar 那份 `_progress`，飞书进度条照旧读得到
 
-三个外部模块用假的，塞进 `sys.modules` —— 连 `from . import xxx` 那条导入路径
+两个外部模块用假的，塞进 `sys.modules` —— 连 `from . import xxx` 那条导入路径
 一起测到，不是 monkeypatch 掉函数了事。
 """
 import os
@@ -52,7 +52,7 @@ class FakeSource:
 
 
 def fake_modules():
-    """造三个假模块并注册进 sys.modules，让 playback 的懒加载真的能 import 到。"""
+    """造两个假模块并注册进 sys.modules，让 playback 的懒加载真的能 import 到。"""
     import closecrab.voice as pkg
 
     dvs = types.ModuleType("closecrab.voice.discord_voice_sidecar")
@@ -75,17 +75,6 @@ def fake_modules():
     dvs._set_progress = _set_progress
     dvs._get_persistent_source = lambda: dvs._persistent_source
 
-    zsv = types.ModuleType("closecrab.voice.zello_voice_sidecar")
-    zsv._online = False
-    zsv.frames = []
-    zsv.done_calls = 0
-    zsv.is_connected = lambda: zsv._online
-    zsv.zello_buf_write_threadsafe = zsv.frames.append
-
-    def _done():
-        zsv.done_calls += 1
-    zsv.zello_signal_done_threadsafe = _done
-
     lko = types.ModuleType("closecrab.voice.livekit_out")
     lko._online = False
     lko.frames = []
@@ -98,26 +87,25 @@ def fake_modules():
         lko.frames.clear()
     lko.clear = _clear
 
-    for name, mod in (("discord_voice_sidecar", dvs),
-                      ("zello_voice_sidecar", zsv), ("livekit_out", lko)):
+    for name, mod in (("discord_voice_sidecar", dvs), ("livekit_out", lko)):
         sys.modules[f"closecrab.voice.{name}"] = mod
         setattr(pkg, name, mod)
-    return dvs, zsv, lko
+    return dvs, lko
 
 
-DVS = ZSV = LKO = playback = None
-_FAKED = ("discord_voice_sidecar", "zello_voice_sidecar", "livekit_out")
+DVS = LKO = playback = None
+_FAKED = ("discord_voice_sidecar", "livekit_out")
 _MISSING = object()
 
 
 def _install():
     """装假模块并导入 playback。pytest 下由 fixture 调、用完 _uninstall；脚本跑法在 main() 里调。
-    （以前在模块顶层装：pytest 收集阶段就把三个假模块塞进 sys.modules，整轮后面的测试全拿到假货。）"""
-    global DVS, ZSV, LKO, playback
+    （以前在模块顶层装：pytest 收集阶段就把假模块塞进 sys.modules，整轮后面的测试全拿到假货。）"""
+    global DVS, LKO, playback
     import closecrab.voice as pkg
     saved = {n: (sys.modules.get(f"closecrab.voice.{n}", _MISSING), getattr(pkg, n, _MISSING))
              for n in _FAKED}
-    DVS, ZSV, LKO = fake_modules()
+    DVS, LKO = fake_modules()
     from closecrab.playback import output as _pb
     playback = _pb
     return saved
@@ -165,21 +153,17 @@ def write_buf(fid, data):
     return p
 
 
-def reset(*, discord=False, zello=False, livekit=False):
-    """每个用例开始前把三个出口和播放器都归零。"""
+def reset(*, discord=False, livekit=False):
+    """每个用例开始前把出口和播放器都归零。"""
     p = playback.get_player()
     p.stop_playback()
     p.buf_dir = BUF
     DVS._dc_connected = discord
     DVS._persistent_source = FakeSource() if discord else None
     DVS.progress.update(fid="", played=0, total=0, active=False)
-    ZSV._online = zello
-    ZSV.frames.clear()
-    ZSV.done_calls = 0
     LKO._online = livekit
     LKO.frames.clear()
     LKO.cleared = 0
-    playback._last_active = False
     return p
 
 
@@ -202,20 +186,18 @@ def check(name, cond, detail=""):
     print(f"{'✅' if cond else '❌'} {name}" + (f"  — {detail}" if detail else ""))
 
 
-# ── 1. 互斥：Discord 在就不占 Zello，LiveKit 并联 ──────────────────────
+# ── 1. 出口：Discord 和 LiveKit 并联 ──────────────────────────────────
 def t_outlets():
-    reset(discord=True, zello=True, livekit=True)
+    reset(discord=True, livekit=True)
     outs = playback.outlets()
-    check("Discord 在线时 Zello 让位（人的耳朵只在一边）",
-          outs["discord"] and not outs["zello"], str(outs))
-    check("LiveKit 并联，不跟前两个抢", outs["livekit"], str(outs))
+    check("两路都在线", outs == {"discord": True, "livekit": True}, str(outs))
 
-    reset(discord=False, zello=True, livekit=True)
+    reset(discord=False, livekit=True)
     outs = playback.outlets()
-    check("Discord 不在时 Zello 顶上", outs["zello"] and not outs["discord"], str(outs))
+    check("只有 LiveKit", outs == {"discord": False, "livekit": True}, str(outs))
 
     reset()
-    check("三路全离线时 any_online() 为 False", not playback.any_online())
+    check("全离线时 any_online() 为 False", not playback.any_online())
 
 
 # ── 2. 追帧垫：空了才垫，不空一帧都不加 ────────────────────────────────
@@ -277,32 +259,20 @@ def t_progress_bridge():
           str(DVS.progress))
 
 
-# ── 5. Zello 收尾发在播完那一刻，不是生成完那一刻 ──────────────────────
-def t_zello_done_edge():
-    reset(zello=True)
+# ── 5. 直播段：边合成边播，播完 LiveKit 收齐全部实音 ──────────────────
+def t_live_playout():
+    reset(livekit=True)
     playback.begin("zd")
     playback.feed(ramp(25))
     playback.end()                          # 生成完了，但还差半秒才播完
-    time.sleep(0.1)
-    check("生成完还没播完时不发收尾", ZSV.done_calls == 0,
-          f"已发 {ZSV.done_calls} 次")
     t0 = time.time()
     while time.time() - t0 < 3 and playback.progress()[2]:
         time.sleep(0.02)
     time.sleep(0.1)
-    check("播完了才发收尾，而且只发一次", ZSV.done_calls == 1,
-          f"发了 {ZSV.done_calls} 次")
-    check("Zello 收到了全部实音",
-          b"".join(f for f in ZSV.frames if f.strip(b"\x00")) == ramp(25),
-          f"实音 {sum(1 for f in ZSV.frames if f.strip(bytes(1)))} 帧")
-
-    # 直接测回调的契约：**只在 True→False 那一下发**，不是「只要没在播就发」。
-    # 今天播放器的每个 _report() 调用点都有状态守卫，走不出连着两次 inactive
-    # 的路 —— 所以这条只能直接调 _on_progress 来测。留着它是因为哪天谁加一个
-    # 没守卫的汇报点，坏法是 Zello 的 PTT 松开键被反复按，很难从现象倒查回来。
-    playback._on_progress("zd", 100, 100, False)
-    check("收尾只认播完那一下，重复汇报不再发", ZSV.done_calls == 1,
-          f"发了 {ZSV.done_calls} 次")
+    check("播完后播放器放手", not playback.progress()[2], str(playback.progress()))
+    check("LiveKit 收到了全部实音",
+          b"".join(f for f in LKO.frames if f.strip(b"\x00")) == ramp(25),
+          f"实音 {sum(1 for f in LKO.frames if f.strip(bytes(1)))} 帧")
 
 
 # ── 6. barge-in：三路一起闭嘴，队列一起清 ──────────────────────────────
@@ -348,8 +318,8 @@ def test_progress_bridge():
     _run(t_progress_bridge)
 
 
-def test_zello_done_edge():
-    _run(t_zello_done_edge)
+def test_live_playout():
+    _run(t_live_playout)
 
 
 def test_interrupt():
@@ -360,7 +330,7 @@ def main():
     saved = _install()
     try:
         for fn in (t_outlets, t_lead, t_pause_keeps_discord_alive,
-                   t_progress_bridge, t_zello_done_edge, t_interrupt):
+                   t_progress_bridge, t_live_playout, t_interrupt):
             print(f"\n── {fn.__name__} ──")
             fn()
     finally:

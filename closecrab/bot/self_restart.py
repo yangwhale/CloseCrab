@@ -78,7 +78,7 @@ def speak(text: str) -> bool:
         if not ok:
             log.info("重启状态不念（%s）: %s", why, text)
             return False
-        return bool(vc.say(text, zello_fallback=False))
+        return bool(vc.say(text))
     except Exception:
         log.debug("重启状态念不出来", exc_info=True)
         return False

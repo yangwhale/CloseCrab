@@ -1,6 +1,6 @@
 """LiveKit 语音输出旁路 —— bot 在自己那个聊天室里的一张常驻的嘴。
 
-跟 Discord sidecar / Zello sidecar 是同一类东西：**一条长连接，用斜杠命令开关**
+跟 Discord sidecar 是同一类东西：**一条长连接，用斜杠命令开关**
 （`/lkon` / `/lkoff`），开关状态持久化到 Firestore，重启后按上次的意图自动接上。
 
     /lkon  → 连进房间 <bot_name>，往后每一句 TTS 多复制一路进去
@@ -12,10 +12,9 @@
 第一个字必然被握手时间吃掉，而且房间参与者列表会一直在闪。
 出口就该是个开着的口子，有音频就往里灌。
 
-## 这一路跟 Discord / Zello 是并联，不是二选一
+## 这一路跟 Discord 是并联，不是二选一
 
-原来的分流是 `if Discord else Zello` —— 互斥，因为那两个都是「同一个人的耳朵
-在哪」的问题。LiveKit 这一路不一样：**它是额外加的一路**。Discord 开着就两边
+LiveKit 这一路**是额外加的一路**（Zello 出口 2027-01-02 归档）。Discord 开着就两边
 都出声，Discord 关了就只有这边出声。判断各自独立，谁也不压着谁。
 
 ## bot 之间完全不说话
@@ -273,7 +272,7 @@ def _build_token(cfg: dict, identity: str) -> str:
 # ── 写入（从别的线程调） ───────────────────────────────────────────────
 
 def write_threadsafe(stereo_pcm48: bytes) -> None:
-    """从 TTS 线程喂一段 48k 立体声 PCM 进来。跟 zello 那个同名函数一个用法。
+    """从 TTS 线程喂一段 48k 立体声 PCM 进来。
 
     没连上就**静默丢弃** —— 这一路是旁路，它没开不该影响别的出口，更不该
     往上抛异常把整条 TTS 打断。

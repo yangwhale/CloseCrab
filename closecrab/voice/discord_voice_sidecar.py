@@ -198,8 +198,6 @@ def _maybe_gc_buf_dir() -> None:
 
     保留 7 天的依据: 重播按钮只在语音卡片上, 实际会被点的是刚发出的那条;
     缓存不在时 `replay_file()` 会返回 False, 不会崩。
-
-    zello sidecar 往同一个目录落盘, 共用这里的清理 —— 只要有一侧在跑就够了。
     """
     now = time.time()
     if now - _last_buf_gc[0] < _BUF_GC_MIN_INTERVAL:
@@ -2277,8 +2275,8 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     except Exception:
         log.exception("准备 buffer 目录失败: %s", _BUF_DIR)
 
-    log.info("TTS 出口: discord=%s zello=%s livekit=%s",
-             outs["discord"], outs["zello"], outs["livekit"])
+    log.info("TTS 出口: discord=%s livekit=%s",
+             outs["discord"], outs["livekit"])
 
     live = playback.begin(fid)
     if not live:
@@ -2329,8 +2327,7 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     except Exception:
         log.exception("流式 TTS 生成失败")
     finally:
-        # 生成结束 ≠ 播放结束。总长交给播放器（它以磁盘为准），
-        # Zello 收尾也挪到了真播完那一刻 —— 见 playback._on_progress。
+        # 生成结束 ≠ 播放结束。总长交给播放器（它以磁盘为准）。
         playback.end()
         if _tts_interrupted:
             # 被打断了就把排着的音频全丢掉。生成停了不等于播放停了 ——
@@ -2468,7 +2465,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
     - 否则（还在合成 / 有老 App / App 还没回 got）→ `live`：照旧边合成边推流（Chris 12-14 17:26：
       「当前要播的这一段，用直播流以最快速度发出去」）。
 
-    Discord / Zello 不管哪种都照旧实时播；只有 LiveKit 这一路在 `local` 时让出来。
+    Discord 不管哪种都照旧实时播；只有 LiveKit 这一路在 `local` 时让出来。
 
     `start_pos` > 0：这段还没合成完就被搁置，现在从停的位置接着放（`_play_replay` 转过来，2026-12-22）。
     """
@@ -2514,7 +2511,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
         outs = playback.outlets()
         wrote = 0
         if any(outs.values()):
-            log.info("TTS 出口: discord=%s zello=%s livekit=%s", outs["discord"], outs["zello"],
+            log.info("TTS 出口: discord=%s livekit=%s", outs["discord"],
                      outs["livekit"])
             try:
                 os.makedirs(_BUF_DIR, exist_ok=True)

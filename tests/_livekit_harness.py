@@ -45,7 +45,7 @@ class FakeFeishu(HostChannel):
             raise RuntimeError("飞书发消息失败")
         self.sent.append((target, text))
 
-    async def inject_synthetic_text(self, open_id, chat_id, text, source="zello-stt", voice=False, app_line=""):
+    async def inject_synthetic_text(self, open_id, chat_id, text, source="", voice=False, app_line=""):
         self.order.append("inject")
         self.calls.append((open_id, chat_id, text, source, voice))
         self.app_lines.append(app_line)
@@ -72,17 +72,17 @@ class FakeVoiceClient:
         self.said = []        # say_route 的 (text, fid)
         self.turn_logs = []   # say_route 的 turn_log（跟 said 一一对应）
         self.displays = []    # say_route 的 display（推 App 显示的那份；跟 said 一一对应）
-        self.hints = []       # say 的 (text, zello_fallback)
+        self.hints = []       # say 的 (text, fid)
 
-    def say_route(self, text, fid="", backend="", *, zello_fallback=True, turn_log=None,
+    def say_route(self, text, fid="", backend="", *, turn_log=None,
                   display=None):
         self.said.append((text, fid))
         self.displays.append(display)
         self.turn_logs.append(turn_log)
         return self.route
 
-    def say(self, text, fid="", backend="", *, zello_fallback=True):
-        self.hints.append((text, zello_fallback))
+    def say(self, text, fid="", backend=""):
+        self.hints.append((text, fid))
         return bool(self.route)
 
     def hint_allowed(self):

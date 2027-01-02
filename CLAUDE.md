@@ -187,7 +187,6 @@ python3 scripts/arch-deps.py [packages|cycles|layers|check-imports]   # 包依�
 | `registry` | Bot 运行时状态（hostname、accelerator、last_seen） |
 | `config/global` | 全局常量（cc_pages_url、gcs_bucket、tts）。`tts: {model?, voice?}` 是 TTS 全局默认。模型优先级：环境变量 `TTS_MODEL` > `bots/{name}.tts.model` > 这里 > 代码默认；音色：`bots/{name}.tts.voice` > `channels.discord.tts_voice` > 这里 > 抛错。本机文件 `~/.closecrab/tts_model` 已不再读（迁移脚本 `scripts/migrate-tts-config.py`） |
 | `config/secrets` | deploy.sh 拉取的部署期 secrets |
-| `config/zello` | Zello 账号与频道配置（`zello_voice_sidecar.py`） |
 | **库 `livekit`** → `rooms/{room}` | **独立 database**，不在主库里。LiveKit 房间名单（bot、room、enabled、connected、host、last_seen），各 bot 的 `livekit_out` 启动时登记、每分钟心跳（`livekit/registry.py`）；签发服务只读这个库。LiveKit 专机 lk-hk 的服务账号 `sa-livekit` 被 IAM 条件锁死只能读它，**主库对它 403** —— 别把主库的东西挪进来，也别给那台机器加回主库权限。lk-hk **自给自足**（2026-12-30 起）：SFU 和签票服务启动时用 `sa-livekit` 从 Secret Manager 现拉两把密钥到 `/run`（tmpfs），`/etc` 下无明文密钥，不依赖 cc-tw；**新机器复用只需：给服务账号开那两个 secret 的读权限 + 在本机跑 `infra/lk-hk/install.sh`**（见 `infra/lk-hk/README.md`）。**TURN/TLS 443**（2026-12-31 起，只放 TCP 443 的网络兜底）：`turn.higcp.com` → 全局外部代理型 NLB（Certificate Manager 托管证书，Cloud DNS 授权自动续期，TLS 在 LB 终结）→ lk-hk:5349 明文 TURN（`external_tls`）；跟 UDP 媒体的直通 NLB 是两个 IP；客户端不用配，进房时自动下发 |
 | `config/livekit` | LiveKit 不敏感配置（url / api_key / allowed_rooms），全 bot 共享；`livekit_out.py` 读。**两把密钥不在这里**：`api_secret` / `native_secret` 在 Secret Manager（`livekit-api-secret` / `livekit-native-secret`，2026-12-30 起），统一经 `closecrab/infra/secrets.py` 读，读不到不回退 Firestore |
 | `config/watch_sweep` / `config/inbox_sweep` | 两个清扫器的游标 |

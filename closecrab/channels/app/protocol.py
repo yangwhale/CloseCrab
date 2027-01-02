@@ -167,7 +167,7 @@ def _say_extmic_hint(ack: str) -> str:
     if not ok:
         log.info("即时应答（外接麦）不念（%s）: %s", why, ack)
         return ""
-    if not vc.say(ack, zello_fallback=False):
+    if not vc.say(ack):
         log.info("即时应答（外接麦）没有出口在线，不念: %s", ack)
         return ""
     log.info("即时应答（外接麦）: %s", ack)

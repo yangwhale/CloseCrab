@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BotVoiceClient 门面层：每个入口都转调到对的底层函数，步长换算对。
 
-底层模块（discord_voice_sidecar / zello_voice_sidecar / livekit_out / playback）全换成
+底层模块（discord_voice_sidecar / livekit_out / playback）全换成
 只记调用的假货，不起任何线程、不连任何东西。
 
 跑法：`pytest test_bot_voice_client.py` 或 `python3 test_bot_voice_client.py`
@@ -84,7 +84,7 @@ class FakePlayback:
         return self.paused
 
     def outlets(self):
-        return {"discord": False, "zello": True, "livekit": True}
+        return {"discord": False, "livekit": True}
 
 
 @pytest.fixture
@@ -92,13 +92,9 @@ def mods(monkeypatch):
     m = types.SimpleNamespace(
         dvs=Rec("dvs", stream_speak_text=True, hint_allowed=(False, "正式输出正在播"),
                 start_sidecar=(True, "d-on"), stop_sidecar=(True, "d-off")),
-        zsv=Rec("zsv", is_connected=True, speak_text=True,
-                start_sidecar=(True, "z-on"), stop_sidecar=(True, "z-off"),
-                start_hls="hls-on", stop_hls="hls-off"),
         lko=Rec("lko", start_sidecar=(True, "lk-on"), stop_sidecar=(True, "lk-off")),
     )
     monkeypatch.setattr(bvc, "_dvs", lambda: m.dvs)
-    monkeypatch.setattr(bvc, "_zsv", lambda: m.zsv)
     monkeypatch.setattr(bvc, "_lko", lambda: m.lko)
     return m
 
@@ -120,7 +116,6 @@ def test_start_order_and_bot_name(mods, monkeypatch):
     # 语音线程先起、不看 Discord 开关；Discord 出口在它之后按开关起（12-09 拆开）。
     assert mods.dvs.calls == [("start_voice_loop", ("jarvis",), {}),
                               ("maybe_start_discord_voice_sidecar", ("jarvis",), {})]
-    assert mods.zsv.calls == [("start", ("jarvis",), {})]
     assert mods.lko.calls == [("start", ("jarvis",), {})]
 
 
@@ -130,27 +125,26 @@ def test_start_skips_discord_sidecar_when_main_channel_is_discord(mods, monkeypa
     client_with(FakePlayback(), channel_type="discord").start()
     # 主 channel 是 discord 时不另起 Discord sidecar，但语音线程照起（LiveKit 也要用它）。
     assert mods.dvs.calls == [("start_voice_loop", ("jarvis",), {})]
-    assert mods.zsv.names() == ["start"] and mods.lko.names() == ["start"]
+    assert mods.lko.names() == ["start"]
 
 
 def test_start_one_outlet_failing_does_not_stop_others(mods, monkeypatch):
     import closecrab.speech.tts_config as tc
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: (_ for _ in ()).throw(RuntimeError("x")))
     mods.dvs._rets["maybe_start_discord_voice_sidecar"] = RuntimeError("boom")
-    mods.zsv._rets["start"] = RuntimeError("boom")
     client_with(FakePlayback()).start()
     assert mods.lko.names() == ["start"]
 
 
 def test_stop_does_not_touch_discord_persistence(mods):
     client_with(FakePlayback()).stop()
-    assert mods.lko.names() == ["stop"] and mods.zsv.names() == ["stop"]
+    assert mods.lko.names() == ["stop"]
+    assert not hasattr(bvc, "_zsv")     # Zello 2027-01-02 归档
     assert mods.dvs.calls == []
 
 
 @pytest.mark.parametrize("outlet,mod,fn,ret", [
     ("discord", "dvs", "start_sidecar", (True, "d-on")),
-    ("zello", "zsv", "start_sidecar", (True, "z-on")),
     ("livekit", "lko", "start_sidecar", (True, "lk-on")),
 ])
 def test_enable_per_outlet(mods, outlet, mod, fn, ret):
@@ -160,7 +154,6 @@ def test_enable_per_outlet(mods, outlet, mod, fn, ret):
 
 @pytest.mark.parametrize("outlet,mod,fn,ret", [
     ("discord", "dvs", "stop_sidecar", (True, "d-off")),
-    ("zello", "zsv", "stop_sidecar", (True, "z-off")),
     ("livekit", "lko", "stop_sidecar", (True, "lk-off")),
 ])
 def test_disable_per_outlet(mods, outlet, mod, fn, ret):
@@ -168,11 +161,13 @@ def test_disable_per_outlet(mods, outlet, mod, fn, ret):
     assert getattr(mods, mod).calls == [(fn, ("jarvis",), {})]
 
 
-def test_hls_on_off(mods):
-    c = client_with(FakePlayback())
-    assert c.enable("hls") == (True, "hls-on")
-    assert c.disable("hls") == (True, "hls-off")
-    assert mods.zsv.names() == ["start_hls", "stop_hls"]
+@pytest.mark.parametrize("outlet", ["zello", "hls"])
+def test_archived_outlets_raise(mods, outlet):
+    """Zello / HLS 2027-01-02 归档：开关当未知出口处理。"""
+    with pytest.raises(ValueError):
+        client_with(FakePlayback()).enable(outlet)
+    with pytest.raises(ValueError):
+        client_with(FakePlayback()).disable(outlet)
 
 
 def test_unknown_outlet_raises(mods):
@@ -188,7 +183,6 @@ def test_say_goes_to_unified_player(mods):
     assert mods.dvs.calls == [("stream_speak_text", ("[happy] 你好",),
                                {"fid": "f1", "backend": "qwen3", "turn_log": None,
                                 "display": None})]
-    assert mods.zsv.calls == []        # 播放器收下了就不碰 Zello
 
 
 def test_say_route_passes_display_text_to_player(mods):
@@ -200,31 +194,21 @@ def test_say_route_passes_display_text_to_player(mods):
                                   {"fid": "f2", "backend": "", "turn_log": None, "display": full})
 
 
-def test_say_falls_back_to_zello_when_player_declines(mods):
-    mods.dvs._rets["stream_speak_text"] = False
-    c = client_with(FakePlayback())
-    assert c.say_route("念", fid="f2") == "zello"
-    assert mods.zsv.calls == [("is_connected", (), {}), ("speak_text", ("念",), {"fid": "f2"})]
-
-
 def test_say_returns_false_when_nothing_online(mods):
     mods.dvs._rets["stream_speak_text"] = False
-    mods.zsv._rets["is_connected"] = False
     c = client_with(FakePlayback())
     assert c.say("念") is False and c.say_route("念") == ""
-    assert "speak_text" not in mods.zsv.names()
 
 
-def test_say_without_zello_fallback(mods):
-    """飞书中间播报原来只走统一播放器，不退 Zello。"""
-    mods.dvs._rets["stream_speak_text"] = False
-    assert client_with(FakePlayback()).say("我看看", zello_fallback=False) is False
-    assert mods.zsv.calls == []
+def test_say_no_zello_fallback_param(mods):
+    """Zello 2027-01-02 归档：`zello_fallback` 参数一起删了。"""
+    with pytest.raises(TypeError):
+        client_with(FakePlayback()).say("我看看", zello_fallback=False)
 
 
-def test_say_player_exception_still_tries_zello(mods):
+def test_say_player_exception_returns_empty(mods):
     mods.dvs._rets["stream_speak_text"] = RuntimeError("x")
-    assert client_with(FakePlayback()).say_route("念") == "zello"
+    assert client_with(FakePlayback()).say_route("念") == ""
 
 
 @pytest.fixture
@@ -401,7 +385,7 @@ def test_publish_state_respects_monkeypatched_livekit_out(monkeypatch):
 
 
 def test_online():
-    assert client_with(FakePlayback()).online() == {"discord": False, "zello": True, "livekit": True}
+    assert client_with(FakePlayback()).online() == {"discord": False, "livekit": True}
 
 
 # ── 单例 ───────────────────────────────────────────────────────────────

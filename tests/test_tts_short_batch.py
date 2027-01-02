@@ -167,7 +167,7 @@ def test_qwen3_backend_gone():
     assert D._resolve_tts_backend("qwen3") == "gemini"
     assert D._resolve_tts_backend("cloud_tts") == "cloud_tts"
     assert not hasattr(D, "_qwen3_tts_stream")
-    for p in ("closecrab.voice.discord_voice_sidecar", "closecrab.voice.zello_voice_sidecar"):
+    for p in ("closecrab.voice.discord_voice_sidecar",):
         src = source_of(p)
         assert "QWEN3_TTS" not in src and ":8091" not in src and "_qwen3_tts_stream" not in src, p
 

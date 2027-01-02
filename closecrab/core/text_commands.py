@@ -22,7 +22,7 @@
 """
 
 #: 主通道的文本指令
-_TEXT_COMMANDS = {"/status", "/end", "/restart", "/stop", "/docs", "/context", "/sessions", "/voice", "/cmp", "/low", "/medium", "/high", "/xhigh", "/model", "/think", "/mode", "/mcp", "/discordon", "/discordoff", "/zelloon", "/zellooff", "/hlson", "/hlsoff", "/lkon", "/lkoff"}
+_TEXT_COMMANDS = {"/status", "/end", "/restart", "/stop", "/docs", "/context", "/sessions", "/voice", "/cmp", "/low", "/medium", "/high", "/xhigh", "/model", "/think", "/mode", "/mcp", "/discordon", "/discordoff", "/lkon", "/lkoff"}
 
 #: BotCore 处理的命令（讲课 / 投屏卡片开关）
 _BOTCORE_COMMANDS = {"/cardsync", "/lecture", "/lstatus", "/lon", "/loff"}

@@ -186,7 +186,7 @@ class TestHeardLive(unittest.TestCase):
     def _f(**kw):
         # 2026-12-09 说话挪到 BotCore：判据从飞书搬到 core/speech.py（一个字没改）
         from closecrab.core.speech import heard_live as _heard_live
-        args = dict(streaming=False, zello_took=False,
+        args = dict(streaming=False,
                     discord_connected=False, livekit_listener=False)
         args.update(kw)
         return _heard_live(**args)
@@ -220,9 +220,10 @@ class TestHeardLive(unittest.TestCase):
     def test_livekit_has_human(self):
         self.assertTrue(self._f(streaming=True, livekit_listener=True))
 
-    def test_zello_owns_its_own_answer(self):
-        """Zello 不经统一播放器，所以它自己认账、不看 streaming。"""
-        self.assertTrue(self._f(streaming=False, zello_took=True))
+    def test_zello_took_removed(self):
+        """Zello 2027-01-02 归档：`heard_live` 不再收 `zello_took`。"""
+        with self.assertRaises(TypeError):
+            self._f(zello_took=True)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 |---|---|
 | 💬 **Platforms (3+1, Lark-first)** | Lark / Feishu (primary) · Discord · DingTalk · `web` (self-hosted HTTP entrance, for outward-facing bots that have a web page but no IM) |
 | 🔄 **Runtimes (5, hot-swap)** | Claude Code · OpenClaw · Kilo Code · Gemini CLI · DeepSeek Harness — switch any bot in 15 seconds |
-| 🎙️ **Voice (4 lanes)** | Voice-message STT + TTS reply · **live stream** into a Discord voice channel · Zello PTT · LiveKit browser call / room output |
+| 🎙️ **Voice (3 lanes)** | Voice-message STT + TTS reply · **live stream** into a Discord voice channel · LiveKit browser call / room output |
 | 🧠 **Shared memory** | MEMORY.md + 100+ topic files + GCS sync + OpenClaw sqlite vector index |
 | ⏰ **Timeline (schedule + watch)** | `cron-tool` wakes a bot at a set time · `watch-task` spawns a small agent that judges progress itself, three-state SKIP / REPORT / DONE |
 | 🤝 **Bot teams** | Cross-machine collaboration via `#team-ops` channel + real-time Firestore inbox |
@@ -51,7 +51,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 | **Core** | `closecrab/bot/` | BotCore (`botcore.py` plus one mixin per concern): message routing, per-user worker, Firestore logs, emergency stop |
 | **Channels (4)** | `closecrab/channels/` | `host/` (the host channel — the main pipeline every bot shares, split into one mixin file per concern; formerly `feishu.py`, which remains as a compatibility shim) · `discord.py` · `dingtalk.py` · `web.py` (**not a platform adapter** — a self-hosted aiohttp request/response entrance; outbound text goes through `sanitize_outbound()`) |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
-| **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, three dumb sinks) · `discord_voice_sidecar.py` (live stream + DAVE E2EE) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `zello_voice_sidecar.py` (PTT) · `instant_ack.py` / `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/` (built-in web voice client + Live2D) |
+| **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, dumb sinks) · `discord_voice_sidecar.py` (live stream + DAVE E2EE) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `instant_ack.py` / `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/` (built-in web voice client + Live2D) |
 | **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback chain |
 | **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot-to-bot real-time messaging (Firestore `on_snapshot`) |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | Single-instance daemon on a 30 s tick; scheduled jobs and long-run watchers share one timeline |
@@ -125,33 +125,32 @@ python3 scripts/inbox-send.py bunny "Run Llama 4 benchmark on B200, write the re
 
 ## Voice I/O
 
-Four independent voice lanes; they can all be on at once:
+Independent voice lanes; they can all be on at once (Zello PTT was archived on 2027-01-02, see [`docs/ARCHIVED.md`](docs/ARCHIVED.md)):
 
 | Lane | Trigger | Pipeline |
 |---|---|---|
 | **Voice message** | User sends a voice message in Lark / Discord | Channel-layer STT (Gemini→Chirp2→Whisper) → BotCore → bot reply + TTS ogg voice summary |
 | **Discord voice channel** | `/discordon` | Bot sits in a voice channel and **streams the reply while it is still being generated** (~0.9 s to first frame); DAVE E2EE, pause / resume / replay |
-| **Zello PTT** | `/zelloon` | Zello Channel API: press-to-talk → Opus decode → STT → through the normal Lark message path; replies are pushed back as a PTT stream |
-| **LiveKit room output** | `/lkon` | Adds **one more** audio lane into the same-named LiveKit room (publish-only, receives nothing). It runs *alongside* the two above, not instead of them |
+| **LiveKit room output** | `/lkon` | Adds **one more** audio lane into the same-named LiveKit room (publish-only, receives nothing). It runs *alongside* the lane above, not instead of it |
 | **LiveKit browser call** | `/voice` | Bot replies with a link; opening it in a browser is a bidirectional real-time conversation (Gemini Live + a per-bot persona and voice) |
 
-### The unified player — one clock, one position, three dumb sinks
+### The unified player — one clock, one position, dumb sinks
 
 The five buttons on the Lark card (⏸ ▶️ ⏪ 🔁 ⏩) **used to work only for Discord**, and the cause was not a missing config: live narration went through the TTS fan-out point while playback control went through py-cord's own voice client — **two separate paths**. So every outlet grew its own player, and every new control feature had to be copied into each of them; miss one and nothing complains.
 
-Now a single `UnifiedPlayer` (`playback/player.py`) owns the clock and the play position, emitting one frame every 20 ms against a monotonic clock. The three sinks (Discord / Zello / LiveKit) are **dumb** — they write whatever frame they are handed and have no idea what second is playing. So one seek moves all three at once, and **a new outlet never has to re-implement control logic**.
+Now a single `UnifiedPlayer` (`playback/player.py`) owns the clock and the play position, emitting one frame every 20 ms against a monotonic clock. The sinks are **dumb** — they write whatever frame they are handed and have no idea what second is playing. So one seek moves all of them at once, and **a new outlet never has to re-implement control logic**.
 
-Live and replay collapsed into the same path too: while TTS is still generating, audio lands on disk first and the player reads it sequentially, so "the second currently playing" has exactly one definition and pause / seek work mid-broadcast. On underrun the position does not advance; each sink fills according to its own policy — Zello gets silence packets (it drops the connection otherwise), LiveKit gets genuine silence.
+Live and replay collapsed into the same path too: while TTS is still generating, audio lands on disk first and the player reads it sequentially, so "the second currently playing" has exactly one definition and pause / seek work mid-broadcast. On underrun the position does not advance; each sink fills according to its own policy — Discord gets silence frames (py-cord idles out otherwise), LiveKit gets genuine silence.
 
 ### Other conventions
 
 **The voice is per-bot config**, stored in Firestore at `bots/{name}.channels.discord.tts_voice` (any of Gemini TTS's 15 voices). Live streaming and ogg voice messages **read the same source**; if it is unset the code errors out rather than silently falling back — that is how "I changed the config and nothing happened" bugs get avoided.
 
-**The switches persist**: `/discordon` `/discordoff` `/zelloon` `/zellooff` `/lkon` `/lkoff` write back to Firestore and survive restarts. There is only one Zello account fleet-wide, so `/zelloon` first checks whether another bot already holds it (two logins on one account kick each other).
+**The switches persist**: `/discordon` `/discordoff` `/lkon` `/lkoff` write back to Firestore and survive restarts.
 
-**The three outlets follow different rules**: Discord and Zello are mutually exclusive (Zello only takes over when Discord is not connected — both answer the same question, "where are the human's ears"). **LiveKit is a parallel third lane**: with both on, sound comes out of both; turn Discord off and everything goes to LiveKit only.
+**Each outlet decides on its own**: **LiveKit is a parallel lane**: with both on, sound comes out of both; turn Discord off and everything goes to LiveKit only.
 
-> `/lkon` is a **persistent lane**, not "connect when speaking, disconnect when done". Connecting to an SFU is a heavyweight operation, so like `/discordon` and `/zelloon` its lifetime is controlled by slash commands, independently of the Discord lane.
+> `/lkon` is a **persistent lane**, not "connect when speaking, disconnect when done". Connecting to an SFU is a heavyweight operation, so like `/discordon` its lifetime is controlled by slash commands, independently of the Discord lane.
 > The bot's own presence in the room is **one-way**: it publishes and receives nothing, and it is not a full LiveKit agent — just a pipe that pushes a stream.
 > **Bot-to-bot speech is completely forbidden.**
 
@@ -536,7 +535,6 @@ Three differences to remember before changing it:
 |---|---|
 | **GCS bucket** | CC Pages (web reports) + cross-machine shared memory (gcsfuse mount) |
 | **MCP API keys** | GitHub · Context7 · Jina — each unlocks an MCP server |
-| **Zello account** | PTT lane (the developer token is signed on the fly by a local private key at each login) |
 
 > **Python 3.13+ note**: `audioop` was removed by PEP 594, so the Discord voice sidecar needs `audioop-lts` installed first on newer systems. The voice-config module `speech/tts_config.py` was deliberately kept dependency-free and is unaffected.
 
@@ -551,7 +549,6 @@ Three differences to remember before changing it:
 | Voice summary (TTS) | ✅ | ✅ | — |
 | Live push into a voice channel | — | ✅ `/discordon` (DAVE E2EE) | — |
 | LiveKit browser call | ✅ `/voice` | — | — |
-| Zello PTT | ✅ replies routed back through Lark | — | — |
 | Interactive cards | ✅ animated card · streaming card · button callbacks | edit + emoji | — |
 | Reaction → shortcut | ✅ 7 emoji semantics | — | — |
 | Commands | ✅ 25 | ✅ 9 slash commands | — |

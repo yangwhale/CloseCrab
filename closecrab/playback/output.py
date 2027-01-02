@@ -1,16 +1,16 @@
-"""把 `UnifiedPlayer` 接到真的三个出口上 —— 这里是「接线」，播放逻辑在 player.py。
+"""把 `UnifiedPlayer` 接到真的出口上 —— 这里是「接线」，播放逻辑在 player.py。
 
 分两个文件是因为它们会坏在完全不同的地方：`player.py` 是纯逻辑（一个时钟、一个
 位置、若干哑出口），能拿假出口离线测透；这个文件全是**跟外部打交道的脏活** ——
-py-cord 的 source 会 idle 自停、Zello 不发包会掉线、LiveKit 随时可能在重连。
+py-cord 的 source 会 idle 自停、LiveKit 随时可能在重连。
+（Zello 出口 2027-01-02 归档，见 docs/ARCHIVED.md。）
 
-## 三个出口的规则各不一样，不要照着 Discord 想当然
+## 各出口的规则不一样，不要照着 Discord 想当然
 
 | 出口 | 什么时候算在线 | 欠载/暂停时 |
 |---|---|---|
 | Discord | 语音连着且持久 source 建起来了 | 补静音（见下） |
-| Zello | 连着 **且 Discord 没连** —— 它俩是「人的耳朵在哪」的互斥关系 | 补静音（不发包会掉线） |
-| LiveKit | 连着就算，**独立一路**（`/lkon`），不跟前两个抢 | 真安静 |
+| LiveKit | 连着就算，**独立一路**（`/lkon`），不跟 Discord 抢 | 真安静 |
 
 ## 为什么 Discord 也补静音
 
@@ -60,25 +60,12 @@ _LEAD_FRAMES = 5
 _player: UnifiedPlayer | None = None
 _player_lock = threading.Lock()
 
-# 播放结束的边沿检测：Zello 要在**播完**的时候收尾，不是在 TTS 生成完的时候。
-# 旧代码在 `_do_speak` 的 finally 里发 done，那时候音频才刚落盘、远没播完。
-_last_active = False
 
-
-# ── 三个外部模块都懒加载：任何一个装不上/没配，其余两路照常工作 ────────────
+# ── 外部模块都懒加载：一个装不上/没配，另一路照常工作 ────────────
 
 def _dvs():
     from ..voice import discord_voice_sidecar as m
     return m
-
-
-def _zsv():
-    try:
-        from ..voice import zello_voice_sidecar as m
-        return m
-    except Exception:
-        log.debug("导入 zello_voice_sidecar 失败，Zello 出口不可用", exc_info=True)
-        return None
 
 
 def _lko():
@@ -142,31 +129,10 @@ async def _async_get_source():
     _dvs()._get_persistent_source()
 
 
-# ── Zello ──────────────────────────────────────────────────────────────
-
-def _zello_online() -> bool:
-    z = _zsv()
-    if z is None:
-        return False
-    if _discord_online():
-        return False        # 互斥：Discord 在就不占 Zello 频道
-    try:
-        return bool(z.is_connected())
-    except Exception:
-        log.debug("读 Zello 连接状态失败，按离线算", exc_info=True)
-        return False
-
-
-def _zello_write(pcm: bytes) -> None:
-    z = _zsv()
-    if z is not None:
-        z.zello_buf_write_threadsafe(pcm)
-
-
 # ── LiveKit ────────────────────────────────────────────────────────────
 
 #: 这一段交给 App 本地播（`cc.reply.turn mode=local`）：LiveKit 这一路不推流，否则 App 会听到两遍。
-#: 由 `discord_voice_sidecar._play_job` 在这一段开始时置上、结束时放下。Discord / Zello 不受影响。
+#: 由 `discord_voice_sidecar._play_job` 在这一段开始时置上、结束时放下。Discord 不受影响。
 _livekit_suppressed = False
 
 
@@ -208,10 +174,9 @@ def _livekit_clear() -> None:
 def _on_progress(fid: str, pos: int, total: int, active: bool) -> None:
     """播放器每次状态变化都会调这个（在播放线程上，必须快）。
 
-    两件事：把位置写进 sidecar 那份 `_progress`（飞书进度条读它，接口不变），
-    以及在「播完」这一刻给 Zello 收尾。
+    把位置写进 sidecar 那份 `_progress`（飞书进度条读它，接口不变），
+    再给服务端播放状态对表。（2027-01-02 前还在「播完」这一刻给 Zello 收尾。）
     """
-    global _last_active
     try:
         _dvs()._set_progress(fid, played=pos, total=total, active=active)
     except Exception:
@@ -224,14 +189,6 @@ def _on_progress(fid: str, pos: int, total: int, active: bool) -> None:
             STATE.reanchor(pos / _BYTES_PER_SEC)
     except Exception:
         log.debug("对表失败", exc_info=True)
-    if _last_active and not active:
-        z = _zsv()
-        if z is not None:
-            try:
-                z.zello_signal_done_threadsafe()
-            except Exception:
-                log.debug("Zello 收尾失败", exc_info=True)
-    _last_active = active
 
 
 # ── 播放器单例 ─────────────────────────────────────────────────────────
@@ -245,8 +202,6 @@ def get_player() -> UnifiedPlayer:
                     Sink(name="discord", write=_discord_write,
                          online=_discord_online, fill_silence=True,
                          clear=_discord_clear),
-                    Sink(name="zello", write=_zello_write,
-                         online=_zello_online, fill_silence=True),
                     Sink(name="livekit", write=_livekit_write,
                          online=_livekit_online, fill_silence=False,
                          clear=_livekit_clear),
@@ -254,14 +209,13 @@ def get_player() -> UnifiedPlayer:
                 on_progress=_on_progress,
             )
             _player.start()
-            log.info("统一播放器已启动 (discord / zello / livekit)")
+            log.info("统一播放器已启动 (discord / livekit)")
         return _player
 
 
 def outlets() -> dict:
     """当前各出口在不在线。只用来打日志和判「一个出口都没有就别生成了」。"""
-    return {"discord": _discord_online(), "zello": _zello_online(),
-            "livekit": _livekit_online()}
+    return {"discord": _discord_online(), "livekit": _livekit_online()}
 
 
 def any_online() -> bool:

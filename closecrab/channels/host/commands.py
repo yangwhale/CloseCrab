@@ -98,17 +98,6 @@ class CommandsMixin:
             await self._async_send_text(chat_id, msg)
 
 
-        elif cmd == "/zelloon":
-            from ...bot.voice_client import get_client
-            await self._async_send_text(chat_id, "正在连 Zello closecrab 频道…")
-            ok, msg = await asyncio.to_thread(get_client().enable, "zello")
-            await self._async_send_text(chat_id, msg)
-
-        elif cmd == "/zellooff":
-            from ...bot.voice_client import get_client
-            ok, msg = await asyncio.to_thread(get_client().disable, "zello")
-            await self._async_send_text(chat_id, msg)
-
         elif cmd == "/lkon":
             # 给 LiveKit 房间**额外加**一路音频输出。跟 /discordon 不是二选一 ——
             # 两边都开就两边都出声，Discord 关了就只往 LiveKit 灌。
@@ -120,17 +109,6 @@ class CommandsMixin:
         elif cmd == "/lkoff":
             from ...bot.voice_client import get_client
             ok, msg = await asyncio.to_thread(get_client().disable, "livekit")
-            await self._async_send_text(chat_id, msg)
-
-        elif cmd == "/hlson":
-            from ...bot.voice_client import get_client
-            _, msg = get_client().enable("hls")
-            from ...constants import G
-            await self._async_send_text(chat_id, f"{msg}\n{G.CC_PAGES_URL}/assets/live/stream.m3u8")
-
-        elif cmd == "/hlsoff":
-            from ...bot.voice_client import get_client
-            _, msg = get_client().disable("hls")
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/context":

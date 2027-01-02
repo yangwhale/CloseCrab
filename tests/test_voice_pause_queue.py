@@ -46,8 +46,7 @@ def rig(monkeypatch, tmp_path):
     player.start()
     monkeypatch.setattr(P, "_player", player)
     monkeypatch.setattr(P, "_hold_next", False)
-    monkeypatch.setattr(P, "outlets", lambda: {"discord": False, "zello": False,
-                                               "livekit": not P._livekit_suppressed})
+    monkeypatch.setattr(P, "outlets", lambda: {"discord": False, "livekit": not P._livekit_suppressed})
     monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path))
     monkeypatch.setattr(D, "_get_persistent_source", lambda: None)
     monkeypatch.setattr(D, "_maybe_gc_buf_dir", lambda: None)

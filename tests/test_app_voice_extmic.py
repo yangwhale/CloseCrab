@@ -7,7 +7,7 @@
 协议：App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。
 
 要钉住的：
-  1. 带 `cc.extmic=1` 判出有人声 ⇒ 不再念词库应答；理解复述回来了才念，走中间提示那一档（不带 fid、不走 Zello 兜底），
+  1. 带 `cc.extmic=1` 判出有人声 ⇒ 不再念词库应答；理解复述回来了才念，走中间提示那一档（不带 fid），
      消息照常交给 bot
   2. 不带（或不是 `1`）⇒ 不念，跟原来一样
   3. 没人声 ⇒ 念「没听到声音，再说一遍？」（17:11 起，只在这个模式）；转写失败 ⇒ 不念应答；都不交给 bot
@@ -83,8 +83,8 @@ def test_understand_ack_said_as_hint(store, room, shadow, caplog, monkeypatch, a
             assert voice(env, "EM2", attrs) is True
             assert env.wait(lambda: len(env.handled) == 1)
             assert env.wait(lambda: len(env.vc.hints) == 1)
-        ack, zello_fallback = env.vc.hints[0]
-        assert ack == "行，我看看明天天气。" and zello_fallback is False
+        ack, fid = env.vc.hints[0]
+        assert ack == "行，我看看明天天气。" and fid == ""
         assert all(t != ack for t, _ in env.vc.said)
     finally:
         env.close()

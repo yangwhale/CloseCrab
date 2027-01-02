@@ -257,7 +257,7 @@ def test_speak_hint_drops_display_blocks():
         await core._speak_hint(_msg(), "[casually] 我去看看。<display>git log -5</display>")
         await core._speak_hint(_msg(), "<display>整段都是</display>")
     _, vc = _run(go)
-    assert vc.hints == [("[casually] 我去看看。", False)]
+    assert vc.hints == [("[casually] 我去看看。", "")]
 
 
 def test_split_display_alt_bounded():
@@ -283,7 +283,7 @@ def test_say_route_drops_display_blocks(monkeypatch):
     vc = B.BotVoiceClient()
     assert vc.say_route("[casually] 好。<display>abc</display>", fid="f") == "player"
     assert got == ["[casually] 好。"]
-    assert vc.say_route("<display>abc</display>", fid="g", zello_fallback=False) == ""
+    assert vc.say_route("<display>abc</display>", fid="g") == ""
     assert got == ["[casually] 好。"]
 
 

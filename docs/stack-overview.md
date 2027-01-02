@@ -11,7 +11,7 @@
 
 | 仓库 | 可见性 | 管什么 | 改动频率 |
 |---|---|---|---|
-| **CloseCrab** | public | Bot 框架：9 个 bot、7 种 worker、飞书/Discord/钉钉/Web 通道、TTS/STT、Zello | 高 |
+| **CloseCrab** | public | Bot 框架：9 个 bot、7 种 worker、飞书/Discord/钉钉/Web 通道、TTS/STT | 高 |
 | **[livekit-gemini-agent](https://github.com/yangwhale/livekit-gemini-agent)** | private | 跑在 LiveKit 房间里的 Gemini Live 语音助手。**生产在跑的那个** | 中 |
 | **[agent-starter-swift](https://github.com/yangwhale/agent-starter-swift)** | fork | iOS / macOS / watchOS 客户端。fork 自 `livekit-examples/agent-starter-swift`。12-07～12-09 的微信式改版、回复音频本地回放、直播时移、手表直传见 [设计文档](https://github.com/yangwhale/agent-starter-swift/blob/main/docs/chat-redesign-and-local-replay-2026-12.md)；聊天页消息流重写的设计正本在本仓库 [`docs/app-chat-pipeline-design.md`](app-chat-pipeline-design.md) | 中 |
 | **[liveavatar-gateway](https://github.com/yangwhale/liveavatar-gateway)** | public | 把数字人包成 LiveKit 眼里的标准供应商。控制面 ＋ GPU worker | 新 |
@@ -88,7 +88,7 @@
 | 语音输入（STT） | CloseCrab | Gemini / Chirp / FunASR 三条可选 |
 | 实时语音对话 | livekit-gemini-agent | Gemini 3.8 Live，5 个人格；开口灵敏度 LOW |
 | iOS / macOS 客户端 | agent-starter-swift | 多房间、按住说话、说话波形、Liquid Glass |
-| Zello 对讲 | CloseCrab | `zello_voice_sidecar.py`（所有 bot 都关着，待归档，见 [`ARCHIVED.md`](ARCHIVED.md)） |
+| Zello 对讲 | —（2027-01-02 归档） | 分支 `archive/zello`，见 [`ARCHIVED.md`](ARCHIVED.md) |
 | Wiki 问答 | CloseCrab | 180+ 页，MCP 工具 |
 
 ### 部分可用

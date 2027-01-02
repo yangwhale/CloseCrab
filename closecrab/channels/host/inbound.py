@@ -207,13 +207,13 @@ class InboundMixin:
         await self._handle_message_async(synthetic_event)
 
     async def inject_synthetic_text(self, open_id: str, chat_id: str, text: str,
-                                    source: str = "zello-stt", voice: bool = False, app_line: str = ""):
+                                    source: str = "", voice: bool = False, app_line: str = ""):
         """外部注入一条文字消息到消息处理流程，当作 open_id 在 chat_id 里发的一条私聊。
 
-        通用接口，调用方有 Zello PTT（`zello_voice_sidecar`）、CloseCrab App 的文字消息
-        （`livekit_out`，LiveKit `lk.chat`）和 App 的按住说话（`livekit_out`，`cc.voice`）。
+        通用接口，调用方有 CloseCrab App 的文字消息（`livekit_out`，LiveKit `lk.chat`）
+        和 App 的按住说话（`livekit_out`，`cc.voice`）。
         `source` 只用来拼合成消息 id 和打日志，方便在日志里分清是谁注入的；
-        默认值保持 Zello 原来的 `zello-stt-<毫秒>`。
+        不给就是 `injected-<毫秒>`（2027-01-02 前默认是 Zello 的 `zello-stt`，随 Zello 归档改掉）。
 
         `voice=True`：这条是用嘴说的（已经过 STT），`text` 自带完整的头
         （`[channel: voice]` 开头）。处理时强制走语音模式 —— 不再套一层
@@ -225,7 +225,7 @@ class InboundMixin:
         import time as _t
         _t0 = _t.monotonic()
         from ...core.line_ids import new_line_body
-        synthetic_id = f"{source}-{new_line_body()}"   # 同一毫秒两条不串（S1）
+        synthetic_id = f"{source or 'injected'}-{new_line_body()}"   # 同一毫秒两条不串（S1）
         if voice:
             self._voice_injected_ids.add(synthetic_id)
         if app_line:
