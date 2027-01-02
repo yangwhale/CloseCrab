@@ -147,7 +147,9 @@ _fs_value()   { echo "$1" | sed -n '2p'; }
 # ---- the actual checks ----
 check_bot_process() {
     local bot="$1"
-    local pids; pids=$(pgrep -f -- "-m closecrab.*--bot ${bot}([^a-zA-Z]|$)" 2>/dev/null)
+    # 不用 pgrep：macOS 的 pgrep 会跳过自己的祖先进程，bot 自己跑这个脚本时永远找不到自己（2027-01-02）
+    local pids; pids=$(ps -A -o pid=,command= 2>/dev/null \
+        | grep -E -- "-m closecrab.*--bot ${bot}([^a-zA-Z]|$)" | grep -v -e grep -e smoke-test | awk '{print $1}')
     if [ -n "$pids" ]; then
         local pid; pid=$(echo "$pids" | head -1)
         local rss; rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ')

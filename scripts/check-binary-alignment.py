@@ -30,14 +30,24 @@ from pathlib import Path
 REPO_PATH = Path(__file__).resolve().parent.parent
 
 
+def _ps_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if k != "LC_ALL"}
+    env["LC_TIME"] = "C"
+    if "UTF-8" not in (env.get("LC_CTYPE", "") + env.get("LANG", "")).upper().replace("UTF8", "UTF-8"):
+        env["LC_CTYPE"] = "en_US.UTF-8"   # Linux 没这个 locale 时退回 C，procps 的 ps 本来也不转义
+    return env
+
+
 def get_bot_process(bot: str) -> dict | None:
     """Return {pid, lstart_dt, cmdline} for the running bot, or None."""
     try:
         out = subprocess.check_output(
             # command：Linux 与 macOS 都认（macOS 没有 cmd）
             ["ps", "-eo", "pid,lstart,command"], text=True,
-            # lstart 按 locale 输出，中文 locale 下是「六 1月 2 ...」，下面的英文格式解析会失败
-            env={**os.environ, "LC_ALL": "C"},
+            # lstart 按 locale 输出，中文 locale 下是「六 1月 2 ...」，下面的英文格式解析会失败，
+            # 所以只把时间格式钉成 C。**不能用 LC_ALL=C**：macOS 的 ps 在 C 字符集下会把
+            # 非 ASCII 参数转义成 M-eM-$…，中文名的 bot（如「大麦」）就永远匹配不上（2027-01-02）。
+            env=_ps_env(),
         )
     except subprocess.CalledProcessError as e:
         return {"error": f"ps failed: {e}"}
