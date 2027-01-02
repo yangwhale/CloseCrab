@@ -310,10 +310,11 @@ def test_failed_transcript_not_saved(store):
 
 
 def test_session_registers_audio_rpc_and_start_configures():
-    src = source_of("closecrab.livekit.room")
+    # 第 9 批 9d 起在 App 的房间插件里（`app/wiring.py::AppRoomPlugin`），行为测试见 test_app_wiring。
+    src = source_of("closecrab.app.wiring")
     i = src.index("app_chat_shadow.register_history_rpc(room)")
     assert "app_audio.register_audio_rpc(room)" in src[i:i + 300]
-    assert 'app_audio.configure(cfg["room"])' in src
+    assert "app_audio.configure(room_name)" in src
 
 
 def test_contract_doc_has_cc_audio():

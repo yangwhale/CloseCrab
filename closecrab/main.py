@@ -680,6 +680,15 @@ def main():
     # 一个独立的 LiveKit 通道，跟主通道平级，收下的消息交给 BotCore（不再借飞书）。
     # BotCore 把它同步给会话挂着的其他通道显示（飞书里那行「📱 CloseCrab：…」），再决定谁跑这一轮。
     # 它不自己连房间：挂在 `livekit/room.py` 那条唯一的房间连接上，所以要在语音 client 连房间之前挂好。
+    #
+    # 先做 App 的装配（第 9 批 9d，docs/architecture.md 3.5.9）：房间插件（App 的 RPC、连上后补发状态、名片登记）
+    # 和播放状态广播的监听。下层不再自己 import App，这里是唯一接上的地方；漏了的话房间连接起来时记 WARNING。
+    # 所有主通道（host / web / dingtalk / discord）和本机一键版都走到这里。
+    try:
+        from .app import wiring as app_wiring
+        app_wiring.install()
+    except Exception as e:
+        log.warning(f"App 装配失败 (non-fatal): {e}")
     try:
         from .channels.app import AppChannel
         _lk_channel = AppChannel(core, stt=stt, bot_name=bot_name)

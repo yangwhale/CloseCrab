@@ -239,9 +239,11 @@ def test_registered_on_lk_chat_via_livekit_room():
         lk_room._room_handlers[:] = saved
     finally:
         env.close()
+    # App 的 RPC（第 9 批 9d 起经房间插件注册）在通道的 handler 之前：插件 attach 先跑，再跑 `_room_handlers`。
     src = source_of("closecrab.livekit.room")
-    assert "    _register_playback_rpc(room)\n" in src and "    _run_room_handlers(room)\n" in src
-    assert src.index("_register_playback_rpc(room)\n    #") < src.index("    _run_room_handlers(room)\n")
+    assert '    _run_plugins("attach", room)\n' in src and "    _run_room_handlers(room)\n" in src
+    assert src.index('    _run_plugins("attach", room)\n') < src.index("    _run_room_handlers(room)\n")
+    assert "playback_rpc._register_playback_rpc(room)" in source_of("closecrab.app.wiring")
     # 房间连接只有 livekit.room 一条：通道里不许自己 connect
     lsrc = source_of("closecrab.channels.app")
     assert "rtc.Room(" not in lsrc and ".connect(" not in lsrc

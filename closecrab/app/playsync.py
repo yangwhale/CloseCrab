@@ -3,8 +3,8 @@
 回执簿（哪台 App 回过 got / done、谁把哪段停着、谁认服务端状态）、`local_ready` / `wait_local_done`、
 `cc.reply.turn` / `cc.reply.stop` / `cc.playback.state` 三种数据包、`cc.reply.got` / `cc.reply.done` 两个 RPC。
 
-⚠️ import 这个模块有副作用：把 `publish_play_state` 挂成 `playstate.STATE` 的监听器。
-`room.start()` 开头会 import 一次，保证连房间之前已经挂上。
+`publish_play_state` 是 `playstate.STATE` 的主监听，由 `app/wiring.py` 的 `install()` 显式挂上
+（原来是 import 本模块时的副作用，第 9 批 9d 改掉）。
 """
 
 from __future__ import annotations
@@ -200,9 +200,6 @@ PLAY_STATE_TOPIC = "cc.playback.state"
 def publish_play_state(snap: dict) -> bool:
     """【任意线程】把服务端播放状态发给房间里所有人（reliable）。`playstate.STATE` 每变一次调一次。"""
     return lk_room._publish_reliable(PLAY_STATE_TOPIC, snap)
-
-
-playstate.STATE.listener = publish_play_state
 
 
 def reply_turn_payload(fid: str, seq: int, mode: str, paused: bool = False) -> dict:

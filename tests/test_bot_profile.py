@@ -208,10 +208,12 @@ def test_register_without_extra_and_update(monkeypatch):
 
 
 def test_livekit_room_start_passes_profile():
-    src = source_of("closecrab.livekit.room")
-    assert "bot_profile.init(bot_name, cfg[\"room\"])" in src
-    assert "extra=bot_profile.registry_fields()" in src
+    # 第 9 批 9d 起：名片由 App 的房间插件读（`started` 返回的字段并进登记，见 test_room_plugins / test_app_wiring）。
+    src = source_of("closecrab.app.wiring")
+    assert "bot_profile.init(bot_name, room_name)" in src
+    assert "return bot_profile.registry_fields()" in src
     assert "bot_profile.register(room)" in src
+    assert "extra=extra" in source_of("closecrab.livekit.room")
 
 
 # ── 6. 签发服务 ───────────────────────────────────────────────────────────────

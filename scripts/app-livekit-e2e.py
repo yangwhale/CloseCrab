@@ -99,6 +99,9 @@ def setup_bot(room: str, tmp: str):
     cfg = {"url": shared["url"], "api_key": shared["api_key"],
            "api_secret": livekit_api_secret(), "room": room}
     core = FakeCore()
+    # 跟 main.py 一样先装 App 的装配（房间插件 ＋ 播放状态监听），不然 App 的 RPC 都不会注册。
+    from closecrab.app import wiring as app_wiring
+    app_wiring.install()
     ch = LC.AppChannel(core, stt=FakeSTT(), bot_name=BOT)
     ch.attach()
     assert lk_room.start(BOT, config=cfg)

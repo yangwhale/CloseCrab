@@ -3,15 +3,6 @@
 # 第 7 批（拆 livekit_out）搬进分层表后显形，都是第七节预演表里列过的，第 9 批消掉：
 # R13：播放控制 RPC 借 BotVoiceClient 执行
 closecrab.app.playback_rpc -> closecrab.bot.voice_client
-# R9：连上房间时注册 App 的 RPC / 属性、import playsync 挂播放状态监听（改由装配层负责）
-closecrab.livekit.room -> closecrab.app.attention
-closecrab.livekit.room -> closecrab.app.chat_shadow
-closecrab.livekit.room -> closecrab.app.history_audio
-closecrab.livekit.room -> closecrab.app.playback_rpc
-closecrab.livekit.room -> closecrab.app.playsync
-closecrab.livekit.room -> closecrab.app.profile
-closecrab.livekit.room -> closecrab.app.status
-closecrab.livekit.room -> closecrab.playback.playstate
 # 第 8 批（拆 discord_voice_sidecar）显形，第七节预演表里的 R11 / R12，第 9 批消掉：
 # R11：说话队列直接驱动 App 设备同步（本地播放握手、推回复音频 / 文字）
 closecrab.playback.speak_queue -> closecrab.app.playsync

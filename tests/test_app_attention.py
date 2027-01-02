@@ -209,7 +209,8 @@ def test_user_action_entry_points_note_attention():
     for src in ("lk.chat", "cc.voice", "cc.post", "cc.react", "cc.turn.stop"):
         assert f'app_attention.note("{src}"' in lk, src
     assert 'app_attention.note(f"cc.playback.{method}", who)' in source_of("closecrab.app.playback_rpc")
-    assert "app_attention.register(room)" in source_of("closecrab.livekit.room")
+    # 第 9 批 9d 起由 App 的房间插件注册（`app/wiring.py::AppRoomPlugin.attach`），房间连接本身不认识 App。
+    assert "app_attention.register(room)" in source_of("closecrab.app.wiring")
 
 
 # ── 6. 契约表 ──────────────────────────────────────────────────────────────

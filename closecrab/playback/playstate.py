@@ -82,7 +82,7 @@ class PlayState:
         self.op = ""
         #: fid → 停在第几秒（插入顺序 ＝ 搁置先后）。
         self.shelved: dict[str, float] = {}
-        #: 主监听：LiveKit 广播 `cc.playback.state`（import `app/playsync.py` 时挂上，`livekit.room.start` 会先 import 它）。
+        #: 主监听：LiveKit 广播 `cc.playback.state`（App 的装配层在启动时挂上，见 docs/architecture.md 3.5）。
         self.listener: Callable[[dict], None] | None = None
         #: 其他旁听者（飞书语音卡片跟着状态刷新，2026-12-15）。每次变化都按顺序调，一个出错不影响别的。
         self._extra: list[Callable[[dict], None]] = []

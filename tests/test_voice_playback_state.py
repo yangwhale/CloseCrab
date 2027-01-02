@@ -443,8 +443,12 @@ def test_seek_rpc_accepts_seconds(rig):
 
 
 def test_state_is_published_on_livekit_topic(monkeypatch):
-    from closecrab.app import playsync
+    # 第 9 批 9d 起主监听由装配层显式挂（不再是 import playsync 的副作用），这里照 main.py 装一次。
+    from closecrab.app import playsync, wiring
     from closecrab.livekit import room as lk_room
+    monkeypatch.setattr(lk_room, "_plugins", [])
+    monkeypatch.setattr(PS.STATE, "listener", None)
+    wiring.install()
     sent = []
     monkeypatch.setattr(lk_room, "_publish_reliable", lambda topic, payload: sent.append((topic, payload)) or True)
     assert PS.STATE.listener is playsync.publish_play_state

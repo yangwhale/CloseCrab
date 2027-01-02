@@ -141,12 +141,15 @@ def test_not_connected_is_remembered_for_reconnect(lk, monkeypatch):
 
 
 def test_session_resends_last_status_after_connect():
-    """`_session` 连上之后补发 —— 读源码钉住顺序：先置 `_connected` 再补发（理由见 publish_status_line）。"""
+    """`_session` 连上之后补发 —— 读源码钉住顺序：先置 `_connected` 再补发（理由见 publish_status_line）。
+    第 9 批 9d 起补发在 App 房间插件的 `connected` 阶段，`_session` 在置位之后才跑这个阶段。"""
     import inspect
+    from closecrab.app import wiring
     src = inspect.getsource(lk_room._session)
     i_conn = src.index("state._room, state._source, state._track, state._connected = room, source, track, True")
-    i_resend = src.index("_spawn_publish_status(status._last_status_text)")
+    i_resend = src.index('_run_plugins("connected", room)')
     assert i_conn < i_resend
+    assert "status._spawn_publish_status(status._last_status_text)" in inspect.getsource(wiring.AppRoomPlugin.connected)
 
 
 # ── 4. BotCore 一轮 ────────────────────────────────────────────────────

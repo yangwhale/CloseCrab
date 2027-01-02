@@ -9,7 +9,8 @@
 这个文件管连接本身：读配置、签票、连房间、断线重连、卡死看门狗、房间 handler、`run_in_room`。
 出声在 `speaker`，连接状态在 `state`，App 身份在 `identity`；
 状态属性、回复文字 / 音频、本地播放握手、播放控制 RPC 这些 App 协议在 `closecrab/app/` 下
-（`status`、`reply_text`、`reply_audio`、`playsync`、`playback_rpc`），连上房间时由 `_session` 注册。
+（`status`、`reply_text`、`reply_audio`、`playsync`、`playback_rpc`）。本文件不认识它们：
+App 经 `RoomPlugin`（`add_plugin`）挂进来，由 `main.py` 里的装配层装一次（docs/architecture.md 3.5）。
 原来整个是一个文件 `livekit/room.py`（docs/architecture.md 3.3.4）。
 
 ## 为什么是常驻连接，不是「说一句连一次」
@@ -47,12 +48,7 @@ import threading
 import time
 from datetime import timedelta
 
-from ..app import attention as app_attention, history_audio as app_audio, chat_shadow as app_chat_shadow, profile as bot_profile
-from ..app import status
-from ..app.status import _spawn_publish_status
-from ..playback import playstate
 from . import registry as livekit_registry, state
-from .identity import is_app_identity
 from .speaker import _OUT_CHANNELS, _OUT_RATE, _gate, _pump
 
 log = logging.getLogger("closecrab.voice.livekit_out")
@@ -342,12 +338,65 @@ def _publish_reliable(topic: str, payload: dict) -> bool:
         return False
 
 
+# ── 房间插件（第 9 批 9d，docs/architecture.md 3.5.3）────────────────────────────
+#
+# 上层功能（现在只有 App：RPC、补发状态、名片登记）经插件挂到这条连接上，本文件不 import 它们。
+# 一个插件一次注册、四个阶段齐全，免得「挂了 attach 忘了 started」那种静默失效。
+# 钩子都在调用方线程上**同步**执行，调用点就是原来直接调用的那一行：不加总线、不加队列，
+# 包的先后（比如 `cc.reply.turn` 和 `cc.playback.state`）跟原来一样。
+
+class RoomPlugin:
+    """挂在这条房间连接上的插件。四个阶段都有空实现，插件只覆盖用得到的。
+
+    每个阶段出错都只记 exception，不影响别的插件，也不影响连接本身。
+    插件不得跨连接缓存 room：每次重连都是新的 room 对象，要晚点发东西就用 `run_in_room`。
+    """
+
+    def starting(self, bot_name: str, room_name: str) -> None:
+        """【调 `start()` 的线程】起连接线程之前。"""
+
+    def started(self, bot_name: str, room_name: str) -> dict | None:
+        """【调 `start()` 的线程】连接线程起来之后、登记进 LiveKit 库之前。返回要并进那次登记的字段。"""
+        return None
+
+    def attach(self, room) -> None:  # noqa: ANN001
+        """【livekit 线程】每次连上（含重连）、置 `_connected` 之前：在新 room 上注册 RPC / 事件。
+        全部插件的 `attach` 跑在 `_room_handlers` 之前。"""
+
+    def connected(self, room) -> None:  # noqa: ANN001
+        """【livekit 线程】置 `_connected` 之后：补发属性 / 状态（这时 `_publish_reliable` 等已经发得出去）。"""
+
+
+_plugins: list[RoomPlugin] = []
+
+
+def add_plugin(p: RoomPlugin) -> None:
+    """挂一个插件。幂等；要在 `start()` 之前挂（main.py 里的装配层挂）。"""
+    if p not in _plugins:
+        _plugins.append(p)
+
+
+def remove_plugin(p: RoomPlugin) -> None:
+    try:
+        _plugins.remove(p)
+    except ValueError:
+        pass
+
+
+def _run_plugins(stage: str, *args) -> list:  # noqa: ANN002
+    """按挂的先后把每个插件的 `stage` 阶段跑一遍，返回各自的返回值（出错的那个不算）。"""
+    out = []
+    for p in list(_plugins):
+        try:
+            out.append(getattr(p, stage)(*args))
+        except Exception:
+            log.exception("房间插件 %r 的 %s 阶段出错", p, stage)
+    return out
+
+
 async def _session(cfg: dict, identity: str) -> None:
     """连一次房间，推到断为止。断开就正常返回，由 `_run` 决定要不要再连。"""
     from livekit import rtc
-    # 这两个模块顶层 import 了本模块（`_publish_reliable`），只能在这里取（第 9 批改由装配层注册）。
-    from ..app.playback_rpc import _register_playback_rpc
-    from ..app.playsync import _register_reply_rpc, publish_play_state
 
     room = rtc.Room()
     dead = asyncio.Event()
@@ -368,38 +417,16 @@ async def _session(cfg: dict, identity: str) -> None:
         track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
     )
 
-    _register_playback_rpc(room)
-    # App 断线回来补拉聊天记录（服务端影子，见 `app_chat_shadow`）。
-    app_chat_shadow.register_history_rpc(room)
-    # App 步骤详情页按日志 id 拉一轮的全部步骤（先内存后 Firestore，见 `core/turn_steps`）。
-    from closecrab.core.turn_steps import register_turn_steps_rpc
-    register_turn_steps_rpc(room)
-    # 历史行的音频按需取回（补拉出来的语音 / 回复行点播放时，见 `app_audio`）。
-    app_audio.register_audio_rpc(room)
-    # 回复语音本地按序播放：App 回 got / done（见 `_register_reply_rpc`）。
-    _register_reply_rpc(room)
-    # 用户最后活跃时刻（`cc.attention` RPC ＋ 同名属性，App 闲置休眠的全局联动，见 `app_attention`）。
-    app_attention.register(room)
-    # App 改头像（以后也可能改显示名）：RPC `cc.profile.set`，写回主库和 LiveKit 库（见 `bot_profile`）。
-    bot_profile.register(room)
-
-    # 有人进房间：把服务端播放状态重发一遍（新设备 / 断线重连的立刻对齐，不用等下一次变化）。
-    @room.on("participant_connected")
-    def _on_join(participant):  # noqa: ANN001
-        if is_app_identity(getattr(participant, "identity", None)):
-            publish_play_state(playstate.STATE.touch())
+    # 上层功能（App 的 RPC / 进房事件）在新 room 上注册，见 `RoomPlugin.attach`。
+    _run_plugins("attach", room)
     # App → bot 那一半（`lk.chat` / `cc.voice`）由 LiveKit 通道挂进来，见 `add_room_handler`。
     _run_room_handlers(room)
     # 数字人（`avatar_link.attach`，读客户端开关派数字人进来、把 TTS 改道给它）2027-01-02 归档，
     # 见 docs/ARCHIVED.md。`cc.avatar.state` 由房间里的语音助手（`lk-gemini-agent`）写，这张嘴不写。
 
     state._room, state._source, state._track, state._connected = room, source, track, True
-    # 底部状态行补发一次：参与者属性跟着参与者走，重连后是新的参与者，旧值没了；
-    # 启动时那份空闲状态也多半是在连上之前记下的（见 `app.status.publish_status_line`）。
-    if status._last_status_text:
-        _spawn_publish_status(status._last_status_text)
-    # 服务端播放状态也补发一次：bot 重连 / 重启时 App 早在房间里，收不到「有人进房间」那一包。
-    publish_play_state(playstate.STATE.touch())
+    # 置位之后再让插件补发（状态行、播放状态），顺序是契约，见 `RoomPlugin.connected`。
+    _run_plugins("connected", room)
     # 一连上先静音 —— 这时候没东西可说，不该往外发包。见 `_gate`。
     _gate(False, "刚连上，还没有要说的")
     log.info("LiveKit 输出已连上房间 %s (identity=%s)", room.name, identity)
@@ -477,9 +504,6 @@ async def _run(cfg: dict, identity: str) -> None:
 
 def start(bot_name: str, config: dict | None = None) -> bool:
     """拉起输出线程。config 不给就按 enabled 从 Firestore 读（开机自启走这条）。"""
-    # import 它会把 `publish_play_state` 挂成 `playstate.STATE` 的监听器，要在连房间之前挂上。
-    # 原来靠本文件被 import 时顺带执行；拆文件以后是临时的反向依赖，第 9 批改由装配层负责（docs/architecture.md 3.3.4）。
-    from ..app import playsync  # noqa: F401
     if state._thread is not None and state._thread.is_alive():
         log.info("LiveKit 输出线程已在跑，跳过")
         return True
@@ -487,15 +511,12 @@ def start(bot_name: str, config: dict | None = None) -> bool:
     if not cfg:
         return False
 
+    if not _plugins:
+        # 漏接装配时这里是唯一的信号：连接照样起、照样出声，但上层的 RPC 一个都不会注册。
+        log.warning("房间连接上没有插件：App 的 RPC 都不会注册")
     state._stopping = False
     ready = threading.Event()
-    # App 聊天框的服务端影子记到这个房间（断线补拉用，见 `app_chat_shadow`）。失败不挡出声。
-    try:
-        app_chat_shadow.configure(bot_name, cfg["room"])
-    except Exception:
-        log.warning("App 聊天影子初始化失败（不影响出声）", exc_info=True)
-    # App 按住说话的原件按 clip id 存到同一个房间名的目录（`cc.audio` 取，见 `app_audio`）。
-    app_audio.configure(cfg["room"])
+    _run_plugins("starting", bot_name, cfg["room"])
 
     def _thread_main() -> None:
         loop = asyncio.new_event_loop()
@@ -521,9 +542,12 @@ def start(bot_name: str, config: dict | None = None) -> bool:
     log.info("LiveKit 输出线程已启动 (bot=%s, room=%s)", bot_name, cfg["room"])
     # 登记到 LiveKit 自己的名单库（签发服务只读它，见 `livekit_registry`）。
     state._room_name = cfg["room"]
-    # 名片（显示名 ＋ 头像 emoji）：从主库读一次，登记时一起抄进 LiveKit 库，App 随房间名单拿到（见 `bot_profile`）。
-    bot_profile.init(bot_name, cfg["room"])
-    livekit_registry.register(bot_name, cfg["room"], is_connected, extra=bot_profile.registry_fields())
+    # 插件要一起登记的字段（App 的名片）跟 enabled=true 在同一次写入里进库，见 `RoomPlugin.started`。
+    extra: dict = {}
+    for fields in _run_plugins("started", bot_name, cfg["room"]):
+        if fields:
+            extra.update(fields)
+    livekit_registry.register(bot_name, cfg["room"], is_connected, extra=extra)
     return True
 
 
