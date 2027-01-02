@@ -43,7 +43,7 @@ RPC `cc.audio`（注册在 `<房间>-speaker` 上，App 调）：入参 `{"kind"
 - **这段回复从来没合成成功**（2026-12-16）：`{"ok": false, "kind": "reply", "ref", "error": "not_synthesized",
   "can_regen": true}`。以前也回 `expired`，App 上写「音频已过期」—— 误导：不是过期，是根本没合成出来
   （例：Gemini 对太短的首批回 0 字节、兜底也没救回来，按 12-15 的规矩不推半截、重播缓存删掉）。
-  合成失败时 sidecar 调 `note_unsynthesized` 记一笔（`UNSYNTH_DIR/<fid>.json`，带原文，留 7 天），
+  合成失败时说话队列调 `note_unsynthesized` 记一笔（`UNSYNTH_DIR/<fid>.json`，带原文，留 7 天；记录本身在 `playback/unsynth.py`），
   `cc.audio` 据此分清；记录过了 7 天（跟重播缓存同寿）就回 `expired`。老 App 不认这个错误码 → 当「没取到」处理。
 
 RPC `cc.audio.regen`（2026-12-16）：入参同 `cc.audio`（只收 `kind = "reply"`）。让服务端拿记下的原文**现合成一次**：
@@ -67,6 +67,9 @@ import shutil
 import threading
 import time
 from typing import Optional
+
+# 「没合成」账本第 9 批挪进 playback/unsynth.py（数据的主人是写它的播放层）；这三个名字照旧能从这里取到。
+from ..playback.unsynth import clear_unsynthesized, note_unsynthesized, unsynthesized  # noqa: F401
 
 log = logging.getLogger("closecrab.voice.app_audio")
 
@@ -94,10 +97,6 @@ _MIME_BY_SUFFIX = {
     ".webm": "audio/webm", ".mp3": "audio/mpeg", ".flac": "audio/flac",
 }
 
-#: 没合成出来的回复（12-16）：一个 fid 一个小 JSON（`{"text", "why", "ts"}`），留 7 天（跟重播缓存同寿）、最多 500 个。
-UNSYNTH_DIR = os.path.expanduser("~/.closecrab/reply-unsynth")
-UNSYNTH_KEEP_DAYS = 7
-UNSYNTH_KEEP_MAX = 500
 REGEN_RPC = "cc.audio.regen"
 
 _room_name: Optional[str] = None
@@ -262,84 +261,6 @@ def load(kind: str, ref: str) -> Optional[tuple[bytes, str, str]]:
             return None
         return data, "audio/mp4", ".m4a"
     return None
-
-
-# ── 没合成出来的回复：记一笔，`cc.audio` 才分得清「没合成」和「过期」 ──────────
-
-def _unsynth_path(fid: str, root: Optional[str] = None) -> Optional[str]:
-    if not valid_ref(fid):
-        return None
-    return os.path.join(root or UNSYNTH_DIR, f"{fid}.json")
-
-
-def note_unsynthesized(fid: str, text: str, why: str = "", *, root: Optional[str] = None,
-                       now: Optional[float] = None) -> bool:
-    """【阻塞，很快】记下「这段回复没合成出来」（带原文，`cc.audio.regen` 用）。永远不抛。"""
-    p = _unsynth_path(fid, root)
-    if p is None:
-        return False
-    try:
-        d = os.path.dirname(p)
-        os.makedirs(d, exist_ok=True)
-        rec = {"text": text or "", "why": why or "", "ts": time.time() if now is None else now}
-        tmp = p + ".part"
-        with open(tmp, "w", encoding="utf-8") as f:
-            _json.dump(rec, f, ensure_ascii=False)
-        os.replace(tmp, p)
-        _prune_unsynth(d, now=now)
-        log.info("记下没合成出来的回复 fid=%s（%s，%d 字）", fid, why or "?", len(text or ""))
-        return True
-    except Exception as e:  # noqa: BLE001
-        log.warning("记没合成的回复失败 fid=%s: %s", fid, e)
-        return False
-
-
-def unsynthesized(fid: str, *, root: Optional[str] = None, now: Optional[float] = None) -> Optional[dict]:
-    """这段回复有没有「没合成出来」的记录（7 天内）；有就返回 `{"text", "why", "ts"}`。"""
-    p = _unsynth_path(fid, root)
-    if p is None:
-        return None
-    try:
-        with open(p, encoding="utf-8") as f:
-            rec = _json.load(f)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(rec, dict):
-        return None
-    cutoff = (time.time() if now is None else now) - UNSYNTH_KEEP_DAYS * 86400
-    if float(rec.get("ts") or 0) < cutoff:
-        return None
-    return rec
-
-
-def clear_unsynthesized(fid: str, *, root: Optional[str] = None) -> None:
-    """这段后来合成好了（重新生成成功 / 重播缓存写好了）：记录删掉。"""
-    p = _unsynth_path(fid, root)
-    if p is None:
-        return
-    try:
-        os.unlink(p)
-        log.info("没合成的记录清掉 fid=%s（已经有完整音频了）", fid)
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        log.warning("清没合成的记录失败 fid=%s: %s", fid, e)
-
-
-def _prune_unsynth(d: str, *, now: Optional[float] = None) -> None:
-    now = time.time() if now is None else now
-    cutoff = now - UNSYNTH_KEEP_DAYS * 86400
-    try:
-        files = sorted(((e.stat().st_mtime, e.path) for e in os.scandir(d)
-                        if e.is_file() and e.name.endswith(".json")), reverse=True)
-    except OSError:
-        return
-    for i, (mtime, path) in enumerate(files):
-        if i >= UNSYNTH_KEEP_MAX or mtime < cutoff:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
 
 
 def missing_error(kind: str, ref: str) -> dict:

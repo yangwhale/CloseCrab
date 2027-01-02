@@ -23,7 +23,7 @@ from ..speech import cloud_tts
 from ..speech.cloud_tts import _resolve_tts_backend
 from . import playstate  # 服务端播放状态（所有设备跟它走，2026-12-15）
 from . import tts_pipeline  # 合成函数往流水线报进展 / 切批 / 断点（beat / plan / piece_done）
-from . import replay_buf, synth
+from . import replay_buf, synth, unsynth
 from .replay_buf import _FID_RE, _PCM_BYTES_PER_SEC, _read_buf, _write_buf_file, get_playback_progress
 
 log = logging.getLogger("closecrab.discord_voice_sidecar")
@@ -892,8 +892,7 @@ def _note_unsynthesized(fid: str, text: str, why: str) -> None:
     if not fid or not text:
         return
     try:
-        from ..app import history_audio as app_audio
-        app_audio.note_unsynthesized(fid, text, why)
+        unsynth.note_unsynthesized(fid, text, why)
     except Exception:
         log.warning("记没合成的回复失败 fid=%s", fid, exc_info=True)
 

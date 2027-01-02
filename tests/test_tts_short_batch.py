@@ -40,6 +40,7 @@ from closecrab.playback import batching  # noqa: E402
 from closecrab.playback import replay_buf  # noqa: E402
 from closecrab.playback import speak_queue  # noqa: E402
 from closecrab.playback import synth  # noqa: E402
+from closecrab.playback import unsynth  # noqa: E402
 from closecrab.speech import cloud_tts  # noqa: E402
 
 INCIDENT = ("[thinking] 能起。exos 上也挂 64 片常驻吗？两边一起的话，exos 现在就挂 64 片常驻跑积压，"
@@ -173,7 +174,7 @@ APP = "voice_assistant_user_0f8fad5b"
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "VOICE_ROOT", str(tmp_path / "voice"))
     monkeypatch.setattr(A, "REPLY_BUF_DIR", str(tmp_path / "buf"))
-    monkeypatch.setattr(A, "UNSYNTH_DIR", str(tmp_path / "unsynth"))
+    monkeypatch.setattr(unsynth, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 账本第 9 批挪进 playback
     monkeypatch.setattr(replay_buf, "_BUF_DIR", str(tmp_path / "buf"))
     from closecrab.app import reply_audio
     monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: b"\x00\x00\x00\x20ftypM4A " + open(p, "rb").read()[:64])

@@ -24,6 +24,7 @@ sys.path.insert(0, ".")
 import pytest  # noqa: E402
 
 from closecrab.app import history_audio as A  # noqa: E402
+from closecrab.playback import unsynth  # noqa: E402
 
 CLIP = "0F8FAD5B-D9CB-469F-A165-70867728950E"
 APP = "voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -33,7 +34,7 @@ APP = "voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "VOICE_ROOT", str(tmp_path / "voice"))
     monkeypatch.setattr(A, "REPLY_BUF_DIR", str(tmp_path / "buf"))
-    monkeypatch.setattr(A, "UNSYNTH_DIR", str(tmp_path / "unsynth"))
+    monkeypatch.setattr(unsynth, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 账本第 9 批挪进 playback
     A.configure("jarvis")
     yield tmp_path
     A.configure("")

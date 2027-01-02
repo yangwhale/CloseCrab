@@ -192,8 +192,8 @@ def side(monkeypatch, tmp_path):
         return o
 
     monkeypatch.setattr(replay_buf, "_BUF_DIR", str(tmp_path))
-    from closecrab.app import history_audio as _AA
-    monkeypatch.setattr(_AA, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 「没合成」的记录别写进真目录
+    from closecrab.playback import unsynth
+    monkeypatch.setattr(unsynth, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 「没合成」的记录别写进真目录
     monkeypatch.setattr(replay_buf, "_maybe_gc_buf_dir", lambda: None)
     monkeypatch.setattr(replay_buf, "_maybe_gc_tts_cache", lambda: None)
     monkeypatch.setattr(P, "outlets", outlets)

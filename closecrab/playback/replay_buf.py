@@ -10,6 +10,8 @@ import re
 import threading
 import time
 
+from . import unsynth  # 「没合成」记录（同层）
+
 log = logging.getLogger("closecrab.discord_voice_sidecar")
 
 # ─── 语音 buffer 落盘 + 重播 ──────────────────────────────────────────────
@@ -241,7 +243,6 @@ def _write_buf_file(fid: str, pcm: bytes) -> None:
         log.warning("回复音频落盘失败 fid=%s", fid, exc_info=True)
         return
     try:
-        from ..app import history_audio as app_audio
-        app_audio.clear_unsynthesized(fid)      # 有完整音频了：不再是「没合成出来」
+        unsynth.clear_unsynthesized(fid)      # 有完整音频了：不再是「没合成出来」
     except Exception:
         log.debug("清没合成的记录失败 fid=%s", fid, exc_info=True)

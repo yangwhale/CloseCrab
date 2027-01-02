@@ -15,10 +15,7 @@ closecrab.livekit.room -> closecrab.playback.playstate
 # R10：关轨前问播放器还在不在播
 closecrab.livekit.speaker -> closecrab.playback.output
 # 第 8 批（拆 discord_voice_sidecar）显形，第七节预演表里的 R11 / R12，第 9 批消掉：
-# R11：说话队列直接驱动 App 设备同步（本地播放握手、推回复音频 / 文字、重新生成历史音频）
-closecrab.playback.speak_queue -> closecrab.app.history_audio
+# R11：说话队列直接驱动 App 设备同步（本地播放握手、推回复音频 / 文字）
 closecrab.playback.speak_queue -> closecrab.app.playsync
 closecrab.playback.speak_queue -> closecrab.app.reply_audio
 closecrab.playback.speak_queue -> closecrab.app.reply_text
-# R12：重播缓存写盘后通知 App 历史音频
-closecrab.playback.replay_buf -> closecrab.app.history_audio
