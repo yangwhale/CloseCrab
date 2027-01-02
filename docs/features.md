@@ -126,7 +126,7 @@ CloseCrab 能做的事，按「用的人能感觉到什么」来排。每一节�
 App 和服务端之间的全部接口（RPC、参与者属性、数据消息、字节流）见 [LiveKit 跨端契约](livekit-cross-end-contract.md)，
 正本是带版本号的 [`contracts/app-livekit.v1.json`](../contracts/app-livekit.v1.json)，`tests/test_app_contract.py` 会对拍代码和正本。
 
-出处：`closecrab/channels/app/`（App → bot）、`closecrab/voice/livekit_out.py`（bot → App）、`closecrab/app/`、`closecrab/ui/`。
+出处：`closecrab/channels/app/`（App → bot）、`closecrab/livekit/`（bot → App）、`closecrab/app/`、`closecrab/ui/`。
 
 ---
 
