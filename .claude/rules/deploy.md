@@ -28,6 +28,10 @@ Gemini CLI + OpenClaw + Kilo CLI。
 - 不要改退出码约定（42=restart, **0=异常**, 130/137/143=不重启, 1=不重启）。
   `0` 反直觉但是故意的：bot 正常运行时不该自己退出，所以 exit 0 被当作异常，
   会 touch `.dirty_restart` 并计入连续失败（`run.sh:120-125`）
+- **`75` = 启动时暂时读不到 Firestore 配置**（EX_TEMPFAIL，2027-01-02 起）：`main._load_bot_config` 先在进程内
+  按 2/4/8/16/30 秒退避重试，仍读不到（网络 / DNS / 超时 / 5xx / 429 / 401·403 / 拿 token 失败）才 exit 75；
+  run.sh 等 30 秒重启、计入连续失败（>10 次照样停），不打 `.dirty_restart`。bot 文档不存在、文档内容解析不了仍是 `1`。
+  为的是开机 @reboot 网络还没通时 bot 不至于永远起不来（`tests/test_startup_config_retry.py`）
 - **启动 bot 的唯一入口**：run.sh 开头那段环境设置（source `.zshenv`、nvm/npm-global 的
   PATH、`KILO_SERVER_PASSWORD`、TTS 后端）是 bot 能正常工作的前提。`launcher.sh` 现在
   直接调它，**不要再另抄一份重启循环** —— 抄漏环境平时看不出来（交互 shell 会继承），
