@@ -36,17 +36,90 @@ from .system_prompt import build_system_prompt
 RESTART_EXIT_CODE = 42
 
 
-def _load_bot_config(bot_name: str) -> dict:
-    """从 Firestore 加载指定 bot 的配置。"""
+#: 启动时读不到 Firestore 配置（网络没通、暂时 5xx / 超时 / 凭据还没就绪）的退出码。
+#: 75 ＝ sysexits.h 的 EX_TEMPFAIL。run.sh 对它重启（计入连续失败，>10 次照样停），
+#: 跟 1（真配置错误，不重启）分开 —— 开机 @reboot 时网络常常还没通，
+#: 以前这里一律 exit 1，bot 就永远起不来。
+EXIT_CONFIG_TEMPFAIL = 75
+
+#: 进程内重试的间隔（秒）：首次失败后再试 len() 次，合计约 1 分钟，仍不行再交给 run.sh。
+_CONFIG_READ_RETRY_DELAYS = (2, 4, 8, 16, 30)
+
+
+def _is_transient_config_error(exc: BaseException) -> bool:
+    """读 Firestore 配置失败时，这个异常是不是「暂时读不到」（值得重试）。
+
+    暂时的：网络 / DNS / 超时、服务端 5xx / 429、gRPC 重试耗尽、拿 token 失败，
+    以及 401 / 403（IAM 刚生效、元数据服务器的 token 还没就绪都是这个样子；
+    真的是权限配错，run.sh 的连续失败上限会停下来）。
+    `DefaultCredentialsError` 也算：GCE 上 ADC 靠探元数据服务器，开机早期探不到就报它。
+
+    其余（KeyError / TypeError / ValueError…，多半是文档内容本身不对）不是暂时的，
+    重试也一样，按配置错误处理。沿 `__cause__` / `__context__` 往里看（RetryError 把原因挂在 cause 上）。
+    """
+    import socket
+
+    transient: list[type] = [ConnectionError, TimeoutError, socket.gaierror, socket.timeout]
+    try:
+        from google.api_core import exceptions as gexc
+        transient += [
+            gexc.ServiceUnavailable, gexc.DeadlineExceeded, gexc.InternalServerError,
+            gexc.BadGateway, gexc.GatewayTimeout, gexc.TooManyRequests,
+            gexc.ResourceExhausted, gexc.Aborted, gexc.Unknown,
+            gexc.PermissionDenied, gexc.Unauthenticated, gexc.RetryError,
+        ]
+    except ImportError:
+        pass
+    try:
+        from google.auth import exceptions as aexc
+        transient += [aexc.TransportError, aexc.RefreshError, aexc.DefaultCredentialsError]
+    except ImportError:
+        pass
+    types = tuple(transient)
+
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        if isinstance(cur, types):
+            return True
+        seen.add(id(cur))
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _load_bot_config(bot_name: str, *, retry_delays=_CONFIG_READ_RETRY_DELAYS, sleep=None) -> dict:
+    """从 Firestore 加载指定 bot 的配置。
+
+    - bot 文档不存在、文档内容解析不了 → 配置错误，exit 1（run.sh 不重启）；
+    - 暂时读不到（见 `_is_transient_config_error`）→ 进程内按 `retry_delays` 退避重试，
+      仍不行 exit `EXIT_CONFIG_TEMPFAIL`，交给 run.sh 重启。
+    """
+    import time
+
     from .infra.config_store import load_bot_config_from_firestore
 
+    sleep = sleep or time.sleep
     # 这时日志还没配好（日志文件路径在配置里），只能打到终端 / run.sh 的输出
-    try:
-        cfg = load_bot_config_from_firestore(bot_name)
-    except Exception as e:
-        print(f"Error: reading bot '{bot_name}' config from Firestore failed: "
-              f"{type(e).__name__}: {e}", file=sys.stderr)
-        sys.exit(1)
+    attempt = 0
+    while True:
+        try:
+            cfg = load_bot_config_from_firestore(bot_name)
+            break
+        except Exception as e:
+            what = f"{type(e).__name__}: {e}"
+            if not _is_transient_config_error(e):
+                print(f"Error: reading bot '{bot_name}' config from Firestore failed "
+                      f"(config error, not retrying): {what}", file=sys.stderr)
+                sys.exit(1)
+            if attempt >= len(retry_delays):
+                print(f"Error: bot '{bot_name}' config still unreadable after {attempt + 1} attempts: "
+                      f"{what}; exit {EXIT_CONFIG_TEMPFAIL} so run.sh retries", file=sys.stderr)
+                sys.exit(EXIT_CONFIG_TEMPFAIL)
+            delay = retry_delays[attempt]
+            attempt += 1
+            print(f"Warning: bot '{bot_name}' config temporarily unreadable ({what}); "
+                  f"retry {attempt}/{len(retry_delays)} in {delay}s", file=sys.stderr)
+            sleep(delay)
     if not cfg:
         print(f"Error: bot '{bot_name}' not found in Firestore")
         sys.exit(1)

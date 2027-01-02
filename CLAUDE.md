@@ -114,6 +114,7 @@ python3 scripts/arch-deps.py [packages|cycles|layers|check-imports]   # 包依�
 | `0` | **异常**（bot 正常运行时不该自己退出） | 重启，并 touch `.dirty_restart` 计入失败 |
 | `130` / `137` / `143` | SIGINT / SIGKILL / SIGTERM | 不重启 |
 | `1` | 配置错误 | 不重启 |
+| `75` | 启动时暂时读不到 Firestore 配置（网络没通 / 5xx / 超时 / 凭据未就绪；进程内已退避重试约 1 分钟） | 30 秒后重启，计入连续失败，不打 `.dirty_restart` |
 | 其他非零 | 崩溃 | 重启（连续 >10 次停止） |
 
 `0` 那行反直觉但是故意的，见 `run.sh:120-125`。

@@ -2,7 +2,10 @@
 
 以前 `load_bot_config_from_firestore` 把读失败（凭据 / 网络 / IAM）吞成 None，启动时报
 「bot not found in Firestore」，查错方向全错。现在读失败往上抛，`main._load_bot_config`
-报真实原因；退出码不变（仍是 1）。
+报真实原因。
+
+2027-01-02 起退出码分两种：这里用的本地 `PermissionError` 不算「暂时读不到」，仍是 1；
+网络 / 超时 / 5xx / gRPC 的 403 这类先重试、仍不行 exit 75，见 `test_startup_config_retry.py`。
 """
 import types
 

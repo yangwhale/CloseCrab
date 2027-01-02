@@ -17,6 +17,8 @@
 # exit code 42 = /restart 命令触发的重启
 # exit code 130/137/143 = SIGINT/SIGKILL/SIGTERM，不重启
 # exit code 1 = 配置错误，不重启
+# exit code 75 = 启动时暂时读不到 Firestore 配置（EX_TEMPFAIL，网络没通 / 5xx / 超时），
+#                等一会儿重启，计入连续失败；不打 .dirty_restart（bot 根本没跑起来）
 
 # 工作目录设为 HOME，这样 Claude Code 继承 ~/CLAUDE.md 等配置
 # PYTHONPATH 指向 CloseCrab 目录，让 python3 -m closecrab 能找到模块
@@ -341,6 +343,14 @@ while true; do
         1)
             echo "[$(date)] Bot config error (exit 1), not restarting."
             break
+            ;;
+        75)
+            # main.py 进程内已经退避重试过约 1 分钟；这里再等 30 秒重来。
+            # 计入 FAIL_COUNT，下面「>10 次停止」照样兜底（真配错了权限之类也不会无限转）。
+            # 不 touch .dirty_restart：bot 没跑起来，没有「被打断的上下文」可言。
+            echo "[$(date)] Bot config temporarily unreadable (exit 75), retrying in 30s..."
+            FAIL_COUNT=$((FAIL_COUNT + 1))
+            sleep 30
             ;;
         *)
             echo "[$(date)] Bot crashed (exit $EXIT_CODE), marking dirty restart..."
