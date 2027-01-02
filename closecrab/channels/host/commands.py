@@ -91,6 +91,14 @@ class CommandsMixin:
             await self._async_send_text(chat_id, msg)
 
         elif cmd == "/lkoff":
+            # 没连飞书的 bot，命令只可能是从 App 发来的；App 走的就是 LiveKit 房间，
+            # 一关等于把唯一的入口锯掉，之后连 /lkon 都没地方发（2027-01-02 Chris 在 tiemu 上踩到）。
+            if not getattr(self, "_feishu_link", True):
+                await self._async_send_text(
+                    chat_id,
+                    "这个 bot 没连飞书，App 是唯一的入口；关掉 LiveKit 之后就没地方再发 /lkon 了，所以不执行。"
+                    "想让它重连房间，用 /restart。")
+                return
             from ...bot.voice_client import get_client
             ok, msg = await asyncio.to_thread(get_client().disable, "livekit")
             await self._async_send_text(chat_id, msg)
