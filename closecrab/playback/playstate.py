@@ -1,7 +1,7 @@
 """回复语音的「服务端播放状态」—— 所有设备跟着它走（2026-12-15，Chris 11:07 / 11:10）。
 
 设计见 `docs/voice-playback-state.md`。这个文件是**纯逻辑**（只依赖标准库，时钟可注入），
-接线在 `playback.py`（按钮）、`discord_voice_sidecar._play_job`（轮到谁）、`app/playsync.py`、`app/playback_rpc.py`（广播 / RPC）。
+接线在 `playback.py`（按钮）、`speak_queue._play_job`（轮到谁）、`app/playsync.py`、`app/playback_rpc.py`（广播 / RPC）。
 
 ## 为什么要它
 
@@ -327,7 +327,7 @@ class PlayState:
 
     def shelve(self, fid: str, pos: float) -> bool:
         """把 `fid` 记成「搁置」：停在 `pos` 秒（2026-12-22，Chris：手动暂停着发新消息，停着的那段让路但不丢）。
-        只记账，不动当前段 —— 让路由语音线程做（`discord_voice_sidecar.user_returned`）。"""
+        只记账，不动当前段 —— 让路由语音线程做（`speak_queue.user_returned`）。"""
         if not fid:
             return False
         with self._lock:

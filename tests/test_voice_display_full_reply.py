@@ -35,7 +35,7 @@ from closecrab.core.auth import Auth  # noqa: E402
 from closecrab.bot.botcore import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
-from closecrab.voice import discord_voice_sidecar as D  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
 from closecrab.app import chat_shadow as app_chat_shadow  # noqa: E402
 from closecrab.app import reply_text  # noqa: E402
 from closecrab.livekit import room as lk_room  # noqa: E402
@@ -174,14 +174,14 @@ def sidecar(monkeypatch):
     th = threading.Thread(target=loop.run_forever, daemon=True)
     th.start()
     q = asyncio.run_coroutine_threadsafe(_make_queue(), loop).result(2)
-    monkeypatch.setattr(D, "_sidecar_loop", loop)
-    monkeypatch.setattr(D, "_speak_queue", q)
-    monkeypatch.setattr(D, "_feishu_ref", None)
+    monkeypatch.setattr(speak_queue, "_voice_loop", loop)
+    monkeypatch.setattr(speak_queue, "_speak_queue", q)
+    monkeypatch.setattr(speak_queue, "_feishu_ref", None)
     monkeypatch.setattr(lk_room, "is_connected", lambda: True)
 
     async def _enqueue(text, fid, backend=""):   # 只看文字推给谁，不真去合成
         q.put_nowait((text, fid))
-    monkeypatch.setattr(D, "_enqueue_speak", _enqueue)
+    monkeypatch.setattr(speak_queue, "_enqueue_speak", _enqueue)
     got = []
     monkeypatch.setattr(reply_text, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
     yield types.SimpleNamespace(got=got, q=q, loop=loop)
@@ -191,7 +191,7 @@ def sidecar(monkeypatch):
 
 def test_player_publishes_display_text(sidecar):
     full = "[casually] 跑这行：\n\n```bash\nls -la\n```"
-    assert D.stream_speak_text("[casually] 跑这行：", fid="f1", turn_log="L", display=full) is True
+    assert speak_queue.stream_speak_text("[casually] 跑这行：", fid="f1", turn_log="L", display=full) is True
     assert sidecar.got == [(full, "f1")]
     # 进 TTS 队列的是念的那份
     queued = asyncio.run_coroutine_threadsafe(_drain(sidecar.q), sidecar.loop).result(2)
@@ -207,8 +207,8 @@ async def _drain(q):
 
 
 def test_player_falls_back_to_spoken_text(sidecar):
-    assert D.stream_speak_text("[casually] 好", fid="f2", turn_log="L") is True
-    assert D.stream_speak_text("[casually] 好", fid="f3", turn_log="L", display="  ") is True
+    assert speak_queue.stream_speak_text("[casually] 好", fid="f2", turn_log="L") is True
+    assert speak_queue.stream_speak_text("[casually] 好", fid="f3", turn_log="L", display="  ") is True
     assert sidecar.got == [("[casually] 好", "f2"), ("[casually] 好", "f3")]
 
 

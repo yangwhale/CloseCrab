@@ -242,9 +242,9 @@ def test_publish_noop_when_not_connected_or_bad_fid(monkeypatch):
 # ── 4. 接线 / 契约表 ────────────────────────────────────────────────────
 
 def test_sidecar_calls_publish_after_end():
-    src = source_of("closecrab.voice.discord_voice_sidecar")
+    src = source_of("closecrab.playback.speak_queue")
     i_end = src.index("playback.end()\n        if _tts_interrupted:")
-    i_pub = src.index("reply_audio.publish_reply_audio(fid, _buf_path(fid))")
+    i_pub = src.index("reply_audio.publish_reply_audio(fid, replay_buf._buf_path(fid))")
     assert i_pub > i_end
 
 

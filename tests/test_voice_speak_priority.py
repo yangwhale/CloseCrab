@@ -28,57 +28,57 @@ def check(name, ok, detail=""):
 
 
 # ── 规则①：hint 的优先级 ───────────────────────────────────────────────
-def _fresh_queue(dvs):
-    dvs._speak_queue = asyncio.Queue()
-    dvs._reply_in_flight = False
-    return dvs._speak_queue
+def _fresh_queue():
+    from closecrab.playback import speak_queue
+    speak_queue._speak_queue = asyncio.Queue()
+    speak_queue._reply_in_flight = False
+    return speak_queue._speak_queue
 
 
 def t_hint_priority():
-    from closecrab.voice import discord_voice_sidecar as dvs
+    from closecrab.playback import speak_queue
 
     async def run():
-        q = _fresh_queue(dvs)
+        q = _fresh_queue()
 
         # 反例先跑：什么都没在播的时候，hint **必须**念得出来。
-        await dvs._enqueue_speak("填空一", "")
+        await speak_queue._enqueue_speak("填空一", "")
         check("反例：没有正式输出时，hint 照常入队", q.qsize() == 1,
               f"qsize={q.qsize()}（闸门写死成 False 的话这里是 0）")
 
         # ① 正式输出正在播 → hint 直接丢
-        _fresh_queue(dvs)
-        dvs._reply_in_flight = True
-        await dvs._enqueue_speak("填空二", "")
-        check("正式输出正在播时，hint 被丢掉", dvs._speak_queue.qsize() == 0,
-              f"qsize={dvs._speak_queue.qsize()}")
+        _fresh_queue()
+        speak_queue._reply_in_flight = True
+        await speak_queue._enqueue_speak("填空二", "")
+        check("正式输出正在播时，hint 被丢掉", speak_queue._speak_queue.qsize() == 0,
+              f"qsize={speak_queue._speak_queue.qsize()}")
 
         # ② 正式输出还在队列里排着 → hint 也丢
-        q = _fresh_queue(dvs)
-        await dvs._enqueue_speak("正经回复", "fid-1")
-        await dvs._enqueue_speak("填空三", "")
+        q = _fresh_queue()
+        await speak_queue._enqueue_speak("正经回复", "fid-1")
+        await speak_queue._enqueue_speak("填空三", "")
         check("正式输出在队列里排着时，hint 被丢掉", q.qsize() == 1,
               f"qsize={q.qsize()}，应只剩那条 reply")
 
         # ③ reply 永远不被丢 —— 哪怕另一条 reply 正在播
-        q = _fresh_queue(dvs)
-        dvs._reply_in_flight = True
-        await dvs._enqueue_speak("第二条正经回复", "fid-2")
+        q = _fresh_queue()
+        speak_queue._reply_in_flight = True
+        await speak_queue._enqueue_speak("第二条正经回复", "fid-2")
         check("reply 永不被丢（即使另一条正在播）", q.qsize() == 1,
               f"qsize={q.qsize()}")
 
         # ④ reply 入队时，队列里排着的旧 hint 要被清掉
-        q = _fresh_queue(dvs)
-        await dvs._enqueue_speak("填空四", "")
-        await dvs._enqueue_speak("正经回复", "fid-3")
+        q = _fresh_queue()
+        await speak_queue._enqueue_speak("填空四", "")
+        await speak_queue._enqueue_speak("正经回复", "fid-3")
         items = list(q._queue)
         check("reply 入队会清掉排着的旧 hint",
               len(items) == 1 and items[0].is_reply,
               f"剩下 {[(i.text, i.is_reply) for i in items]}")
 
     asyncio.run(run())
-    dvs = sys.modules["closecrab.voice.discord_voice_sidecar"]
-    dvs._speak_queue = None
-    dvs._reply_in_flight = False
+    speak_queue._speak_queue = None
+    speak_queue._reply_in_flight = False
 
 
 # ── 规则②：wait_playout 不许提前放行 ───────────────────────────────────
@@ -182,34 +182,34 @@ def t_reply_gate():
     ⛔ 反例是这条测试的重点：**一个永远返回 False 的闸门也能让挡住那条全绿**，
        而它会把所有中间播报永久静音。
     """
-    from closecrab.voice import discord_voice_sidecar as dvs
+    from closecrab.playback import speak_queue
 
-    _fresh_queue(dvs)
-    dvs._reply_in_flight = False
-    check("浏览器通话那面旗已随归档删掉", not hasattr(dvs, "set_broadcast_reply"))
+    _fresh_queue()
+    speak_queue._reply_in_flight = False
+    check("浏览器通话那面旗已随归档删掉", not hasattr(speak_queue, "set_broadcast_reply"))
 
-    ok, why = dvs.hint_allowed()
+    ok, why = speak_queue.hint_allowed()
     check("反例：闲着时，中间播报放行", ok, f"被挡了，理由={why!r}")
 
-    dvs._reply_in_flight = True
-    ok, why = dvs.hint_allowed()
+    speak_queue._reply_in_flight = True
+    ok, why = speak_queue.hint_allowed()
     check("播放器在播正式回复时被挡", not ok and "播放器" in why,
           f"ok={ok} why={why!r}")
 
-    dvs._reply_in_flight = False
-    ok, _ = dvs.hint_allowed()
+    speak_queue._reply_in_flight = False
+    ok, _ = speak_queue.hint_allowed()
     check("播完恢复放行", ok)
-    dvs._speak_queue = None
+    speak_queue._speak_queue = None
 
 
 # ── pytest 入口：每个 t_ 一个用例，结束时把 sidecar / playback 的模块状态放回去 ──
 
 @pytest.fixture(autouse=True)
 def _restore_sidecar_state(monkeypatch):
-    from closecrab.voice import discord_voice_sidecar as dvs
     from closecrab.playback import output as playback
+    from closecrab.playback import speak_queue
     had_player = playback._player is not None
-    for mod, names in ((dvs, ("_speak_queue", "_reply_in_flight")),
+    for mod, names in ((speak_queue, ("_speak_queue", "_reply_in_flight")),
                        (playback, ("_STALL_LIMIT",))):
         for n in names:
             if hasattr(mod, n):

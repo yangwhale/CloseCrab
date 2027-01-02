@@ -462,6 +462,24 @@ LiveKit 和 App 全靠它；后半才是 Discord 语音专用。符号级分配�
   旧路径留壳（第五节）。`app_audio` 的 `regenerate_reply_pcm` 改成从 speak_queue 导入，`_write_buf_file` 改成从 `replay_buf` 导入。
   Zello 的 `_set_progress`、`_resolve_tts_backend` 和合成函数改指 `replay_buf`、`cloud_tts`、`synth`。
 
+> **第 8 批按 A2 之后的实际文件做（2027-01-02）**。拆之前核对过：2585 行里 126 个顶层符号，tsv 全部有去处，
+> 分到上表前五行；Discord 那一行、上面列的 Discord 访问者和「反过来调 Discord 的 5 处」都已经不存在。跟上表的出入：
+> - rename commit 是 `voice/discord_voice_sidecar.py` → `playback/speak_queue.py`，拆分 commit 再分出另外四个文件。
+>   实际行数：`replay_buf` 247、`batching` 227、`synth` 452、`speech/cloud_tts` 117、`speak_queue` 1597。
+> - 不加 `_discord_wake()` / `_discord_connected()`（没有 Discord 模块可找）；`bot_voice_client._dvs()` 只改成 `_sq()`，没有 `_dc()`；
+>   `_SIDECAR_MOD` 改名 `_SPEAK_QUEUE_MOD`。`playback._dvs()` 现在只剩写进度一个用处，改成 `_replay_buf()`（懒取 `replay_buf`，
+>   接线测试照旧能换假模块）；discord sink 和 `_voice_loop` 的访问随 A2 没了。
+> - 共享全局：会被重新赋值的全在 `speak_queue` 自己手里（`_voice_loop` / `_voice_thread`、`_speak_queue` 等），没有跨文件写的。
+>   跨文件写成 `模块.X` 的只有被测试打补丁、又在别的文件里用的 8 个：`replay_buf._BUF_DIR` / `_buf_path` / `_maybe_gc_buf_dir` /
+>   `_maybe_gc_tts_cache` / `_cache_get_pcm` / `_cache_save_pcm`、`cloud_tts._cloud_tts_stream`、`synth._gemini_tts_stream`；其余 `from import`。
+> - 文件末尾那行 `from ..speech.tts_config import apply_tts_voice, tts_voice` 挪到 `synth` 开头：`tts_voice` 是合成用的；
+>   `apply_tts_voice` 本身没人用，留着是因为旧路径的壳指到 `synth`，原来能从旧路径 import 它。
+> - 改名照 3.4：`_sidecar_loop` / `_sidecar_thread` → `_voice_loop` / `_voice_thread`，`set_feishu_bridge` → `set_host_bridge`。
+>   `BotVoiceClient._sidecar()` 这个方法名没改（不在改名清单里，返回的是 `speak_queue`）。
+> - `_plan_tts_batches` 前面那段「流式直生路径」的注释讲的是合成，跟着 `synth` 走。
+> - 测试：`tests/_src.py::source_of` 改成可以传几个模块（原来读一个文件的断言传几个名字）；
+>   新增 `tests/test_compat_shims.py` 对四个兼容壳逐个断言「新旧名字是同一个模块对象、副本用到的名字在」。
+
 #### 3.3.6 `main.py`（1064 行）
 
 - **留在 main**：参数解析、daemon、单实例锁、信号处理、环境变量、logging、按配置建通道、起语音门面的顺序、读 bot 配置
@@ -697,7 +715,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 - **接 CI 的做法**（第 0 批做）：在 `.github/workflows/ci.yml` 加一个 job 跑 `layers` 和 `check-imports`，先**只报告**
   （`continue-on-error: true`）。第 6 批做完以后生成 `docs/architecture-baseline.txt`，改成 `--baseline … --strict`，
   从那以后新增的反向依赖会让 CI 变红。第 9 批每消掉一条就删掉基线里的一行。改完 CI 要同步改 `docs/ci.md` 那张表。
-- **现状（第 7 批后）**：基线里是第 7 批显形的 R9 / R10 / R13（10 个模块对）；R11、R12 要到第 8 批把 sidecar 搬进 `playback/` 才显形。CI 的 `arch` job 已改成挡合并。
+- **现状（第 8 批后）**：基线里是第 7、8 批显形的 R9～R13，共 15 个模块对，每组带 R 编号注释；第 9 批每消掉一条删一行。`voice/` 下只剩两个兼容壳，列在「不在分层表里的模块」。CI 的 `arch` job 已改成挡合并。
 
 预演（`--planned`）目前剩下的违规，按模块对列出，也就是第 9 批和归档要消掉的：
 
@@ -759,5 +777,5 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | A4 数字人 | 完成 | 本行所在提交（`archive(avatar): ...`） | 删 `voice/avatar_link.py`（662 行）、`voice/avatar_policy.py`、4 个 `test_avatar_*`；`livekit_out` 去掉 `_sink` / `_set_sink` 和 5 处调用、`attach` / `reset`（`_pump` 恒发本地音轨，跟原来 `_sink is None` 逐行等价）；`test_livekit_out_gate` 删数字人用例；`run.sh` 去掉 source `~/.closecrab-liveavatar`。按第八节第 6 条，`voice/web/live2d-*` 两个前端文件这次跟着归档（没有调用方，`closecrab/voice/web/` 目录随之没了）；`assets/live2d/`、下载脚本、设计文档没动。`playstate.choose_mode(avatar=)` 参数留着（共用接口，不动）。归档前核查：本机近 7 天日志无 `avatar_link`；数字人网关 12-09 起没在跑。tag `archive/avatar-20270102` → `a64b940`（本地，待推） |
 | A5 浏览器语音部署工具 ＋ Live2D | 完成 | 本行所在提交（`archive(web-voice-tools): ...`） | 按第八节第 6、7 条（Chris 2027-01-02 拍板）。删 `assets/live2d/`（25 个文件）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`、`scripts/voice-healthcheck.sh`、`infra/livekit/frontend-env.local.tmpl`、`livekit-frontend.service.tmpl`；`config-manage.py` 删 `set-livekit` 和 `set livekit` 防呆；`install-livekit.sh` 删 `frontend` / `agent` 组件、房间白名单和只给前端用的 5 个旗标（1093 → 699 行），`deploy.sh` 删两个只转发给前端的旗标；`voice-deploy-quickstart.md` 改写成只讲 SFU ＋ 反代。跟第八节的出入：App 签票的 native 共享密钥原来只由 frontend 组件确保，改挂到 `sfu` 组件（规则不变）；`infra/livekit/frontend/` 没删（签票服务照抄的原型，`test_app_chat` 对拍），`infra/livekit/agent/` 和它的 unit 模板没删（App「语音常开」的 Gemini Live 助手，只摘了安装组件）；Caddy 两个模板整份留（gclb-iap 挂 App 的 `/native/*`，direct 回源前端和 SFU 分不开）。SFU、签票、TURN、`infra/lk-hk/` 一行没动。tag `archive/live2d-web-voice-tools-20270102` → `a64b940`（本地，待推） |
 | 7 | 完成 | 56f7eb3（rename）＋ 本行所在提交（`arch batch 7: split livekit_out ...`） | 按 3.3.4 拆成 `livekit/{state,identity,room,speaker}` ＋ `app/{status,reply_text,reply_audio,playsync,playback_rpc}`，按 3.4 改名 `enable` / `disable`、`_playback_engine`、`is_app_identity` / `app_identities`、`publish_agent_state` / `publish_status_line`。134 个顶层符号 AST 比对：除 import、`global` 和 `state.X` / `模块.X` 的写法外逐字不变（唯一的正文差异是 `app_identities` 的 docstring 里旧名 `_app_sender_ok` 改成新名）。出入见 3.3.4 末尾「第 7 批实际做法」：旧路径不留壳；少数被测试打补丁的名字写成 `模块.X`；`_log` 归 `reply_text`。分层：这批把 R9 / R10 / R13 搬进分层表，`layers` 显出 12 条（10 个模块对），全是第七节预演表里的，登记进 `architecture-baseline.txt`（带 R 编号注释），`--baseline --strict` 0 条新违规。循环：top 边 0 组；top+lazy 仍是 2 组，大组里 `voice.livekit_out` 换成了它拆出来的 `livekit.room`、`livekit.speaker`、`app.playsync`、`app.playback_rpc`、`app.reply_text`（7 → 11 个模块），没有新的组。**未合 main，等实机回归** |
-| 8 | 未开始 | | |
+| 8 | 完成 | 1ed1532（rename）＋ 本行所在提交（`arch batch 8: split discord_voice_sidecar ...`） | 按 A2 之后的实际文件调整 3.3.5（见该节末尾「第 8 批按 A2 之后的实际文件做」）：拆成 `playback/{replay_buf,batching,synth,speak_queue}` ＋ `speech/cloud_tts`，旧路径留壳指向 `playback.synth`（第五节）。按 3.4 改名 `_voice_loop` / `_voice_thread`、`set_host_bridge`。126 个顶层符号 AST 比对（含 `global` 声明逐个核对）：除 import 和 8 个写成 `模块.X` 的名字外逐字不变，函数体里的 import 一行没动。分层：R11 / R12 显形，`layers` 从 12 条到 24 条（新增 5 个模块对，全在第七节预演表里），登记进基线，`--baseline --strict` 0 条新违规。循环：top 边 0 组；top+lazy 仍是 2 组，大组里 `voice.discord_voice_sidecar` 换成 `playback.replay_buf`、`playback.speak_queue`、`playback.synth`（11 → 13 个模块），`batching`、`cloud_tts` 不在环里。**未合 main，等实机回归** |
 | 9 | 未排期 | | |

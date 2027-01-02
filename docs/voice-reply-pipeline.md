@@ -38,7 +38,7 @@
      落盘文件等合成完补齐（`_complete_buf_later`），之后照样能重播。
      后面没段（最后一段）也能跳 ＝ 直接播完、状态回 idle，不重播、不跳到别处；App 的 ⏭ 不再按「后面有没有段」置灰（Chris 12-21 13:49）。
    - **用户发了新消息**（飞书 / App 打字、按住说话、点选项、真人 inbox）**而此刻暂停着**：2026-12-22 起看暂停来源
-     （`BotVoiceClient.user_message` → `discord_voice_sidecar.user_returned`）：
+     （`BotVoiceClient.user_message` → `speak_queue.user_returned`）：
      **手动停着** ⇒ 停着的那段搁置（发 `cc.reply.turn skip` 让路，位置记在状态的 `shelved`，点它的继续从原位置接着放），
      排在后面的段不丢、照常按顺序放，两段之间的手动 `hold` 一并取消；
      **按住说话自动停着**（`cc.playback.pause {reason:"ptt"}`）⇒ 不动，松手接着放旧段，再放新回复。

@@ -15,7 +15,7 @@ SEC = 48000 * 2 * 2
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
-    from closecrab.voice import discord_voice_sidecar as D
+    from closecrab.playback import speak_queue
     from closecrab.playback import output as P
     from closecrab.playback.player import Sink, UnifiedPlayer
 
@@ -24,29 +24,29 @@ def rig(monkeypatch, tmp_path):
     player.start()
     monkeypatch.setattr(P, "_player", player)
     monkeypatch.setattr(P, "_hold_next", False)
-    monkeypatch.setattr(D, "_speak_queue", None)
-    monkeypatch.setattr(D, "_tts_active", False)
-    monkeypatch.setattr(D, "_current_reply_fid", "")
+    monkeypatch.setattr(speak_queue, "_speak_queue", None)
+    monkeypatch.setattr(speak_queue, "_tts_active", False)
+    monkeypatch.setattr(speak_queue, "_current_reply_fid", "")
     # 一段回复正卡在 consumer 里（_play_job → wait_playout）
-    monkeypatch.setattr(D, "_current_speak_task", object())
-    monkeypatch.setattr(D, "_reply_in_flight", True)
+    monkeypatch.setattr(speak_queue, "_current_speak_task", object())
+    monkeypatch.setattr(speak_queue, "_reply_in_flight", True)
     assert P.begin("fid-1")
     P.feed(b"\x01" * (10 * SEC))
-    yield D, P
+    yield speak_queue, P
     P.stop()
     player.close()
 
 
 def test_paused_counts_as_idle(rig):
-    D, P = rig
+    speak_queue, P = rig
     assert P.pause()
-    waited = asyncio.run(D.wait_voice_idle(timeout=5.0, poll=0.01))
+    waited = asyncio.run(speak_queue.wait_voice_idle(timeout=5.0, poll=0.01))
     assert waited < 1.0
-    assert D.hint_allowed() == (False, "用户暂停着")
+    assert speak_queue.hint_allowed() == (False, "用户暂停着")
 
 
 def test_really_playing_still_waits(rig):
-    D, P = rig
-    waited = asyncio.run(D.wait_voice_idle(timeout=0.3, poll=0.01))
+    speak_queue, P = rig
+    waited = asyncio.run(speak_queue.wait_voice_idle(timeout=0.3, poll=0.01))
     assert waited >= 0.28
-    assert D.hint_allowed() == (False, "正式输出正在播（播放器）")
+    assert speak_queue.hint_allowed() == (False, "正式输出正在播（播放器）")

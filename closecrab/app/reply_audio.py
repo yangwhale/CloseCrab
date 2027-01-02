@@ -25,7 +25,7 @@ log = logging.getLogger("closecrab.voice.livekit_out")
 # 正在直播的那段一旦收到完整文件，用户点它的按钮时 App 从当前位置切本地播、
 # 把远程推来的声音在本端静音 —— **服务器这边什么都不用配合**（不 pause、不 stop）。
 #
-# 预期的调用方：`discord_voice_sidecar._do_speak` 在整段 PCM 落盘写完（`playback.end()`）
+# 预期的调用方：`speak_queue._do_speak` 在整段 PCM 落盘写完（`playback.end()`）
 # 之后调 `publish_reply_audio(fid, path)`；接收方是 App 的 `CCReplyAudioStore`。
 #
 # 格式：**无损** ALAC（Apple Lossless）m4a，采样率 / 声道 / 位深照落盘 PCM 原样
@@ -43,7 +43,7 @@ log = logging.getLogger("closecrab.voice.livekit_out")
 # 就退回远程 RPC 那条老路，用户最多感觉不到这功能。
 
 _REPLY_AUDIO_TOPIC = "cc.reply-audio"
-_REPLY_AUDIO_SRC_RATE = 48000      # 落盘 PCM 格式，跟 discord_voice_sidecar._PCM_BYTES_PER_SEC 一致
+_REPLY_AUDIO_SRC_RATE = 48000      # 落盘 PCM 格式，跟 replay_buf._PCM_BYTES_PER_SEC 一致
 _REPLY_AUDIO_SRC_CHANNELS = 2
 _REPLY_AUDIO_SRC_BPS = _REPLY_AUDIO_SRC_RATE * _REPLY_AUDIO_SRC_CHANNELS * 2   # s16 → 192000 B/s
 #: 编码后超过这个就不发（ALAC 约 43 KB/s，64 MB ≈ 25 分钟）。正常回复几分钟、几 MB，

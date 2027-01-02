@@ -24,7 +24,7 @@ _RPC_PREFIX = "cc.playback."
 def _playback_engine():
     """语音线程那个模块（加载过才有；没加载过说明从没出过声，不为查状态去拉起它）。"""
     import sys as _sys
-    return _sys.modules.get("closecrab.voice.discord_voice_sidecar")
+    return _sys.modules.get("closecrab.playback.speak_queue")
 
 
 def _register_playback_rpc(room) -> None:  # noqa: ANN001

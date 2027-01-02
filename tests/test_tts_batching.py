@@ -22,7 +22,7 @@
 
 三条单独看都像小毛病，串起来是「整段回复静默消失，日志无一行报错」。
 
-⚠️ 这份测试不导入 `discord_voice_sidecar` / `player`（它们拖 discord、genai
+⚠️ 这份测试不导入 `playback.batching` / `playback.synth` / `player`（它们拖 genai
    和一条播放线程），直接从源码抠纯函数 exec —— 被测的都没有外部依赖。
 """
 from _src import source_of  # noqa: E402
@@ -62,7 +62,8 @@ def _done():
 
 
 # ── 把分批那几个纯函数抠出来 ──────────────────────────────────────────
-SRC_DVS = "closecrab.voice.discord_voice_sidecar"
+#: 原来的 `voice/discord_voice_sidecar.py`（第 8 批拆开）：分批、合成、说话队列。
+SRC_DVS = ("closecrab.playback.batching", "closecrab.playback.synth", "closecrab.playback.speak_queue")
 SRC_PL = "closecrab.playback.player"
 src = ns = plan = cap_for = None
 GEN_FIXED = GEN_PC = AUDIO_PC = MAXB = MINB = None
@@ -72,7 +73,7 @@ GEN_FIXED = GEN_PC = AUDIO_PC = MAXB = MINB = None
 def _extract_batching():
     """导入时不抠源码（找不到函数算用例失败，不是收集报错）。"""
     global src, ns, plan, cap_for, GEN_FIXED, GEN_PC, AUDIO_PC, MAXB, MINB
-    src = source_of(SRC_DVS)
+    src = source_of(*SRC_DVS)
     ns = {"re": re}
     for _name in ("_SENT_SPLIT_RE", "_SOLO_UNTIL_CHARS", "_MAX_BATCH_CHARS",
                   "_MIN_BATCH_CHARS", "_GEN_FIXED_S", "_GEN_PER_CHAR_S",

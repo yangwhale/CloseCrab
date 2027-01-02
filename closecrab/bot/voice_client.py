@@ -11,7 +11,7 @@
 
 ## 这一层**只转调，不改行为**（第 1 步）
 
-每个方法内部原样调现有函数 —— `discord_voice_sidecar`（语音线程，文件名是历史遗留）、`playback`、`livekit/`、`app/`
+每个方法内部原样调现有函数 —— `playback/speak_queue.py`（语音线程）、`playback/output.py`、`livekit/`、`app/`
 里的那些（Zello、Discord 语音 2027-01-02 归档，见 docs/ARCHIVED.md）。全局状态还在那几个模块里，这里一个都没搬
 （那是第 3 步）。所以「一个进程一个实例」现在是**约定**不是隔离：
 `init_client()` / `get_client()` 拿到的永远是同一个。
@@ -54,7 +54,7 @@ RPC_METHODS = frozenset({"pause", "resume", "stop", "skip", "replay", "seek"})
 #:   keep  —— 只停播，队列不碰（`/stop` 急刹车）
 INTERRUPT_QUEUE_MODES = frozenset({"all", "hints", "keep"})
 
-_SIDECAR_MOD = "closecrab.voice.discord_voice_sidecar"
+_SPEAK_QUEUE_MOD = "closecrab.playback.speak_queue"
 
 
 @dataclass
@@ -82,8 +82,8 @@ class Progress(NamedTuple):
 
 # ── 底层模块：懒加载 ─────────────────────────────────────────────────────
 
-def _dvs():
-    from ..voice import discord_voice_sidecar as m
+def _sq():
+    from ..playback import speak_queue as m
     return m
 
 
@@ -130,7 +130,7 @@ class BotVoiceClient:
 
     # 语音线程模块（加载过才有；没加载过说明从没出过声，不为一次控制去拉起它）。测试换这个口子。
     def _sidecar(self):
-        return sys.modules.get(_SIDECAR_MOD)
+        return sys.modules.get(_SPEAK_QUEUE_MOD)
 
     # 服务端播放状态此刻的样子（`intent` 换算用）。测试换这个口子。
     def _snap(self) -> dict:
@@ -179,7 +179,7 @@ class BotVoiceClient:
 
         # 语音线程（说话队列 / TTS / 分批 / 喂播放器）: 总是起。
         try:
-            _dvs().start_voice_loop(bot)
+            _sq().start_voice_loop(bot)
         except Exception as e:
             log.warning(f"语音线程启动失败 (non-fatal): {e}")
 
@@ -241,7 +241,7 @@ class BotVoiceClient:
         `display`：推给 App 显示的那份（完整回复，含代码块 / 表格）；None ＝ 跟念的同一份。
         只念 `text`。
 
-        `publish_text` / `feishu_card`：见 `discord_voice_sidecar.stream_speak_text`（讲课投屏分段用）。
+        `publish_text` / `feishu_card`：见 `speak_queue.stream_speak_text`（讲课投屏分段用）。
         """
         # `<display>` 块只显示不念（2027-01-01）：所有出声都经这里，最后兜一道。
         from ..core.display_tags import drop_blocks
@@ -251,7 +251,7 @@ class BotVoiceClient:
         took = False
         try:
             kw = {} if publish_text and feishu_card else {"publish_text": publish_text, "feishu_card": feishu_card}
-            took = bool(_dvs().stream_speak_text(text, fid=fid, backend=backend, turn_log=turn_log,
+            took = bool(_sq().stream_speak_text(text, fid=fid, backend=backend, turn_log=turn_log,
                                                  display=display, **kw))
         except Exception:
             log.debug("统一播放器 say 失败", exc_info=True)
@@ -266,7 +266,7 @@ class BotVoiceClient:
         """
         if queue not in INTERRUPT_QUEUE_MODES:
             raise ValueError(f"未知 queue 档: {queue}")
-        m = sys.modules.get(_SIDECAR_MOD)
+        m = sys.modules.get(_SPEAK_QUEUE_MOD)
         if m is None:
             return
         if queue == "all":
@@ -294,7 +294,7 @@ class BotVoiceClient:
         """
         if not counts_as_user_return(text):
             return False
-        m = sys.modules.get(_SIDECAR_MOD)
+        m = sys.modules.get(_SPEAK_QUEUE_MOD)
         if m is None:
             return False
         try:
@@ -305,11 +305,11 @@ class BotVoiceClient:
 
     async def wait_idle(self, timeout: float = 180.0) -> float:
         """等当前这段念完（队列空、没在合成、播放器不在放）。返回实际等了几秒，超时也返回。"""
-        return await _dvs().wait_voice_idle(timeout=timeout)
+        return await _sq().wait_voice_idle(timeout=timeout)
 
     def hint_allowed(self) -> tuple[bool, str]:
         """现在能不能插播一句中间提示。返回 (允许吗, 不允许的原因)。"""
-        return _dvs().hint_allowed()
+        return _sq().hint_allowed()
 
     # ── 播放控制 ────────────────────────────────────────────────────────
 

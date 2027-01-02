@@ -7,7 +7,7 @@
 - 出口只剩 LiveKit（Zello、Discord 语音 2027-01-02 归档；Discord 的追帧垫 / 暂停补静音用例随之删掉）
 - 暂停时 LiveKit 真安静、位置不动
 - 直播段边合成边播，LiveKit 一字不差收到全部实音
-- 位置写回 sidecar 那份 `_progress`，飞书进度条照旧读得到
+- 位置写回 `replay_buf._progress`，飞书进度条照旧读得到
 - 打断：一帧不再写、排队的音频清掉
 
 外部模块用假的，塞进 `sys.modules` —— 连 `from . import xxx` 那条导入路径
@@ -31,19 +31,19 @@ SILENCE = b"\x00" * FRAME
 def fake_modules():
     """造两个假模块并注册进 sys.modules，让 playback 的懒加载真的能 import 到。
     LiveKit 那个假模块同时顶 `livekit.room`（`is_connected`）和 `livekit.speaker`（`write_threadsafe` / `clear`）。"""
-    dvs = types.ModuleType("closecrab.voice.discord_voice_sidecar")
-    dvs.progress = {"fid": "", "played": 0, "total": 0, "active": False}
+    rb = types.ModuleType("closecrab.playback.replay_buf")
+    rb.progress = {"fid": "", "played": 0, "total": 0, "active": False}
 
     def _set_progress(fid=None, *, played=None, total=None, active=None):
         if fid is not None:
-            dvs.progress["fid"] = fid
+            rb.progress["fid"] = fid
         if played is not None:
-            dvs.progress["played"] = played
+            rb.progress["played"] = played
         if total is not None:
-            dvs.progress["total"] = total
+            rb.progress["total"] = total
         if active is not None:
-            dvs.progress["active"] = active
-    dvs._set_progress = _set_progress
+            rb.progress["active"] = active
+    rb._set_progress = _set_progress
 
     lko = types.ModuleType("closecrab.livekit.fake")
     lko._online = False
@@ -57,27 +57,27 @@ def fake_modules():
         lko.frames.clear()
     lko.clear = _clear
 
-    for full, mod in zip(_FAKED, (dvs, lko, lko)):
+    for full, mod in zip(_FAKED, (rb, lko, lko)):
         pkg_name, leaf = full.rsplit(".", 1)
         sys.modules[full] = mod
         setattr(importlib.import_module(pkg_name), leaf, mod)
-    return dvs, lko
+    return rb, lko
 
 
-DVS = LKO = playback = None
-_FAKED = ("closecrab.voice.discord_voice_sidecar", "closecrab.livekit.room", "closecrab.livekit.speaker")
+RB = LKO = playback = None
+_FAKED = ("closecrab.playback.replay_buf", "closecrab.livekit.room", "closecrab.livekit.speaker")
 _MISSING = object()
 
 
 def _install():
     """装假模块并导入 playback。pytest 下由 fixture 调、用完 _uninstall；脚本跑法在 main() 里调。
     （以前在模块顶层装：pytest 收集阶段就把假模块塞进 sys.modules，整轮后面的测试全拿到假货。）"""
-    global DVS, LKO, playback
+    global RB, LKO, playback
     saved = {}
     for full in _FAKED:
         pkg_name, leaf = full.rsplit(".", 1)
         saved[full] = (sys.modules.get(full, _MISSING), getattr(importlib.import_module(pkg_name), leaf, _MISSING))
-    DVS, LKO = fake_modules()
+    RB, LKO = fake_modules()
     from closecrab.playback import output as _pb
     playback = _pb
     return saved
@@ -131,7 +131,7 @@ def reset(*, livekit=False):
     p = playback.get_player()
     p.stop_playback()
     p.buf_dir = BUF
-    DVS.progress.update(fid="", played=0, total=0, active=False)
+    RB.progress.update(fid="", played=0, total=0, active=False)
     LKO._online = livekit
     LKO.frames.clear()
     LKO.cleared = 0
@@ -180,13 +180,13 @@ def t_progress_bridge():
     write_buf("pg", ramp(30))
     playback.replay("pg")
     time.sleep(0.2)
-    check("位置写回了 sidecar 的 _progress", DVS.progress["fid"] == "pg"
-          and DVS.progress["played"] > 0 and DVS.progress["active"],
-          str(DVS.progress))
+    check("位置写回了 replay_buf 的 _progress", RB.progress["fid"] == "pg"
+          and RB.progress["played"] > 0 and RB.progress["active"],
+          str(RB.progress))
     time.sleep(0.8)
     check("播完后 active 翻 False、fid 保留（卡片靠它显示已播完）",
-          not DVS.progress["active"] and DVS.progress["fid"] == "pg",
-          str(DVS.progress))
+          not RB.progress["active"] and RB.progress["fid"] == "pg",
+          str(RB.progress))
 
 
 # ── 5. 直播段：边合成边播，播完 LiveKit 收齐全部实音 ──────────────────

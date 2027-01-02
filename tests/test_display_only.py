@@ -279,7 +279,7 @@ def test_say_route_drops_display_blocks(monkeypatch):
         def stream_speak_text(text, **kw):
             got.append(text)
             return True
-    monkeypatch.setattr(B, "_dvs", lambda: FakeDVS)
+    monkeypatch.setattr(B, "_sq", lambda: FakeDVS)
     vc = B.BotVoiceClient()
     assert vc.say_route("[casually] 好。<display>abc</display>", fid="f") == "player"
     assert got == ["[casually] 好。"]

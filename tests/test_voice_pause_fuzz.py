@@ -14,6 +14,7 @@ import pytest
 
 from test_voice_pause_queue import Run, rig, run  # noqa: F401
 from test_voice_pause_source import MSG, PTT, S, _hint  # noqa: F401
+from closecrab.playback import speak_queue  # noqa: E402
 
 SEEDS = int(os.environ.get("FUZZ_SEEDS", "12"))
 BASE = int(os.environ.get("FUZZ_BASE", "0"))
@@ -27,7 +28,7 @@ def test_random_ops_never_stuck_never_lose(S, seed, monkeypatch):  # noqa: F811
 
     async def go():
         async with Run(S) as R:
-            S.D._sidecar_loop = asyncio.get_running_loop()
+            speak_queue._voice_loop = asyncio.get_running_loop()
             n = 0
 
             async def say():
@@ -67,7 +68,7 @@ def test_random_ops_never_stuck_never_lose(S, seed, monkeypatch):  # noqa: F811
                     if snap["st"] == "paused" and snap["pause_by"] == "ptt":
                         assert after["fid"] == snap["fid"] and after["st"] == "paused", "③ 按住说话停着的段被动了"
                         assert snap["fid"] not in after["shelved"]
-                    elif snap["st"] == "paused" and S.D._current_reply_fid == snap["fid"]:
+                    elif snap["st"] == "paused" and speak_queue._current_reply_fid == snap["fid"]:
                         assert abs(after["shelved"][snap["fid"]] - pos) < 0.3, "④ 搁置位置不对"
                     await say()
                 elif op == "shelf" and snap["shelved"]:
@@ -81,7 +82,7 @@ def test_random_ops_never_stuck_never_lose(S, seed, monkeypatch):  # noqa: F811
                     skipped.add(snap["fid"])
                     S.vc.rpc("skip", {"fid": snap["fid"]})
                 elif op == "opener":
-                    await S.D._enqueue_speak("我先看看", "")
+                    await speak_queue._enqueue_speak("我先看看", "")
                 elif op == "seek" and snap["st"] != "idle":
                     S.vc.rpc("seek", {"sec": rnd.choice([-1, 1])})
             ops.append("收尾：放开")
@@ -91,12 +92,12 @@ def test_random_ops_never_stuck_never_lose(S, seed, monkeypatch):  # noqa: F811
                 s = S.st.snapshot()
                 if s["st"] == "paused" or s["hold"]:
                     S.vc.rpc("resume", {})
-                busy = s["st"] != "idle" or S.D._speak_queue.qsize() or S.D._current_reply_fid
+                busy = s["st"] != "idle" or speak_queue._speak_queue.qsize() or speak_queue._current_reply_fid
                 idle = 0 if busy else idle + 1
                 if idle > 15:
                     break
                 await asyncio.sleep(0.02)
-            assert idle > 15, f"① 卡住了：{S.st.snapshot()} 当前={S.D._current_reply_fid!r} 队列={S.D._speak_queue.qsize()}"
+            assert idle > 15, f"① 卡住了：{S.st.snapshot()} 当前={speak_queue._current_reply_fid!r} 队列={speak_queue._speak_queue.qsize()}"
             lost = [f for f in said if f not in R.begun() and f not in skipped]
             assert not lost, f"② 丢段：{lost}"
     try:

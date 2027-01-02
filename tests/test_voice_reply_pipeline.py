@@ -31,6 +31,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 import pytest  # noqa: E402
 
 from closecrab.playback import tts_pipeline as T  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
 
 SEC = T.BYTES_PER_SEC
 
@@ -175,7 +176,8 @@ def test_chunks_stream_while_synthesizing():
 
 @pytest.fixture
 def side(monkeypatch, tmp_path):
-    from closecrab.voice import discord_voice_sidecar as D
+    from closecrab.playback import replay_buf
+    from closecrab.playback import speak_queue
     from closecrab.app import playsync
     from closecrab.app import reply_audio
     from closecrab.livekit import room as lk_room
@@ -189,11 +191,11 @@ def side(monkeypatch, tmp_path):
             o["livekit"] = False
         return o
 
-    monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path))
+    monkeypatch.setattr(replay_buf, "_BUF_DIR", str(tmp_path))
     from closecrab.app import history_audio as _AA
     monkeypatch.setattr(_AA, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 「没合成」的记录别写进真目录
-    monkeypatch.setattr(D, "_maybe_gc_buf_dir", lambda: None)
-    monkeypatch.setattr(D, "_maybe_gc_tts_cache", lambda: None)
+    monkeypatch.setattr(replay_buf, "_maybe_gc_buf_dir", lambda: None)
+    monkeypatch.setattr(replay_buf, "_maybe_gc_tts_cache", lambda: None)
     monkeypatch.setattr(P, "outlets", outlets)
     monkeypatch.setattr(P, "begin", lambda fid: ev.append(("begin", fid)) or True)
     monkeypatch.setattr(P, "feed", lambda pcm: ev.append(("feed", len(pcm))))
@@ -218,9 +220,9 @@ def side(monkeypatch, tmp_path):
         ev.append(("wait_local", fid, round(timeout, 2)))
         return "done"
     monkeypatch.setattr(playsync, "wait_local_done", wait_local_done)
-    monkeypatch.setattr(D, "_pipeline", None)
-    monkeypatch.setattr(D, "_pipeline_loop", None)
-    yield types.SimpleNamespace(D=D, P=P, ev=ev, outs=outs, ready=ready, tmp=tmp_path)
+    monkeypatch.setattr(speak_queue, "_pipeline", None)
+    monkeypatch.setattr(speak_queue, "_pipeline_loop", None)
+    yield types.SimpleNamespace(P=P, ev=ev, outs=outs, ready=ready, tmp=tmp_path)
     P._livekit_suppressed = False
 
 
@@ -241,7 +243,7 @@ def test_play_job_local_when_every_app_has_the_file(side):
     async def go():
         j = await _done_job("f1")()
         lk_seen.append(orig()["livekit"])          # 进来之前 LiveKit 是在线的
-        await side.D._play_job(j)
+        await speak_queue._play_job(j)
     run(go())
     assert side.ev[0] == ("turn", "f1", "local")
     assert not any(e[0] == "begin" for e in side.ev), "只有 LiveKit 时本地播：服务端播放器不经手"
@@ -253,7 +255,7 @@ def test_play_job_local_when_every_app_has_the_file(side):
 
 def test_play_job_live_when_not_all_apps_ready(side):
     async def go():
-        await side.D._play_job(await _done_job("f2")())
+        await speak_queue._play_job(await _done_job("f2")())
     run(go())
     assert side.ev[0] == ("turn", "f2", "live")
     assert ("begin", "f2") in side.ev and ("feed", SEC) in side.ev and ("end",) in side.ev
@@ -265,7 +267,7 @@ def test_play_job_live_streams_while_still_synthesizing(side):
     async def go():
         j = T.SynthJob("f3", "好", 3)
         side.ready.add("f3")          # 就算 App 说有了也不信：没合成完不可能有完整文件
-        task = asyncio.create_task(side.D._play_job(j))
+        task = asyncio.create_task(speak_queue._play_job(j))
         await asyncio.sleep(0.02)
         j._add(b"\x01" * 100)
         await asyncio.sleep(0.02)
@@ -284,7 +286,7 @@ def test_play_job_failed_segment_is_skipped(side):
     async def go():
         j = T.SynthJob("f4", "好", 4)
         j._finish(T.FAILED, "0 字节")
-        await side.D._play_job(j)
+        await speak_queue._play_job(j)
     run(go())
     assert side.ev == [("turn", "f4", "none")]
 
@@ -293,19 +295,17 @@ def test_play_job_failed_segment_is_skipped(side):
 
 def test_enqueue_starts_synthesis_without_waiting_for_playback(side, monkeypatch):
     """队列一条都不消费（前面那段在播 / 卡着）：后面的段照样合成、照样推给 App。"""
-    D = side.D
-
     async def fake_tts(text, backend=""):
         await asyncio.sleep(0.01)
         yield b"\x03" * (SEC // 2)
-    monkeypatch.setattr(D, "_tts_pcm_stream", fake_tts)
+    monkeypatch.setattr(speak_queue, "_tts_pcm_stream", fake_tts)
 
     async def go():
-        monkeypatch.setattr(D, "_speak_queue", asyncio.Queue())
-        monkeypatch.setattr(D, "_reply_in_flight", True)   # 假装第一段正在播
+        monkeypatch.setattr(speak_queue, "_speak_queue", asyncio.Queue())
+        monkeypatch.setattr(speak_queue, "_reply_in_flight", True)   # 假装第一段正在播
         for i in range(3):
-            await D._enqueue_speak(f"[casually] 第{i}段", f"q{i}")
-        items = list(D._speak_queue._queue)
+            await speak_queue._enqueue_speak(f"[casually] 第{i}段", f"q{i}")
+        items = list(speak_queue._speak_queue._queue)
         await asyncio.gather(*(it.job.wait() for it in items))
         await asyncio.sleep(0.01)
         return items
@@ -317,7 +317,6 @@ def test_enqueue_starts_synthesis_without_waiting_for_playback(side, monkeypatch
 
 def test_stuck_first_reply_regression_end_to_end(side, monkeypatch):
     """258 秒那次的端到端版：第一段合成挂死，consumer 判它无语音跳过，后面的段照常播出、照常推。"""
-    D = side.D
     from closecrab.playback import tts_pipeline
 
     async def fake_tts(text, backend=""):
@@ -326,7 +325,7 @@ def test_stuck_first_reply_regression_end_to_end(side, monkeypatch):
         await asyncio.sleep(0.01)
         yield b"\x04" * SEC
 
-    monkeypatch.setattr(D, "_tts_pcm_stream", fake_tts)
+    monkeypatch.setattr(speak_queue, "_tts_pcm_stream", fake_tts)
     monkeypatch.setattr(tts_pipeline, "DEFAULT_STALL_S", 0.3)
     orig_init = tts_pipeline.SynthPipeline.__init__
 
@@ -336,11 +335,11 @@ def test_stuck_first_reply_regression_end_to_end(side, monkeypatch):
     monkeypatch.setattr(tts_pipeline.SynthPipeline, "__init__", init)
 
     async def go():
-        monkeypatch.setattr(D, "_speak_queue", asyncio.Queue())
-        await D._enqueue_speak("[casually] 卡住的那段", "s1")
-        await D._enqueue_speak("[casually] 第二段", "s2")
-        await D._enqueue_speak("[casually] 第三段", "s3")
-        consumer = asyncio.create_task(D._speak_consumer())
+        monkeypatch.setattr(speak_queue, "_speak_queue", asyncio.Queue())
+        await speak_queue._enqueue_speak("[casually] 卡住的那段", "s1")
+        await speak_queue._enqueue_speak("[casually] 第二段", "s2")
+        await speak_queue._enqueue_speak("[casually] 第三段", "s3")
+        consumer = asyncio.create_task(speak_queue._speak_consumer())
         t0 = time.monotonic()
         while time.monotonic() - t0 < 5:
             if sum(1 for e in side.ev if e[0] == "end") >= 2:
@@ -359,25 +358,23 @@ def test_stuck_first_reply_regression_end_to_end(side, monkeypatch):
 
 
 def test_barge_in_cancels_jobs_and_tells_app(side, monkeypatch):
-    D = side.D
-
     async def slow_tts(text, backend=""):
         await asyncio.sleep(3600)
         yield b""
-    monkeypatch.setattr(D, "_tts_pcm_stream", slow_tts)
+    monkeypatch.setattr(speak_queue, "_tts_pcm_stream", slow_tts)
 
     async def go():
-        monkeypatch.setattr(D, "_speak_queue", asyncio.Queue())
-        monkeypatch.setattr(D, "_current_speak_task", None)
-        await D._enqueue_speak("[casually] 一", "b1")
-        await D._enqueue_speak("[casually] 二", "b2")
-        jobs = [it.job for it in D._speak_queue._queue]
-        D._drain_speak_queue("用户打断")
+        monkeypatch.setattr(speak_queue, "_speak_queue", asyncio.Queue())
+        monkeypatch.setattr(speak_queue, "_current_speak_task", None)
+        await speak_queue._enqueue_speak("[casually] 一", "b1")
+        await speak_queue._enqueue_speak("[casually] 二", "b2")
+        jobs = [it.job for it in speak_queue._speak_queue._queue]
+        speak_queue._drain_speak_queue("用户打断")
         await asyncio.sleep(0.01)
         return jobs
     jobs = run(go())
     assert all(j.state == T.CANCELLED for j in jobs)
-    assert side.D._speak_queue.qsize() == 0
+    assert speak_queue._speak_queue.qsize() == 0
     assert [e[0] for e in side.ev if e[0] == "stop_app"] == ["stop_app"]
     assert not [e for e in side.ev if e[0] == "push"]
 

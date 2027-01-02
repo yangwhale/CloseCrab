@@ -35,8 +35,8 @@ _player_lock = threading.Lock()
 
 # ── 外部模块都懒加载 ──────────────────────────────────────────────────
 
-def _dvs():
-    from ..voice import discord_voice_sidecar as m
+def _replay_buf():
+    from . import replay_buf as m
     return m
 
 
@@ -61,7 +61,7 @@ def _lk_speaker():
 # ── LiveKit ────────────────────────────────────────────────────────────
 
 #: 这一段交给 App 本地播（`cc.reply.turn mode=local`）：LiveKit 这一路不推流，否则 App 会听到两遍。
-#: 由 `discord_voice_sidecar._play_job` 在这一段开始时置上、结束时放下。
+#: 由 `speak_queue._play_job` 在这一段开始时置上、结束时放下。
 _livekit_suppressed = False
 
 
@@ -103,11 +103,11 @@ def _livekit_clear() -> None:
 def _on_progress(fid: str, pos: int, total: int, active: bool) -> None:
     """播放器每次状态变化都会调这个（在播放线程上，必须快）。
 
-    把位置写进 sidecar 那份 `_progress`（飞书进度条读它，接口不变），
+    把位置写进 `replay_buf._progress`（飞书进度条读它，接口不变），
     再给服务端播放状态对表。（2027-01-02 前还在「播完」这一刻给 Zello 收尾。）
     """
     try:
-        _dvs()._set_progress(fid, played=pos, total=total, active=active)
+        _replay_buf()._set_progress(fid, played=pos, total=total, active=active)
     except Exception:
         log.debug("写进度失败", exc_info=True)
     # 服务端播放状态（`playstate.STATE`）：直播段的钟按真实出声的位置对表。合成跟不上、播放器欠载等了一下，
@@ -202,7 +202,7 @@ async def wait_playout(timeout: float, *, skip=None) -> str:  # noqa: ANN001
     ⭐ 2026-12-14 22:49 Chris 拍板的暂停规则（见 docs/voice-reply-pipeline.md「暂停 / 跳过」）：
     暂停 ＝ 整个队列一起停（这里接着等）；能让停着的这段让路的只有三件事 ——
     继续（播完自然返回）、**跳过本段**（`skip()` 为真，`cc.playback.skip`）、
-    **用户发了新消息**（`discord_voice_sidecar.user_returned` 停掉播放器 → `is_busy()` 假）。
+    **用户发了新消息**（`speak_queue.user_returned` 停掉播放器 → `is_busy()` 假）。
 
     返回结束原因：done / skipped / stalled / hard（调用方只拿来打日志）。
     """

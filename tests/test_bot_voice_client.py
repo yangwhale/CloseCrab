@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BotVoiceClient 门面层：每个入口都转调到对的底层函数，步长换算对。
 
-底层模块（discord_voice_sidecar / livekit.room / app.status / playback）全换成
+底层模块（playback.speak_queue / livekit.room / app.status / playback.output）全换成
 只记调用的假货，不起任何线程、不连任何东西。
 
 跑法：`pytest test_bot_voice_client.py` 或 `python3 test_bot_voice_client.py`
@@ -94,7 +94,7 @@ def mods(monkeypatch):
         lko=Rec("lko", enable=(True, "lk-on"), disable=(True, "lk-off")),
         status=Rec("status"),
     )
-    monkeypatch.setattr(bvc, "_dvs", lambda: m.dvs)
+    monkeypatch.setattr(bvc, "_sq", lambda: m.dvs)
     monkeypatch.setattr(bvc, "_lk_room", lambda: m.lko)
     monkeypatch.setattr(bvc, "_app_status", lambda: m.status)
     return m
@@ -212,7 +212,7 @@ def test_say_player_exception_returns_empty(mods):
 def fake_sidecar_loaded(monkeypatch):
     m = Rec("sidecar")
     m._speak_queue = object()
-    monkeypatch.setitem(sys.modules, bvc._SIDECAR_MOD, m)
+    monkeypatch.setitem(sys.modules, bvc._SPEAK_QUEUE_MOD, m)
     return m
 
 
@@ -238,9 +238,9 @@ def test_interrupt_keep_only_stops(fake_sidecar_loaded):
 
 
 def test_interrupt_noop_when_sidecar_never_loaded(monkeypatch):
-    monkeypatch.delitem(sys.modules, bvc._SIDECAR_MOD, raising=False)
+    monkeypatch.delitem(sys.modules, bvc._SPEAK_QUEUE_MOD, raising=False)
     client_with(FakePlayback()).interrupt("stop", queue="keep")
-    assert bvc._SIDECAR_MOD not in sys.modules      # 不为了打断去加载语音栈
+    assert bvc._SPEAK_QUEUE_MOD not in sys.modules      # 不为了打断去加载语音栈
 
 
 def test_interrupt_bad_mode_raises(fake_sidecar_loaded):

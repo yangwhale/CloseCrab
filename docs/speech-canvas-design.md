@@ -12,7 +12,7 @@
    - 「什么时候显示、什么时候高亮」A2UI 里没有，由 CloseCrab 自己的信封 `cc.visual` 承载，按回复音频的秒数触发。
 2. **模型不直接写 A2UI JSON。** Claude 在回复里写紧凑的 `<visual>` 块：表格写 markdown，结构图写受限 Mermaid。服务端编译成 A2UI，并用官方 Python SDK 校验。
 3. **触发放在客户端。** App 在本地播放和直播两种模式下都拿得到「当前在放哪段、放到第几秒」，但**没有「这一句开始播」的事件**。所以服务端算出每个 cue 在该段音频里的秒数，App 按播放位置触发。
-4. **「TTS 按句生成」不准确，是按批生成。** 开头逐句，之后一批 40～300 字、含多句（`discord_voice_sidecar._plan_tts_batches`）。句级同步要在 cue 处强制切批，见 §6。
+4. **「TTS 按句生成」不准确，是按批生成。** 开头逐句，之后一批 40～300 字、含多句（`playback/batching.py` 的 `_plan_tts_batches`）。句级同步要在 cue 处强制切批，见 §6。
 5. **SwiftUI 渲染器先做技术验证再定。** 官方渲染器存在且许可合适。但它带一个构建期插件，在受 应用白名单 管控的 Mac 上能不能编过没验证。验证不过就自写同一子集的渲染器，协议不变。
 
 ## 1. 目标与非目标
@@ -52,7 +52,7 @@ App 有一块展示区，回复里可以放表格、卡片或结构图，边讲�
 
 - **默认先出图再讲。** 第一个块在讲稿开头显示，讲稿第一句从「看表」开始。
   - 回复文字到服务端时立刻发内容；显示条件是「这段音频的 0 秒」。
-  - 首批 TTS 首包中位约 660 ms【已核实：`discord_voice_sidecar.py` `_MIN_SOLO_SPEAKABLE` 上方注释，12-04 实测】，所以画面比声音早半秒到一秒。
+  - 首批 TTS 首包中位约 660 ms【已核实：`playback/batching.py` `_MIN_SOLO_SPEAKABLE` 上方注释，12-04 实测】，所以画面比声音早半秒到一秒。
   - 前一段回复还在播时，新块等到自己那段开播才显示。这正是触发要放客户端的原因。
 - **逐句高亮**：`⟦hl:t1.r2⟧` 所在那句开播时，第 2 行加底色；下一个 hl 出现时上一个熄灭。
 - **讲稿配合**：
@@ -263,7 +263,7 @@ flowchart LR
 **为什么这样选**
 - 块用 `<visual …>…</visual>`：跟现有的 `<ask-user>` / `<send-file>` / `<react/>` 名字不撞，现有三个正则都是按名字匹配的【已核实：`core/ask_user.py:41-43`、`core/send_file.py:39-44`、`core/reactions.py:119-123`】。
 - cue 用 `⟦…⟧`（U+27E6 / U+27E7）：
-  - 情感标签是 ASCII 方括号；TTS 层判断「能不能念」的正则只认 `\[[A-Za-z][A-Za-z _-]*\]`【已核实：`discord_voice_sidecar.py` `_NON_SPEAKABLE_RE`】，`app.reply_text._reply_line` 也只剥 ASCII 方括号标签。
+  - 情感标签是 ASCII 方括号；TTS 层判断「能不能念」的正则只认 `\[[A-Za-z][A-Za-z _-]*\]`【已核实：`playback/batching.py` `_NON_SPEAKABLE_RE`】，`app.reply_text._reply_line` 也只剥 ASCII 方括号标签。
   - 正文里几乎不会自然出现 ⟦⟧，误伤概率最低。
   - 【推断】Claude 能稳定写出这两个字符，阶段 1 要统计格式错误率。
 - 结构图用受限 Mermaid，不用节点 JSON：
@@ -312,10 +312,10 @@ flowchart LR
 ### 6.6 cue 秒数：按段切批
 
 **现状【已核实】**
-- 切批函数 `_plan_tts_batches`（`discord_voice_sidecar.py:1343`）：
+- 切批函数 `_plan_tts_batches`（`playback/batching.py`）：
   - 先逐句单播，累计到 30 字；
   - 之后按播放余量自适应打包，每批 40～300 字（`_MIN_BATCH_CHARS` / `_MAX_BATCH_CHARS`）。
-- 切批结果通过 `tts_pipeline.plan(batches)` 报给合成流水线（`discord_voice_sidecar.py:1706-1712`）。
+- 切批结果通过 `tts_pipeline.plan(batches)` 报给合成流水线（`playback/synth.py` 的 `_gemini_tts_stream`）。
 - 每批交完调 `tts_pipeline.piece_done(i)`。`SynthJob.piece_done` 记下 `done_nbytes`（`tts_pipeline.py:160-165`）。
 - 音频格式是 48 kHz 立体声 s16，每秒 192000 字节（`_acc` 里的 `pcm_len / 4 / 48000`）。
 

@@ -317,13 +317,13 @@ class HostChannel(
         # 把主通道登记给语音线程：播正式回复时它拿这个发飞书语音进度卡
         # （2027-01-02 前也给 Discord 语音全双工当「大脑」入口，随 Discord 语音归档）
         try:
-            from ...voice.discord_voice_sidecar import set_feishu_bridge
+            from ...playback.speak_queue import set_host_bridge
             # open_id 优先 allowed_open_ids; 为空时回落最近活跃的 user_chats (持久化加载)
             _voice_open_id = next(iter(self._allowed_open_ids), "")
             if not _voice_open_id and self._user_chats:
                 _voice_open_id = list(self._user_chats.keys())[-1]
             _voice_chat_id = self._user_chats.get(_voice_open_id, "") if _voice_open_id else ""
-            set_feishu_bridge(self, loop, _voice_open_id, chat_id=_voice_chat_id)
+            set_host_bridge(self, loop, _voice_open_id, chat_id=_voice_chat_id)
         except Exception as e:
             log.debug(f"登记主通道给语音线程失败 (只影响飞书语音进度卡): {e}")
 

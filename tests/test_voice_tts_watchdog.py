@@ -27,6 +27,10 @@ import pytest  # noqa: E402
 
 from closecrab.playback import tts_pipeline as T  # noqa: E402
 from test_voice_reply_pipeline import side  # noqa: E402,F401  （fixture）
+from closecrab.playback import batching  # noqa: E402
+from closecrab.playback import replay_buf  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
+from closecrab.playback import synth  # noqa: E402
 
 SEC = T.BYTES_PER_SEC
 #: 时间缩放：真实的 1 秒 ＝ 测试里的 0.01 秒。看门狗 20 秒 → 0.2 秒。
@@ -125,37 +129,40 @@ def _sentences(n, mark_at=None, mark="甲"):
 @pytest.fixture
 def gem(monkeypatch):
     """把 `_gemini_tts_stream` 接到假 Gemini 上（真的分批、预取、截断劈开逻辑一行不改）。"""
-    from closecrab.voice import discord_voice_sidecar as D
+    import asyncio
+    from closecrab.playback import replay_buf
+    from closecrab.playback import synth
+    from closecrab.speech import cloud_tts
     from closecrab.speech import gemini_tts as G
     fake = FakeGemini()
     monkeypatch.setattr(G, "_build_genai_client", lambda _x: fake)
     monkeypatch.setattr(G, "tts_model", lambda: "fake-tts")
-    monkeypatch.setattr(D, "tts_voice", lambda: "Orus")
-    monkeypatch.setattr(D, "config_for_text", lambda c, t, m: c)
-    monkeypatch.setattr(D, "_cache_get_pcm", lambda t, v: None)
-    monkeypatch.setattr(D, "_cache_save_pcm", lambda t, v, p: None)
-    monkeypatch.setattr(D, "_tts_client_per_loop", {})
-    monkeypatch.setattr(D, "_tts_backend_override", lambda: "")
+    monkeypatch.setattr(synth, "tts_voice", lambda: "Orus")
+    monkeypatch.setattr(synth, "config_for_text", lambda c, t, m: c)
+    monkeypatch.setattr(replay_buf, "_cache_get_pcm", lambda t, v: None)
+    monkeypatch.setattr(replay_buf, "_cache_save_pcm", lambda t, v, p: None)
+    monkeypatch.setattr(synth, "_tts_client_per_loop", {})
+    monkeypatch.setattr(cloud_tts, "_tts_backend_override", lambda: "")
     monkeypatch.setenv("DISCORD_TTS_BACKEND", "gemini")
 
     async def no_fallback(text):
         raise RuntimeError("Cloud TTS 兜底也不行")
         yield b""  # noqa: unreachable
-    monkeypatch.setattr(D, "_cloud_tts_stream", no_fallback)
+    monkeypatch.setattr(cloud_tts, "_cloud_tts_stream", no_fallback)
     # 重试退避 1–3 秒也按比例缩
     real_sleep = asyncio.sleep
 
     async def scaled_sleep(t, *a, **kw):
         return await real_sleep(t * S if t >= 0.5 else t, *a, **kw)
-    monkeypatch.setattr(D.asyncio, "sleep", scaled_sleep, raising=False)
-    return types.SimpleNamespace(D=D, fake=fake, real_sleep=real_sleep)
+    monkeypatch.setattr(asyncio, "sleep", scaled_sleep, raising=False)
+    return types.SimpleNamespace(fake=fake, real_sleep=real_sleep)
 
 
-def _expected_bytes(D, text):
+def _expected_bytes(text):
     """整段文字全部念出来应有的 48k 立体声字节数（每批按字数出音频，24k 单声道 → ×4）。"""
     from closecrab.speech.gemini_tts import _clean_text_for_tts
     from closecrab.speech.gemini_tts import normalize_tts_tags
-    batches = D._plan_tts_batches(_clean_text_for_tts(normalize_tts_tags(text)))
+    batches = batching._plan_tts_batches(_clean_text_for_tts(normalize_tts_tags(text)))
     return sum(len(b) for b in batches) * BPC * 4, batches
 
 
@@ -165,9 +172,9 @@ def _close(got, want):
     return abs(got - want) <= 200
 
 
-def _pipeline(D, **kw):
+def _pipeline(**kw):
     kw.setdefault("stall_s", 20 * S)
-    return T.SynthPipeline(D._synth_job_stream, **kw)
+    return T.SynthPipeline(speak_queue._synth_job_stream, **kw)
 
 
 # ── 1. 12-15 那次的时间线：劈开重合成 25 秒没有新音频，必须合成完整 ───────────────────────
@@ -204,14 +211,13 @@ def _make_slow_split(gem):
 @pytest.mark.parametrize("foreground", [False, True], ids=["后台预合成", "正在直播"])
 def test_split_resynth_25s_without_new_audio_is_not_a_stall(gem, foreground):
     """回归：截断 → 劈开重合成，25 秒（缩放后）没有新音频交出，但一直有 API 数据 → 不算卡住，整段完整。"""
-    D = gem.D
     text = _incident_text()
-    want, batches = _expected_bytes(D, text)
+    want, batches = _expected_bytes(text)
     assert len(batches) >= 4
     _make_slow_split(gem)
 
     async def go():
-        p = _pipeline(D)
+        p = _pipeline()
         j = p.submit(T.SynthJob("inc1", text, 1))
         gaps, last, t0 = [], None, asyncio.get_running_loop().time()
         if foreground:
@@ -232,23 +238,22 @@ def test_split_resynth_25s_without_new_audio_is_not_a_stall(gem, foreground):
 
 def test_old_rule_would_have_cut_it(gem):
     """对照：同样的时间线，如果看门狗只认新音频（合成函数不报进展），会在劈开期间判死 —— 证明上面那条测得到。"""
-    D = gem.D
     text = _incident_text()
     _make_slow_split(gem)
-    import closecrab.voice.discord_voice_sidecar as DD
-    beat = DD.tts_pipeline.beat
+    from closecrab.playback import tts_pipeline
+    beat = tts_pipeline.beat
 
     async def go():
-        DD.tts_pipeline.beat = lambda note="": None
+        tts_pipeline.beat = lambda note="": None
         try:
-            p = _pipeline(D)
+            p = _pipeline()
             j = p.submit(T.SynthJob("inc0", text, 1))
             async for _ in j.chunks():
                 pass
             await j.wait()
             return j
         finally:
-            DD.tts_pipeline.beat = beat
+            tts_pipeline.beat = beat
     j = run(go())
     assert not j.complete and j.missing_text, "不报进展 → 劈开期间被判卡住（12-15 的 bug）"
 
@@ -344,9 +349,8 @@ def _capture_push(side, monkeypatch):
 def test_real_stall_is_completed_live_from_the_breakpoint(gem, side, monkeypatch, caplog):
     """第 4 批左右的 API 调用挂死：后台看门狗截断（已合成的批保留），轮到它播时走直播流从断点补到最后一个字，
     补完把完整音频推 App（不标不完整）。"""
-    D = gem.D
     text = _incident_text()
-    want, batches = _expected_bytes(D, text)
+    want, batches = _expected_bytes(text)
     gem.fake.hang_once("甲")
     pushes = _capture_push(side, monkeypatch)
     feeds = []
@@ -355,13 +359,13 @@ def test_real_stall_is_completed_live_from_the_breakpoint(gem, side, monkeypatch
     caplog.set_level(logging.INFO)
 
     async def go():
-        p = _pipeline(D, on_done=D._on_synth_done)
-        monkeypatch.setattr(D, "_pipeline", p)
-        monkeypatch.setattr(D, "_pipeline_loop", asyncio.get_running_loop())
+        p = _pipeline(on_done=speak_queue._on_synth_done)
+        monkeypatch.setattr(speak_queue, "_pipeline", p)
+        monkeypatch.setattr(speak_queue, "_pipeline_loop", asyncio.get_running_loop())
         j = p.submit(T.SynthJob("st1", text, 7))
         await j.wait()                         # 后台：60 秒（缩放后 0.6s）没进展判卡住
         snap = (j.state, j.missing_from, len(j.missing_text), j.complete)
-        await D._play_job(j)
+        await speak_queue._play_job(j)
         return j, snap
     j, snap = run(go())
     state, miss_from, miss_len, complete = snap
@@ -377,20 +381,19 @@ def test_real_stall_is_completed_live_from_the_breakpoint(gem, side, monkeypatch
 
 def test_stall_while_live_is_completed_in_the_same_turn(gem, side, monkeypatch):
     """00:44 那次：正在直播的段被截（这里是真挂死）—— 同一个 turn 里接着补完，不是播到一半就没了。"""
-    D = gem.D
     text = _sentences(24, mark_at=14)
-    want, _ = _expected_bytes(D, text)
+    want, _ = _expected_bytes(text)
     gem.fake.hang_once("甲")
     pushes = _capture_push(side, monkeypatch)
     feeds = []
     monkeypatch.setattr(side.P, "feed", lambda pcm: feeds.append(len(pcm)))
 
     async def go():
-        p = _pipeline(D, on_done=D._on_synth_done)
-        monkeypatch.setattr(D, "_pipeline", p)
-        monkeypatch.setattr(D, "_pipeline_loop", asyncio.get_running_loop())
+        p = _pipeline(on_done=speak_queue._on_synth_done)
+        monkeypatch.setattr(speak_queue, "_pipeline", p)
+        monkeypatch.setattr(speak_queue, "_pipeline_loop", asyncio.get_running_loop())
         j = p.submit(T.SynthJob("lv1", text, 8))
-        await D._play_job(j)                   # 一提交就轮到它（直播段）
+        await speak_queue._play_job(j)                   # 一提交就轮到它（直播段）
         return j
     run(go())
     assert ("turn", "lv1", "live") in side.ev
@@ -400,7 +403,7 @@ def test_stall_while_live_is_completed_in_the_same_turn(gem, side, monkeypatch):
 
 def _fake_buf(side, fid):
     """播放器直播时会把喂进去的 PCM 落到 `_buf_path(fid)`；测试里播放器是假的，先放一个文件代替。"""
-    path = side.D._buf_path(fid)
+    path = replay_buf._buf_path(fid)
     with open(path, "wb") as f:
         f.write(b"\x01" * 100)
     return path
@@ -409,7 +412,6 @@ def _fake_buf(side, fid):
 def test_completion_fails_too_is_not_pushed(gem, side, monkeypatch, caplog):
     """补也补不出来（那一批永远 0 字节、Cloud TTS 兜底也不行）：已合成的照常播，**不推 App**（App 上不出框，
     Chris 12-15 09:08「音频不完整，你推它干啥」），重播缓存里的半截删掉，WARNING 写清断点、轮数、原因。"""
-    D = gem.D
     text = _sentences(20, mark_at=12)
     gem.fake.dead("甲")
     pushes = _capture_push(side, monkeypatch)
@@ -420,13 +422,13 @@ def test_completion_fails_too_is_not_pushed(gem, side, monkeypatch, caplog):
     caplog.set_level(logging.INFO)
 
     async def go():
-        p = _pipeline(D, on_done=D._on_synth_done)
-        monkeypatch.setattr(D, "_pipeline", p)
-        monkeypatch.setattr(D, "_pipeline_loop", asyncio.get_running_loop())
+        p = _pipeline(on_done=speak_queue._on_synth_done)
+        monkeypatch.setattr(speak_queue, "_pipeline", p)
+        monkeypatch.setattr(speak_queue, "_pipeline_loop", asyncio.get_running_loop())
         j = p.submit(T.SynthJob("dd1", text, 9))
         await j.wait()
         snap = (j.missing_from, j.nbytes)
-        await D._play_job(j)
+        await speak_queue._play_job(j)
         return j, snap
     j, (miss_from, nb) = run(go())
     assert miss_from > 0 and nb > 0, "合成不出来的那批之前的照常保留"
@@ -444,7 +446,6 @@ def test_completion_fails_too_is_not_pushed(gem, side, monkeypatch, caplog):
 
 def test_breakpoint_unknown_is_not_pushed(side, monkeypatch, caplog):
     """断点不明（合成函数没报切批）：补不了，不推、删半截缓存，WARNING 说「断点不明」、补了 0 轮。"""
-    D = side.D
     pushes = _capture_push(side, monkeypatch)
     buf = _fake_buf(side, "nb1")
     import logging
@@ -455,7 +456,7 @@ def test_breakpoint_unknown_is_not_pushed(side, monkeypatch, caplog):
         j._add(b"\x01" * 100)
         j.incomplete = True
         j._finish(T.DONE, "不完整")
-        await D._play_job(j)
+        await speak_queue._play_job(j)
     run(go())
     assert pushes == [] and not os.path.exists(buf)
     msg = next(r.getMessage() for r in caplog.records if "TTS 兜底失败" in r.getMessage())
@@ -464,25 +465,23 @@ def test_breakpoint_unknown_is_not_pushed(side, monkeypatch, caplog):
 
 def test_completed_live_keeps_buf_file(gem, side, monkeypatch):
     """补完了的段：重播缓存（播放器落的整段）留着。"""
-    D = gem.D
     text = _sentences(24, mark_at=14)
     gem.fake.hang_once("甲")
     _capture_push(side, monkeypatch)
     buf = _fake_buf(side, "lv2")
 
     async def go():
-        p = _pipeline(D, on_done=D._on_synth_done)
-        monkeypatch.setattr(D, "_pipeline", p)
-        monkeypatch.setattr(D, "_pipeline_loop", asyncio.get_running_loop())
+        p = _pipeline(on_done=speak_queue._on_synth_done)
+        monkeypatch.setattr(speak_queue, "_pipeline", p)
+        monkeypatch.setattr(speak_queue, "_pipeline_loop", asyncio.get_running_loop())
         j = p.submit(T.SynthJob("lv2", text, 8))
-        await D._play_job(j)
+        await speak_queue._play_job(j)
     run(go())
     assert os.path.exists(buf)
 
 
 def test_skipped_cut_job_does_not_write_half_buf(side, monkeypatch):
     """截断了还没补就被跳过：不把半截写进重播缓存（原来 `_complete_buf_later` 照写 job.pcm()），已有的也删。"""
-    D = side.D
     buf = _fake_buf(side, "sk1")
 
     async def go():
@@ -492,27 +491,26 @@ def test_skipped_cut_job_does_not_write_half_buf(side, monkeypatch):
         j.piece_done(0)
         j.missing_text, j.missing_from = "坏。", 2
         j._finish(T.DONE, "不完整")
-        D._complete_buf_later(j)
+        speak_queue._complete_buf_later(j)
         await asyncio.sleep(0.05)
         ok = T.SynthJob("sk2", "好。", 3)
         ok._add(b"\x02" * 80)
         ok._finish(T.DONE)
-        D._complete_buf_later(ok)
+        speak_queue._complete_buf_later(ok)
         await asyncio.sleep(0.05)
     run(go())
     assert not os.path.exists(buf)
-    assert os.path.getsize(D._buf_path("sk2")) == 80, "完整的照写"
+    assert os.path.getsize(replay_buf._buf_path("sk2")) == 80, "完整的照写"
 
 
 def test_dead_batch_in_middle_stops_instead_of_skipping(gem):
     """某批彻底合成不出来：原来会跳过它接着念后面的（中间悄悄少一段）；现在停在那里、记下断点。"""
-    D = gem.D
     text = _sentences(20, mark_at=12)
-    want, batches = _expected_bytes(D, text)
+    want, batches = _expected_bytes(text)
     gem.fake.dead("甲")
 
     async def go():
-        p = _pipeline(D)
+        p = _pipeline()
         j = p.submit(T.SynthJob("hole", text, 1))
         await j.wait()
         return j
@@ -526,14 +524,13 @@ def test_dead_batch_in_middle_stops_instead_of_skipping(gem):
 
 def test_hint_path_without_pipeline_still_skips_dead_batch(gem):
     """不在流水线里（工具提示音 `_do_speak` 那条路）：行为不变，坏批跳过接着念。"""
-    D = gem.D
     text = _sentences(20, mark_at=12)
-    want, batches = _expected_bytes(D, text)
+    want, batches = _expected_bytes(text)
     gem.fake.dead("甲")
 
     async def go():
         n = 0
-        async for c in D._gemini_tts_stream(text):
+        async for c in synth._gemini_tts_stream(text):
             n += len(c)
         return n
     n = run(go())
@@ -544,7 +541,6 @@ def test_hint_path_without_pipeline_still_skips_dead_batch(gem):
 # ── 4. 推 App 的规矩 ──────────────────────────────────────────────────────────────
 
 def test_on_synth_done_pushes_complete_only_and_names_live(side, monkeypatch):
-    D = side.D
     pushes = _capture_push(side, monkeypatch)
 
     async def go():
@@ -560,16 +556,15 @@ def test_on_synth_done_pushes_complete_only_and_names_live(side, monkeypatch):
         c = T.SynthJob("live1", "好。", 3)
         c._add(b"\x01" * 100)
         c._finish(T.DONE)
-        monkeypatch.setattr(D, "_current_reply_fid", "live1")
+        monkeypatch.setattr(speak_queue, "_current_reply_fid", "live1")
         for j in (a, b, c):
-            await D._on_synth_done(j)
+            await speak_queue._on_synth_done(j)
     run(go())
     assert pushes == [("ok1", 100, "提前推"), ("live1", 100, "直播段整段推")]
 
 
 def test_incomplete_job_never_plays_local(side, monkeypatch):
     """App 回过 got 也不本地播缺字的段（文件只是半截）。"""
-    D = side.D
     side.ready.add("cut2")
     _capture_push(side, monkeypatch)
 
@@ -578,7 +573,7 @@ def test_incomplete_job_never_plays_local(side, monkeypatch):
         j._add(b"\x01" * 100)
         j.incomplete = True
         j._finish(T.DONE, "不完整")
-        await D._play_job(j)
+        await speak_queue._play_job(j)
     run(go())
     assert side.ev[0] == ("turn", "cut2", "live")
 

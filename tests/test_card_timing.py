@@ -253,28 +253,28 @@ def test_adjacent_cards_and_trailing_card(store, monkeypatch):  # noqa: F811
 
 def test_sidecar_skip_marks_only_queued_rest(monkeypatch):
     import inspect
-    from closecrab.voice import discord_voice_sidecar as dvs
-    src = inspect.getsource(dvs._play_job)
+    from closecrab.playback import speak_queue
+    src = inspect.getsource(speak_queue._play_job)
     assert "_finish_cards(fid, \"合成失败\")" in src and "stop=bool(_tts_interrupted or stopped)" in src
-    assert "stop=True" in inspect.getsource(dvs._drop_item)
-    assert "_finish_cards(_it.fid" in inspect.getsource(dvs._drain_speak_queue)
-    assert not hasattr(dvs, "_card_watch") and not hasattr(dvs, "_CARD_TICK_S")
+    assert "stop=True" in inspect.getsource(speak_queue._drop_item)
+    assert "_finish_cards(_it.fid" in inspect.getsource(speak_queue._drain_speak_queue)
+    assert not hasattr(speak_queue, "_card_watch") and not hasattr(speak_queue, "_CARD_TICK_S")
     hit = []
     ch = card_timing.bind([card_timing.Step(emit=lambda f=f: hit.append(f), fid=f) for f in ("a", "b", "c")])
     card_timing.start(ch)
     q = asyncio.Queue()
     q.put_nowait(types.SimpleNamespace(fid="b"))
-    monkeypatch.setattr(dvs, "_speak_queue", q)
-    monkeypatch.setattr(dvs, "_skip_fids", {})
-    dvs._finish_cards("a", "跳过", stop=True)
-    assert set(dvs._skip_fids) == {"b"}                                       # c 不在队列里：不标（否则会挡住以后重播）
+    monkeypatch.setattr(speak_queue, "_speak_queue", q)
+    monkeypatch.setattr(speak_queue, "_skip_fids", {})
+    speak_queue._finish_cards("a", "跳过", stop=True)
+    assert set(speak_queue._skip_fids) == {"b"}                                       # c 不在队列里：不标（否则会挡住以后重播）
     assert hit == ["a", "b"]
 
 
 def test_stream_speak_text_can_defer_text(monkeypatch):
     import inspect
-    from closecrab.voice import discord_voice_sidecar as dvs
-    src = inspect.getsource(dvs.stream_speak_text)
+    from closecrab.playback import speak_queue
+    src = inspect.getsource(speak_queue.stream_speak_text)
     assert "if publish_text:" in src and "feishu_card and" in src
 
 
@@ -650,11 +650,11 @@ def test_show_template_optional_audio(store):  # noqa: F811
 def test_sidecar_hands_section_audio_to_card(monkeypatch):
     """播放器侧：合成完整（流水线 / 补完 / 老路）都交给 card_timing；没卡在等就不取 PCM。"""
     import inspect
-    from closecrab.voice import discord_voice_sidecar as dvs
-    assert "_card_audio(job.fid, job.pcm)" in inspect.getsource(dvs._on_synth_done)
+    from closecrab.playback import speak_queue
+    assert "_card_audio(job.fid, job.pcm)" in inspect.getsource(speak_queue._on_synth_done)
     got, pulled = [], []
     card_timing.want_audio("f1", lambda pcm: got.append(pcm))
-    dvs._card_audio("f2", lambda: pulled.append(1) or b"x")
+    speak_queue._card_audio("f2", lambda: pulled.append(1) or b"x")
     assert pulled == []
-    dvs._card_audio("f1", lambda: b"pcm")
+    speak_queue._card_audio("f1", lambda: b"pcm")
     assert _wait(lambda: got == [b"pcm"]) and not card_timing.wants_audio("f1")

@@ -46,6 +46,7 @@ from test_a2ui_cards import _core, store  # noqa: E402,F401
 from test_app_chat_shadow import FakeDB  # noqa: E402
 from test_app_files import _jpeg, room, shadow  # noqa: E402,F401
 from test_voice_playback_state import Run, _old_segment, rig  # noqa: E402,F401
+from closecrab.playback import speak_queue  # noqa: E402
 
 
 def _token_server():
@@ -1069,7 +1070,7 @@ def test_skip_scope_section_does_not_silence_remaining_sections(rig, monkeypatch
             res = _call_playback_rpc("skip", {"fid": "A", "scope": "section"})
             assert res["ok"] is True
             await R_.until(lambda: PS.STATE.current()[:2] == ("B", "playing"), what="B 照常开播")
-            assert "B" in emitted and "C" not in rig.D._skip_fids
+            assert "B" in emitted and "C" not in speak_queue._skip_fids
             await R_.until(lambda: PS.STATE.current()[:2] == ("C", "playing"), what="C 照常开播")
             await R_.until(lambda: PS.STATE.current()[:2] == ("C", "idle"), what="C 播完")
             assert emitted == ["A", "B", "C"]

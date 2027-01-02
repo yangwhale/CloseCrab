@@ -28,6 +28,7 @@ from closecrab.playback import playstate as PS  # noqa: E402
 from test_voice_playback_state import (  # noqa: E402,F401
     Run, _both_new_apps, _last, _old_segment, rig,
 )
+from closecrab.playback import speak_queue  # noqa: E402
 
 
 # ── ① 意图换算 ＝ App 的 CCPlaySync.command ──────────────────────────────────
@@ -221,15 +222,15 @@ def test_feishu_seek_on_live_segment_with_unknown_length_same_as_app(rig):
     """还在合成的直播段（总长未知）：飞书 ⏩ 跟 App 的 `seek {sec}` 一样能挪（原来飞书这里直接回失败）。"""
     f = CardFeishu()
     gate = asyncio.Event()
-    from closecrab.voice import discord_voice_sidecar as D
+    from closecrab.playback import speak_queue
     SEC = 48000 * 2 * 2
 
     async def slow_tts(text, backend=""):
         yield b"\x01" * (30 * SEC)      # 先落 30 秒
         await gate.wait()               # 剩下的一直合成不完 → 总长未知
         yield b"\x01" * SEC
-    D._synth_job_stream = lambda job: slow_tts(job.text)
-    D._tts_pcm_stream = slow_tts
+    speak_queue._synth_job_stream = lambda job: slow_tts(job.text)
+    speak_queue._tts_pcm_stream = slow_tts
 
     async def go():
         async with Run(rig) as R:
@@ -278,7 +279,7 @@ def test_feishu_replay_old_segment_same_effect_as_app_replay(rig):
     rig.ev.clear()
     rig.states.clear()
     PS.STATE.reset()
-    rig.D._skip_fids.clear()
+    speak_queue._skip_fids.clear()
     app = _replay_scenario(rig, "app")
     assert feishu == app, f"飞书：{feishu}\nApp：{app}"
 

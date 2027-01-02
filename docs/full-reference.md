@@ -885,8 +885,8 @@ python3 scripts/watch-task.py list|stop <name>
 | App 按住说话 | LiveKit 字节流 `cc.voice` 传一整段 | 不需要（Silero 只判有没有人声） | `speech/stt.py` |
 
 
-> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，`discord_voice_sidecar`（语音线程，文件名是历史遗留）在新系统上
-> import 不了，需要先装 `audioop-lts`。`tts_config.py` 刻意做成零重依赖，不受影响。
+> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，TTS 合成（`playback/synth.py`、`speech/cloud_tts.py`）和 LiveKit 出声
+> （`livekit/speaker.py`）在新系统上 import 不了，需要先装 `audioop-lts`。`tts_config.py` 刻意做成零重依赖，不受影响。
 
 ## 实时日志
 
@@ -1508,11 +1508,17 @@ CloseCrab/
 │   │   ├── gemini_acp.py       # GeminiACPWorker: ACP JSON-RPC + MCP 注入 + 事件映射
 │   │   ├── openclaw_acp.py     # OpenClawWorker: ACP JSON-RPC + Gateway + context compaction
 │   │   └── kilo.py             # KiloWorker: HTTP SSE + part.delta 流式
-│   ├── voice/
-│   │   ├── discord_voice_sidecar.py  # 语音线程：TTS 分批合成、说话队列、重播（文件名是历史遗留）
-│   │   ├── tts_config.py             # TTS 音色单一来源（零重依赖，3.13+ 也能 import）
-│   │   ├── gemini_tts.py             # Gemini TTS
+│   ├── playback/
+│   │   ├── speak_queue.py      # 语音线程：说话队列、合成流水线、重播 / 暂停 / 跳过
+│   │   ├── synth.py / batching.py    # TTS 分批合成
+│   │   ├── replay_buf.py       # 重播缓存 + 播放进度
+│   │   └── player.py / output.py     # 统一播放器
+│   ├── speech/
+│   │   ├── tts_config.py       # TTS 音色单一来源（零重依赖，3.13+ 也能 import）
+│   │   ├── gemini_tts.py / cloud_tts.py
 │   │   ├── gemini_stt.py / chirp_stt.py / funasr_stt.py
+│   ├── livekit/                # 房间连接：room.py（连接）· speaker.py（出声）· state.py · identity.py
+│   ├── app/                    # App 协议：状态、回复文字 / 音频、本地播放同步、播放控制 RPC …
 │   └── utils/
 │       ├── config_store.py     # Firestore 配置加载
 │       ├── firestore_inbox.py  # Bot 间实时通信（on_snapshot）

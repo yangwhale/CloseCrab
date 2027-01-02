@@ -177,18 +177,18 @@ def test_ack_failure_does_not_block_message(store, room, shadow, monkeypatch):
 
 
 def test_hint_is_flushed_by_reply_in_real_queue():
-    """统一播放器那一档的规矩（`discord_voice_sidecar`）：不带 fid 的提示排在队里时，正式回复入队会把它清掉。"""
-    from closecrab.voice import discord_voice_sidecar as D
+    """统一播放器那一档的规矩（`playback/speak_queue.py`）：不带 fid 的提示排在队里时，正式回复入队会把它清掉。"""
+    from closecrab.playback import speak_queue
     q = asyncio.Queue()
-    orig = D._speak_queue
-    D._speak_queue = q
+    orig = speak_queue._speak_queue
+    speak_queue._speak_queue = q
     try:
-        q.put_nowait(D._SpeakItem(text="Copy that，马上整！", fid="", is_reply=False))
-        q.put_nowait(D._SpeakItem(text="正式回复", fid="f1", is_reply=True))
-        assert D._flush_hints_from_queue() == 1
+        q.put_nowait(speak_queue._SpeakItem(text="Copy that，马上整！", fid="", is_reply=False))
+        q.put_nowait(speak_queue._SpeakItem(text="正式回复", fid="f1", is_reply=True))
+        assert speak_queue._flush_hints_from_queue() == 1
         assert [it.fid for it in q._queue] == ["f1"]
     finally:
-        D._speak_queue = orig
+        speak_queue._speak_queue = orig
 
 
 def test_gesture_confirm():

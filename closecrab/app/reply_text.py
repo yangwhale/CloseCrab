@@ -113,7 +113,7 @@ def publish_reply_text(text: str, fid: str, source: str = "voice", *,
     App 不在场时 bot 说的话，回来后靠 `cc.history` 补出来（2026-12-10）。
     `source`：播放器念的回复是 ``voice``；BotCore 自己跑 App 打字那一轮时回 ``app``。
 
-    **什么时候调**（2026-12-14 改）：播放器**收下**这一段的那一刻（`discord_voice_sidecar.stream_speak_text`），
+    **什么时候调**（2026-12-14 改）：播放器**收下**这一段的那一刻（`speak_queue.stream_speak_text`），
     不是轮到它开播时 —— 声音排队不再压着文字。`queued=True` 表示声音还在排队，App 先画「待播」。
     `log`：这段属于哪一轮（日志 id；空串＝不属于任何一轮；None＝不知道），进影子、进 `cc.reply.meta`、
     也挂在 `lk.transcription` 的 attributes `cc.log` 上（App 目前读不到，留给以后）。

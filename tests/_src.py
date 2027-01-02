@@ -30,5 +30,8 @@ def source_files(modname: str) -> list[Path]:
     return [p]
 
 
-def source_of(modname: str) -> str:
-    return "\n".join(f.read_text(encoding="utf-8") for f in source_files(modname))
+def source_of(*modnames: str) -> str:
+    """一个或几个模块 / 包的源码拼在一起（一个文件拆成几个模块以后，原来查一个文件的断言传几个名字）。"""
+    if not modnames:
+        raise TypeError("source_of() 至少要一个模块名")
+    return "\n".join(f.read_text(encoding="utf-8") for m in modnames for f in source_files(m))

@@ -10,7 +10,9 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.par
 
 import pytest
 
-from closecrab.voice import discord_voice_sidecar as D
+from closecrab.playback import replay_buf
+from closecrab.playback import speak_queue
+from closecrab.playback import synth
 from closecrab.livekit import room as lk_room
 from closecrab.livekit import speaker as lk_speaker
 
@@ -26,10 +28,10 @@ async def run_case(lk: bool):
     async def fake_stream(text):
         for _ in range(5):
             yield CHUNK
-    D._gemini_tts_stream = fake_stream
-    D._buf_path = lambda fid: None
+    synth._gemini_tts_stream = fake_stream
+    replay_buf._buf_path = lambda fid: None
 
-    await D._do_speak("测试", backend="gemini")
+    await speak_queue._do_speak("测试", backend="gemini")
     return got
 
 
@@ -41,7 +43,8 @@ CASES = [
 
 # run_case 直接改模块的属性；每个用例结束放回去，别漏给同进程后面的测试。
 _PATCHED = {
-    D: ("_gemini_tts_stream", "_buf_path"),
+    synth: ("_gemini_tts_stream",),
+    replay_buf: ("_buf_path",),
     lk_room: ("is_connected",),
     lk_speaker: ("write_threadsafe", "clear"),
 }

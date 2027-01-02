@@ -422,7 +422,7 @@ def test_publish_reply_text_records_even_when_not_connected(shadow, monkeypatch)
 def test_sidecar_publishes_reply_text_regardless_of_livekit_outlet():
     """播放器收下回复时 LiveKit 这一路不在线也要调 publish_reply_text（先记影子）。
     2026-12-14 起在 `_publish_reply_text_now`（收下那一刻）调，不再在 `_do_speak` 开播时调。"""
-    src = source_of("closecrab.voice.discord_voice_sidecar")
+    src = source_of("closecrab.playback.speak_queue")
     i = src.index("reply_text.publish_reply_text(text, fid, log=turn_log, queued=True, spoken=True)")
     assert 'if not fid:\n        return' in src[i - 300:i]
     assert 'outs["livekit"]:\n        try:\n            from ..app import reply_text' not in src

@@ -24,7 +24,7 @@ Chris 12-10：后上线的 App 用 `cc.history` 补出来的语音行只有文�
                 原样存一份到 `VOICE_ROOT/<房间>/<clip id>.<后缀>` —— **文件名就是索引**，不另建表。
                 跟 `~/voice-regression/audio` 那份 STT 复盘语料（只留 20 段、按序号命名）是两回事。
     kind=reply  bot 念的回复。播放器本来就把整段 PCM 落在 `/tmp/jarvis-tts-buf/<fid>.pcm`
-                （重播缓存，`discord_voice_sidecar._maybe_gc_buf` 保留 7 天，/tmp 重启也会清）。
+                （重播缓存，`playback/replay_buf.py` 的 `_maybe_gc_buf_dir` 保留 7 天，/tmp 重启也会清）。
                 取的时候现编成 ALAC m4a（跟 `cc.reply-audio` 同一个编码函数，无损）。缓存没了就是「不可用」。
 
 ## 保留（voice 原件，跟影子一致）
@@ -457,8 +457,8 @@ _regen_waiters: dict = {}
 
 async def _synthesize_reply(text: str) -> bytes:
     """重新生成用的合成函数（测试里换成假的）：完整合成出来才返回 PCM，缺字返回 b""。"""
-    from ..voice import discord_voice_sidecar
-    return await discord_voice_sidecar.regenerate_reply_pcm(text)
+    from ..playback import speak_queue
+    return await speak_queue.regenerate_reply_pcm(text)
 
 
 async def _regen_and_send(room, fid: str, text: str) -> None:  # noqa: ANN001
@@ -476,8 +476,8 @@ async def _regen_and_send(room, fid: str, text: str) -> None:  # noqa: ANN001
                         fid, len(text), time.monotonic() - t0)
             await loop.run_in_executor(None, note_unsynthesized, fid, text, "重新生成也没合成全")
             return
-        from ..voice import discord_voice_sidecar
-        await loop.run_in_executor(None, discord_voice_sidecar._write_buf_file, fid, pcm)
+        from ..playback import replay_buf
+        await loop.run_in_executor(None, replay_buf._write_buf_file, fid, pcm)
         await loop.run_in_executor(None, clear_unsynthesized, fid)
         got = await loop.run_in_executor(None, load, "reply", fid)
         if got is None:

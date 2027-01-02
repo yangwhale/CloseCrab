@@ -138,10 +138,10 @@ def test_style_only_when_configured():
 def test_cache_key_and_stream_path():
     _failed.clear()
     print("\n## 3. 缓存键带模型和风格")
-    spec = importlib.util.find_spec("closecrab.voice.discord_voice_sidecar")
-    sidecar_src = pathlib.Path(spec.origin).read_text()
+    # 原来的 voice/discord_voice_sidecar.py（第 8 批拆开）：缓存键在 replay_buf，合成在 synth
+    sidecar_src = source_of("closecrab.playback.replay_buf", "closecrab.playback.synth", "closecrab.playback.speak_queue")
     try:
-        from closecrab.voice.discord_voice_sidecar import _cache_key_for_batch
+        from closecrab.playback.replay_buf import _cache_key_for_batch
         os.environ["TTS_MODEL"] = M38L
         kdef = _cache_key_for_batch("跑条命令", "Orus")
         os.environ["TTS_MODEL"] = M38

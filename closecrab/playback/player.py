@@ -4,7 +4,7 @@
 
 **已于 2026-09-13 整体切换，是现在唯一的播放路径。** 它是 `/lkon` 上线后暴露出来
 的那个问题的解法。当初写成独立一份、跟旧代码并存，是为了能单独测透再切 ——
-切换已经做完（`discord_voice_sidecar.py` 里的播报与那五个按钮全部走 `playback.*`），
+切换已经做完（`speak_queue.py` 里的播报与那五个按钮全部走 `playback.*`），
 旧的 `_FilePCMSource` / `pause_zello_stream` 那套平行实现**已经没有调用方**，
 留在树上等清理，别拿它当现役参考。
 
@@ -62,7 +62,7 @@ from typing import Callable
 
 log = logging.getLogger("closecrab.voice.player")
 
-# 跟 discord_voice_sidecar 的落盘格式严格一致：48kHz / 立体声 / s16。
+# 跟 replay_buf 的落盘格式严格一致：48kHz / 立体声 / s16。
 # 对不齐的话重播会变速或者噼啪响，而且是那种「听得出不对但说不清哪不对」的坏法。
 _RATE = 48000
 _CHANNELS = 2
@@ -427,7 +427,7 @@ class UnifiedPlayer:
     # ── 内部 ──────────────────────────────────────────────────────────
 
     def _buf_path(self, fid: str) -> str:
-        # 防路径穿越：跟 discord_voice_sidecar._buf_path 同一套规则。
+        # 防路径穿越：跟 replay_buf._buf_path 同一套规则。
         if not fid or not all(c.isalnum() or c in "_-" for c in fid) or len(fid) > 64:
             return ""
         return os.path.join(self.buf_dir, f"{fid}.pcm")

@@ -38,7 +38,7 @@ description: 按讲义一节一节「正式开讲」并把现场语音存成课�
 ## 批量模式：不经过语音通道直接录（2026-09-27 起可用）
 
 对方说「不用听了，直接录」时用这条：讲稿写成文件，离线合成。**走的是现场语音同一条合成路径**
-（`discord_voice_sidecar._gemini_tts_stream`：同模型、同声音、同分批），所以音色和节奏跟现场讲的一样。
+（`playback/synth.py` 的 `_gemini_tts_stream`：同模型、同声音、同分批），所以音色和节奏跟现场讲的一样。
 
 ```bash
 SK=~/.claude/skills/lecture-voice/scripts

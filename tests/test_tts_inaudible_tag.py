@@ -55,7 +55,9 @@ def _done():
 
 # ── 把 normalize_tts_tags 抠出来（不 import 整个模块，它拖 google-genai）──
 SRC_GT = "closecrab.speech.gemini_tts"
-SRC_DVS = "closecrab.voice.discord_voice_sidecar"
+#: 原来的 `voice/discord_voice_sidecar.py`，第 8 批拆成这几个模块。
+SRC_DVS = ("closecrab.playback.speak_queue", "closecrab.playback.synth", "closecrab.playback.batching",
+           "closecrab.playback.replay_buf", "closecrab.speech.cloud_tts")
 
 
 def _extract():
@@ -111,7 +113,7 @@ def test_all_backend_paths_hooked():
                     r"\s*text = normalize_tts_tags\(text\)", gsrc, re.S) is not None,
           "gemini / cloud_tts 两条路靠它")
 
-    dsrc = source_of(SRC_DVS)
+    dsrc = source_of(*SRC_DVS)
     _m = re.search(r"async def _do_speak\(.*?\n(?=\S)", dsrc, re.S)
     check("找得到 _do_speak", _m is not None)
     if _m:
@@ -131,7 +133,7 @@ def test_nobody_emits_it():
     _failed.clear()
     gsrc, norm, REPL = _extract()
     print("\n── 不该再有人主动产出它 ──")
-    dsrc = source_of(SRC_DVS)
+    dsrc = source_of(*SRC_DVS)
 
     msrc = source_of("closecrab.system_prompt")
     # 语音指令里那份「常用标签」清单不能再把它列为可用

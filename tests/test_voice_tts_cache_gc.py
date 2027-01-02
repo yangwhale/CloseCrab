@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _had_key = "GEMINI_API_KEY" in os.environ
 os.environ.setdefault("GEMINI_API_KEY", "x")
 
-import closecrab.voice.discord_voice_sidecar as D  # noqa: E402
+from closecrab.playback import replay_buf  # noqa: E402
 
 if not _had_key:
     os.environ.pop("GEMINI_API_KEY", None)
@@ -36,17 +36,17 @@ def put(text, voice, age_days):
     两个时间一起往回拨的话，「判据用 atime」这个变异跟正确实现表现完全一样，
     测试会全绿地放它过去（第一版就是这么漏的）。
     """
-    D._cache_save_pcm(text, voice, b"\x01\x02" * 100)
-    p = os.path.join(D._TTS_CACHE_DIR,
-                     f"{D._cache_key_for_batch(text, voice)}.pcm")
+    replay_buf._cache_save_pcm(text, voice, b"\x01\x02" * 100)
+    p = os.path.join(replay_buf._TTS_CACHE_DIR,
+                     f"{replay_buf._cache_key_for_batch(text, voice)}.pcm")
     os.utime(p, (time.time(), time.time() - age_days * 86400))
     return p
 
 
 def run():
     tmp = tempfile.mkdtemp(prefix="tts-cache-test-")
-    saved_dir, saved_last = D._TTS_CACHE_DIR, D._last_tts_cache_gc[0]
-    D._TTS_CACHE_DIR = tmp
+    saved_dir, saved_last = replay_buf._TTS_CACHE_DIR, replay_buf._last_tts_cache_gc[0]
+    replay_buf._TTS_CACHE_DIR = tmp
     try:
         old = put("很久没人用的一句", "orus", 45)
         fresh = put("昨天刚用过的一句", "orus", 1)
@@ -55,14 +55,14 @@ def run():
         # 正例 1：命中就续命 —— 一个 45 天没动的条目，读一次之后不该再被删。
         revived = put("老条目但刚被命中", "orus", 45)
         before = os.path.getmtime(revived)
-        got = D._cache_get_pcm("老条目但刚被命中", "orus")
+        got = replay_buf._cache_get_pcm("老条目但刚被命中", "orus")
         after = os.path.getmtime(revived)
         check("正例 1：命中返回数据且 mtime 被刷新",
               got == b"\x01\x02" * 100 and after - before > 40 * 86400,
               f"mtime 前进了 {(after - before) / 86400:.1f} 天")
 
-        D._last_tts_cache_gc[0] = 0.0
-        D._maybe_gc_tts_cache()
+        replay_buf._last_tts_cache_gc[0] = 0.0
+        replay_buf._maybe_gc_tts_cache()
 
         # 正例 2：真正过期的被删。
         check("正例 2：45 天没命中的被删", not os.path.exists(old))
@@ -77,22 +77,22 @@ def run():
 
         # 反例 4：一小时节流。刚跑过就再叫一次，不该再扫目录。
         put("节流测试用的一句", "orus", 99)
-        D._maybe_gc_tts_cache()          # 紧接着再调，应被节流挡下
+        replay_buf._maybe_gc_tts_cache()          # 紧接着再调，应被节流挡下
         check("反例 4：一小时内不重复扫（99 天的这次没被删）",
               os.path.exists(os.path.join(
-                  D._TTS_CACHE_DIR,
-                  f"{D._cache_key_for_batch('节流测试用的一句', 'orus')}.pcm")))
+                  replay_buf._TTS_CACHE_DIR,
+                  f"{replay_buf._cache_key_for_batch('节流测试用的一句', 'orus')}.pcm")))
 
         # 反例 5：超长文本根本不进缓存 —— 存不进来，自然也不用回收。
         long_text = "这是一句超过三十个字的很长很长的文本用来验证它不会被写进缓存目录里去"
-        assert len(long_text) > D._CACHE_MAX_CHARS
+        assert len(long_text) > replay_buf._CACHE_MAX_CHARS
         n_before = len(os.listdir(tmp))
-        D._cache_save_pcm(long_text, "orus", b"\x03" * 100)
+        replay_buf._cache_save_pcm(long_text, "orus", b"\x03" * 100)
         check("反例 5：超过 30 字的不落缓存",
               len(os.listdir(tmp)) == n_before,
               f"目录里 {n_before} → {len(os.listdir(tmp))} 个文件")
     finally:
-        D._TTS_CACHE_DIR, D._last_tts_cache_gc[0] = saved_dir, saved_last
+        replay_buf._TTS_CACHE_DIR, replay_buf._last_tts_cache_gc[0] = saved_dir, saved_last
         shutil.rmtree(tmp, ignore_errors=True)
 
     bad = [n for n, ok, _ in results if not ok]

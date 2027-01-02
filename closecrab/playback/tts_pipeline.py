@@ -32,7 +32,7 @@
 合成函数用 `plan(pieces)` 报它把文本切成了哪几批、`piece_done(i)` 报第 i 批的音频已经全部交出。
 截断（看门狗 / 总时限 / 异常 / 某批彻底合成不出来）时：已合成完的批照常用（不完整的半批丢掉，
 续上时从这一批开头重念），没合成的文字记在 `job.missing_text`（从第 `job.missing_from` 字起）。
-`job.complete` 为假 —— 不提前推给 App、不让 App 本地播；轮到它时播放那边（`discord_voice_sidecar._play_job`）
+`job.complete` 为假 —— 不提前推给 App、不让 App 本地播；轮到它时播放那边（`speak_queue._play_job`）
 走直播流、用 `run_now()` 从断点接着合成，念到最后一个字，补完后再把完整音频推给 App。
 
 合成完 / 失败都会调 `on_done(job)`（在合成任务里、同一个 loop 上）。

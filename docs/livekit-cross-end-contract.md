@@ -188,10 +188,10 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `cc.bot.step` | `<房间名>-speaker` | 客户端 | 一条一条的过程轨迹。`{v, sub, lines}`，2026-12-14 加 `log`（这一轮的日志 id）、`n`（本包第一行在这一轮的序号，App 靠它发现丢行）、`spawn`（这一包派出的子 agent）；`sub` 改成 Agent 调用 id 的**后** 12 位。**子 agent 的包 `log` 是派它的那一轮**，不一定是正在跑的这一轮：后台子 agent 在那一轮结束后、或下一轮里接着发的步骤，`log` 仍指派它的那一轮、`n` 接着那一轮往下数（2026-12-14 晚起；以前这些步骤一律丢掉）。字段表见 `bot-state-protocol.md` |
 | `cc.reply.meta` | `<房间名>-speaker`（`app.reply_text.publish_reply_text`，紧挨在那条 `lk.transcription` **之前**发，reliable，发给所有人） | 客户端（`CCBotStatus` → `CCReplyMeta`） | 一条 bot 回复（`ccr-<fid>`）的附加信息：`{"v":1, "fid", "queued", "log"?}`。`log` ＝ 这条回复属于哪一轮（日志 id，同 `cc.bot.state.log`）；**`""` ＝ 明说不属于任何一轮**（后台子 agent 跑完的回报、提示），**缺键 ＝ 服务端不知道**（老调用方）。`queued: true` ＝ 声音还在播放器里排队。App 拿 `log` 把回复挂到那一轮的「步骤」图标上（不再按到达先后猜），拿 `queued` 先画「待播」。另发一包是因为 App 的 SDK 读不到 `lk.transcription` 的 attributes（2026-12-14 加，见下面 ⚠️ 文字不等语音） |
-| `cc.reply.turn` | `<房间名>-speaker`（`app/playsync.py` 的 `publish_reply_turn`，`discord_voice_sidecar._play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）；`skip` ＝ 这段不播了（用户跳过、或手动暂停着发了新消息，12-14 22:49 加）：App 撤掉「待播」、本地放着 / 停着的就是它就停掉，整段音频还在可重播。另可带 `"paused": true` ＝ 用户暂停着，这段装好先停在 0 秒。老 App 不认 `skip` / `paused`，忽略。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
+| `cc.reply.turn` | `<房间名>-speaker`（`app/playsync.py` 的 `publish_reply_turn`，`playback/speak_queue.py` 的 `_play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）；`skip` ＝ 这段不播了（用户跳过、或手动暂停着发了新消息，12-14 22:49 加）：App 撤掉「待播」、本地放着 / 停着的就是它就停掉，整段音频还在可重播。另可带 `"paused": true` ＝ 用户暂停着，这段装好先停在 0 秒。老 App 不认 `skip` / `paused`，忽略。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
 | `cc.playback.state` | `<房间名>-speaker`（`app/playsync.py` 的 `publish_play_state`，`playstate.STATE` 每变一次发一次；有 App 进房间、bot 连上房间时各补发一次；reliable，发给所有人） | 客户端（`CCPlaySyncDriver` → `CCPlaySync`） | **服务端播放状态，所有设备跟它走**（2026-12-15，Chris 11:10，设计见 `docs/voice-playback-state.md`）：`{"v":1, "ver", "now", "fid", "seq", "st":"playing"\|"paused"\|"idle", "pos", "at", "dur"\|null, "mode":"local"\|"live"\|"", "hold", "q":[fid…≤20], "queued", "pause_by":""\|"ptt"\|"manual", "shelved":{fid: 停的秒数}, "op"}`（`pause_by`/`shelved` 2026-12-22 加，`op` 2026-12-27 加，老 App 忽略）。**`op` ＝ 这次变化是谁触发的**：`start` `pause` `resume` `seek` `end` `hold` `pause_by` `shelve` `unshelve` `queue` 是显式操作；`reanchor`（直播段播放器真实位置跟钟差 ≥0.5s 重新对表）和 `dur`（直播段合成完定总长）是服务端自己对表。App 放本地缓存文件时只跟显式操作，`reanchor`/`dur` 不拉本地播放头。位置 ＝ `pos` ＋（服务端现在 − `at`）（在放时），`now` / `at` 是服务端毫秒时间；`ver` 只增不减（起点是启动时的毫秒时间），只收更大的。`mode=local` ＝ 每台 App 播本地文件（服务端这一路不推流），`live` ＝ 听服务端直播流。老 App 不认，忽略 |
 | `cc.line.state` | `<房间名>-speaker`（`app/reply_text.py` 的 `publish_line_state`，状态变了时，reliable，发给所有 App） | 客户端（新聊天页 `CCChatFeed`） | `{"v":1, "id", "state", "trev"}`：App 一行的状态——`queued`（收下 1 秒还没开跑）/ `submitted`（交给 bot）/ `cancelled`（排队时被取消）/ **`received`（`cc.line.resubmit` 把已取消的改回，2027-01-02 对拍时补记：以前这里漏了，App 的枚举要收它）**。按 `trev` 判新旧；老 App 没有这个 topic 的处理器，直接丢（12-17 加） |
-| `cc.reply.stop` | `<房间名>-speaker`（`app/playsync.py` 的 `publish_reply_stop`，打断 / 「停」时，`discord_voice_sidecar._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
+| `cc.reply.stop` | `<房间名>-speaker`（`app/playsync.py` 的 `publish_reply_stop`，打断 / 「停」时，`speak_queue._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 | `cc.file.ack` | `<房间名>-speaker`（`AppChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |
 | `cc.line.atts` | `<房间名>-speaker`（`app_files.publish_atts_line`，紧挨在对应那条 `lk.transcription` **之前**发，reliable；发给在线 App —— `cca-` 那行不回给发送方） | 客户端 | 一行聊天带的附件：`{"v":1, "id":<段 id>, "atts":[{id, kind, name, mime, size, w?, h?, cap?}]}`。**没有服务器路径**；`kind` ＝ `image` / `file`；`w` / `h` 只有图片有；`cap` 是 bot `<send-file caption=…>` 的说明。之后每张图的缩略图走字节流 `cc.file`（`variant=thumb`）。9 个附件约 2 KB，单包放得下（2026-12-14 加） |
@@ -255,7 +255,7 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
   部署顺序：先重启语音助手关掉它那边，再重启 bot。
 
 ⚠️ **2026-12-14 起：文字不等语音。** 回复文字在播放器**收下**那一段的那一刻就发
-（`discord_voice_sidecar.stream_speak_text` → `_publish_reply_text_now`），声音照旧单 consumer 串行排队念。
+（`playback/speak_queue.py` 的 `stream_speak_text` → `_publish_reply_text_now`），声音照旧单 consumer 串行排队念。
 原来是 `_do_speak` 轮到它开播时才发 —— 12-14 15:30:31（HKT）那段第 2 批 Gemini TTS 连回 0 字节、Qwen3 兜底
 120 秒连不上，一段卡了 258 秒，后面五轮回复的文字在队里压了 4 分多钟，App 里一条都没有
 （Chris：「声音归声音，文字归文字，不能因为还没轮到它发声，就连文字也不推」）。
@@ -383,7 +383,7 @@ App 照常落盘、播放。合成不全什么都不发，App 等超时后仍是
 | kind | 服务端从哪取 | 保留 |
 |---|---|---|
 | `voice` | App 按住说话的原件：`_voice_to_bot` 转写成功后按 clip id 存 `~/.closecrab/app-voice/<房间>/<clip id>.<后缀>`（**文件名就是索引**；不带 clip id 的老版 App 不存） | **30 天且最多 2000 段，另加总量 1 GiB 封顶**（谁先到按谁删最旧的，每存一段裁一次）。估算：64 kbps AAC ≈ 8 KB/s，一句 10 秒 ≈ 80 KB，2000 段 ≈ 160 MB；最坏每段 120 秒 ≈ 1 MB 时撞 1 GiB 那条 |
-| `reply` | 播放器重播缓存 `/tmp/jarvis-tts-buf/<fid>.pcm`，取时现编 ALAC m4a | 跟重播缓存走：**7 天**（`discord_voice_sidecar._maybe_gc_buf`），`/tmp` 重启也会清 |
+| `reply` | 播放器重播缓存 `/tmp/jarvis-tts-buf/<fid>.pcm`，取时现编 ALAC m4a | 跟重播缓存走：**7 天**（`playback/replay_buf.py` 的 `_maybe_gc_buf_dir`），`/tmp` 重启也会清 |
 
 - 跟 `~/voice-regression/audio` 的 STT 复盘语料（只留 20 段、按序号命名）是两回事，互不影响。
 - 不鉴权（同 `cc.playback.*`）；音频只发给调用方一个人。
@@ -616,7 +616,7 @@ App 对接细节、怎么从历史行重建卡片、假数据见 [`a2ui-app-hand
     - **文本流 topic `cc.ui` 的消息 `attributes`**（每张卡自带，非 LiveKit 参与者属性；老 App 忽略）同步附带 `cc.log`、`cc.fid`、`cc.stage_idx`、`cc.stage_total`，且 `app_ui.publish_card` 把 `log=deck` 记进卡片影子行。
     - 客户端（`agent-starter-swift` 的 `VoiceAgent/CloseCrab/CCAttachViews.swift` 升级动态画板）直接以 `cc.playback.state.fid` 为单一真相源投影当前幻灯片（`slide = deck.byFid(state.fid)`），无需独立翻页信号即实现 iPhone / Mac 多端音画同步；切下一节调 `cc.playback.skip {fid, scope:"section"}`，历史回看连播调 `cc.playback.replay {fid, queue:[...]}`。
   - 代码：`closecrab/ui/card_timing.py`（`Chain`：按顺序放步骤）、`BotCore._speak_segments`、
-    `discord_voice_sidecar._finish_cards`（每段结束都调；跳过时把同一条回复后面还在队列里的段标成跳过）。
+    `speak_queue._finish_cards`（每段结束都调；跳过时把同一条回复后面还在队列里的段标成跳过）。
 - **一张卡的生命周期**：记行、推 `cc.ui`（`open` / `pending`）→ 用户在任一台设备提交 → `cc.ui.action` → 服务端校验 →
   **改同一行**（`ui.state` / `ui.msgs` 换成只读一行结论，新 `seq` ＋ `trev`，`oseq` 不变）、推 `cc.ui` 给所有 App
   （另一台设备同步变只读）→ 那句人话作为用户的一行（`cca-` 前缀，影子 side=user）用 `lk.transcription` 发给所有 App →

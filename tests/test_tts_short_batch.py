@@ -36,32 +36,30 @@ import pytest  # noqa: E402
 from closecrab.app import history_audio as A  # noqa: E402
 from closecrab.playback import tts_pipeline as T  # noqa: E402
 from test_voice_tts_watchdog import BPC, gem, run  # noqa: E402,F401  （gem 是 fixture）
+from closecrab.playback import batching  # noqa: E402
+from closecrab.playback import replay_buf  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
+from closecrab.playback import synth  # noqa: E402
+from closecrab.speech import cloud_tts  # noqa: E402
 
 INCIDENT = ("[thinking] 能起。exos 上也挂 64 片常驻吗？两边一起的话，exos 现在就挂 64 片常驻跑积压，"
             "NAP 照样订 6 小时保底，哪边先跑完撤另一边。只等 NAP 的话，exos 只跑小探针。")
 
 
-def _D():
-    from closecrab.voice import discord_voice_sidecar as D
-    return D
-
-
 # ── 1. 分批 ──────────────────────────────────────────────────────────────
 
 def test_speakable_len_ignores_tags_punct_space():
-    D = _D()
-    assert D._speakable_len("[thinking] 能起。") == 2
-    assert D._speakable_len("[casually] 好，以后都按 K") == 6
-    assert D._speakable_len("exos 64 片") == 7
-    assert D._speakable_len("……）") == 0
+    assert batching._speakable_len("[thinking] 能起。") == 2
+    assert batching._speakable_len("[casually] 好，以后都按 K") == 6
+    assert batching._speakable_len("exos 64 片") == 7
+    assert batching._speakable_len("……）") == 0
 
 
 def test_incident_first_batch_is_merged():
-    D = _D()
-    batches = D._plan_tts_batches(INCIDENT)
+    batches = batching._plan_tts_batches(INCIDENT)
     assert "".join(batches) == INCIDENT, "拼起来一个字不丢"
     assert batches[0].startswith("[thinking] 能起。exos 上也挂"), batches[0]
-    assert D._speakable_len(batches[0]) >= D._MIN_SOLO_SPEAKABLE
+    assert batching._speakable_len(batches[0]) >= batching._MIN_SOLO_SPEAKABLE
 
 
 @pytest.mark.parametrize("text", [
@@ -72,17 +70,15 @@ def test_incident_first_batch_is_merged():
     "第一句已经足够长了能单独成批没有问题。）",
 ])
 def test_every_batch_has_enough_speakable_chars(text):
-    D = _D()
-    batches = D._plan_tts_batches(text)
+    batches = batching._plan_tts_batches(text)
     assert "".join(batches) == text
     if len(batches) > 1:
-        short = [b for b in batches if D._speakable_len(b) < D._MIN_SOLO_SPEAKABLE]
+        short = [b for b in batches if batching._speakable_len(b) < batching._MIN_SOLO_SPEAKABLE]
         assert short == [], f"还有太短的批：{short}"
 
 
 def test_single_short_reply_still_one_batch():
-    D = _D()
-    assert D._plan_tts_batches("[thinking] 好。") == ["[thinking] 好。"]
+    assert batching._plan_tts_batches("[thinking] 好。") == ["[thinking] 好。"]
 
 
 # ── 2. 合成：短批 0 字节并到下一批，不原样重试 ─────────────────────────────
@@ -99,9 +95,9 @@ def _dead_exact(fake, texts):
     fake.aio.models.generate_content_stream = gen
 
 
-def _synth(D, text):
+def _synth(text):
     async def go():
-        p = T.SynthPipeline(D._synth_job_stream, stall_s=20 * 0.01)
+        p = T.SynthPipeline(speak_queue._synth_job_stream, stall_s=20 * 0.01)
         j = p.submit(T.SynthJob("sb1", text, 1))
         await j.wait()
         return j
@@ -114,11 +110,10 @@ def _no_identical_retry(calls):
 
 
 def test_first_batch_empty_merges_into_next(gem):
-    D = gem.D
     text = "这是第一句刚好够十二个字了。" + "第二句是一段比较长的普通文字内容用来凑数。" * 3
-    first = D._plan_tts_batches(text)[0]
+    first = batching._plan_tts_batches(text)[0]
     _dead_exact(gem.fake, {first})
-    j = _synth(D, text)
+    j = _synth(text)
     assert j.complete, (j.state, j.reason, j.missing_text)
     assert gem.fake.calls.count(first) == 1, "回 0 字节的那批只调了一次（不原样重试）"
     assert any(c.startswith(first) and len(c) > len(first) for c in gem.fake.calls), "并上下一批重合成了"
@@ -127,47 +122,44 @@ def test_first_batch_empty_merges_into_next(gem):
 
 
 def test_prefetched_batch_empty_merges_into_next(gem):
-    D = gem.D
     text = ("第一句是足够长的开头可以单独成批。" + "第二句短但够十二个字吧。"
             + "后面是比较长的普通文字内容用来凑够字数让它分成好几批。" * 6)
-    batches = D._plan_tts_batches(text)
+    batches = batching._plan_tts_batches(text)
     assert len(batches) >= 3
     _dead_exact(gem.fake, {batches[1]})
-    j = _synth(D, text)
+    j = _synth(text)
     assert j.complete, (j.state, j.reason)
     assert gem.fake.calls.count(batches[1]) == 1
     assert _no_identical_retry(gem.fake.calls), gem.fake.calls
 
 
 def test_last_batch_empty_retries_without_tag_then_ok(gem):
-    D = gem.D
     text = "[thinking] 能起。"
     _dead_exact(gem.fake, {text})
-    j = _synth(D, text)
+    j = _synth(text)
     assert j.complete, (j.state, j.reason)
     assert gem.fake.calls.count(text) == 1 and "能起。" in gem.fake.calls, gem.fake.calls
 
 
 def test_dead_everywhere_falls_back_to_cloud_tts(gem, monkeypatch):
-    D = gem.D
     gem.fake.dead("能起")
     used = []
 
     async def cloud(text):
         used.append(text)
         yield b"\x07" * 9600
-    monkeypatch.setattr(D, "_cloud_tts_stream", cloud)
-    j = _synth(D, "[thinking] 能起。")
+    monkeypatch.setattr(cloud_tts, "_cloud_tts_stream", cloud)
+    j = _synth("[thinking] 能起。")
     assert j.complete and used == ["[thinking] 能起。"]
     assert _no_identical_retry(gem.fake.calls), gem.fake.calls
 
 
 def test_qwen3_backend_gone():
-    D = _D()
-    assert D._resolve_tts_backend("qwen3") == "gemini"
-    assert D._resolve_tts_backend("cloud_tts") == "cloud_tts"
-    assert not hasattr(D, "_qwen3_tts_stream")
-    for p in ("closecrab.voice.discord_voice_sidecar",):
+    assert cloud_tts._resolve_tts_backend("qwen3") == "gemini"
+    assert cloud_tts._resolve_tts_backend("cloud_tts") == "cloud_tts"
+    for m in (speak_queue, synth, cloud_tts):
+        assert not hasattr(m, "_qwen3_tts_stream"), m.__name__
+    for p in ("closecrab.playback.speak_queue", "closecrab.playback.synth", "closecrab.speech.cloud_tts"):
         src = source_of(p)
         assert "QWEN3_TTS" not in src and ":8091" not in src and "_qwen3_tts_stream" not in src, p
 
@@ -182,8 +174,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "VOICE_ROOT", str(tmp_path / "voice"))
     monkeypatch.setattr(A, "REPLY_BUF_DIR", str(tmp_path / "buf"))
     monkeypatch.setattr(A, "UNSYNTH_DIR", str(tmp_path / "unsynth"))
-    D = _D()
-    monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path / "buf"))
+    monkeypatch.setattr(replay_buf, "_BUF_DIR", str(tmp_path / "buf"))
     from closecrab.app import reply_audio
     monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: b"\x00\x00\x00\x20ftypM4A " + open(p, "rb").read()[:64])
     A._regen_inflight.clear()
@@ -267,13 +258,12 @@ def test_voice_kind_never_not_synthesized(store):
 
 
 def test_sidecar_drop_partial_records_and_write_clears(store):
-    D = _D()
     os.makedirs(store / "buf", exist_ok=True)
     (store / "buf" / "fp1.pcm").write_bytes(b"\x01" * 100)
-    D._drop_partial_buf_file("fp1", "补不全", "[thinking] 能起。")
+    speak_queue._drop_partial_buf_file("fp1", "补不全", "[thinking] 能起。")
     assert not (store / "buf" / "fp1.pcm").exists()
     assert A.unsynthesized("fp1")["text"] == "[thinking] 能起。"
-    D._write_buf_file("fp1", b"\x02" * 400)
+    replay_buf._write_buf_file("fp1", b"\x02" * 400)
     assert A.unsynthesized("fp1") is None, "有完整音频了就不再是「没合成」"
 
 

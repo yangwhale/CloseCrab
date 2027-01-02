@@ -25,6 +25,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 import pytest  # noqa: E402
 
 from closecrab.playback import playstate as PS  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
 
 SEC = 48000 * 2 * 2
 FRAME_S = 0.004
@@ -144,7 +145,8 @@ def test_choose_mode(apps, got, sync, complete, avatar, want):
 
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
-    from closecrab.voice import discord_voice_sidecar as D
+    from closecrab.playback import replay_buf
+    from closecrab.playback import speak_queue
     from closecrab.app import playsync
     from closecrab.app import reply_audio
     from closecrab.livekit import identity as lk_identity
@@ -161,24 +163,24 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(P, "_player", player)
     monkeypatch.setattr(P, "_hold_next", False)
     monkeypatch.setattr(P, "outlets", lambda: {"livekit": not P._livekit_suppressed})
-    monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path))
-    monkeypatch.setattr(D, "_maybe_gc_buf_dir", lambda: None)
-    monkeypatch.setattr(D, "_maybe_gc_tts_cache", lambda: None)
-    monkeypatch.setattr(D, "_pipeline", None)
-    monkeypatch.setattr(D, "_pipeline_loop", None)
-    monkeypatch.setattr(D, "_skip_fids", {})
-    monkeypatch.setattr(D, "_current_reply_fid", "")
-    monkeypatch.setattr(D, "_drop_before", None)
-    monkeypatch.setattr(D, "_reply_in_flight", False)
-    monkeypatch.setattr(D, "_tts_interrupted", False)
+    monkeypatch.setattr(replay_buf, "_BUF_DIR", str(tmp_path))
+    monkeypatch.setattr(replay_buf, "_maybe_gc_buf_dir", lambda: None)
+    monkeypatch.setattr(replay_buf, "_maybe_gc_tts_cache", lambda: None)
+    monkeypatch.setattr(speak_queue, "_pipeline", None)
+    monkeypatch.setattr(speak_queue, "_pipeline_loop", None)
+    monkeypatch.setattr(speak_queue, "_skip_fids", {})
+    monkeypatch.setattr(speak_queue, "_current_reply_fid", "")
+    monkeypatch.setattr(speak_queue, "_drop_before", None)
+    monkeypatch.setattr(speak_queue, "_reply_in_flight", False)
+    monkeypatch.setattr(speak_queue, "_tts_interrupted", False)
 
     secs = {}
 
     async def fake_tts(text, backend=""):
         await asyncio.sleep(0.01)
         yield b"\x01" * int(secs.get(text, 3) * SEC)
-    monkeypatch.setattr(D, "_tts_pcm_stream", fake_tts)
-    monkeypatch.setattr(D, "_synth_job_stream", lambda job: fake_tts(job.text))
+    monkeypatch.setattr(speak_queue, "_tts_pcm_stream", fake_tts)
+    monkeypatch.setattr(speak_queue, "_synth_job_stream", lambda job: fake_tts(job.text))
 
     monkeypatch.setattr(playsync, "publish_reply_turn",
                         lambda fid, seq, mode, paused=False: ev.append(("turn", fid, mode)))
@@ -193,7 +195,7 @@ def rig(monkeypatch, tmp_path):
     playsync._sync_apps.clear()
     monkeypatch.setattr(PS.STATE, "listener", states.append)
 
-    yield types.SimpleNamespace(D=D, M=playsync, P=P, player=player, ev=ev, states=states, secs=secs,
+    yield types.SimpleNamespace(M=playsync, P=P, player=player, ev=ev, states=states, secs=secs,
                                 apps=apps, tmp=tmp_path)
     player.close()
     playsync.forget_reply_acks()
@@ -206,10 +208,9 @@ class Run:
         self.task = None
 
     async def __aenter__(self):
-        D = self.r.D
-        D._speak_queue = asyncio.Queue()
-        D._sidecar_loop = asyncio.get_running_loop()
-        self.task = asyncio.create_task(D._speak_consumer())
+        speak_queue._speak_queue = asyncio.Queue()
+        speak_queue._voice_loop = asyncio.get_running_loop()
+        self.task = asyncio.create_task(speak_queue._speak_consumer())
         return self
 
     async def __aexit__(self, *exc):
@@ -218,12 +219,12 @@ class Run:
                 break
             self.task.cancel()
             await asyncio.sleep(0.01)
-        self.r.D._speak_queue = None
-        self.r.D._sidecar_loop = None
+        speak_queue._speak_queue = None
+        speak_queue._voice_loop = None
 
     async def say(self, fid, secs=3):
         self.r.secs[fid] = secs
-        await self.r.D._enqueue_speak(fid, fid)
+        await speak_queue._enqueue_speak(fid, fid)
 
     async def until(self, cond, timeout=5.0, what=""):
         t0 = time.monotonic()
@@ -259,7 +260,7 @@ def test_chris_mac_replays_old_reply_phone_has_file_plays_local(rig):
 
     async def go():
         async with Run(rig) as R:
-            assert rig.D.request_replay("OLD") is True, "Mac 点重播（任何设备的 RPC 都进这里）"
+            assert speak_queue.request_replay("OLD") is True, "Mac 点重播（任何设备的 RPC 都进这里）"
             await R.until(lambda: _last(rig).get("fid") == "OLD" and _last(rig).get("st") == "playing",
                           what="状态换成 OLD 在放")
             s = _last(rig)
@@ -289,7 +290,7 @@ def test_chris_mac_replays_old_reply_phone_without_file_hears_live(rig):
 
     async def go():
         async with Run(rig) as R:
-            assert rig.D.request_replay("OLD")
+            assert speak_queue.request_replay("OLD")
             await R.until(lambda: _last(rig).get("fid") == "OLD", what="状态换成 OLD")
             assert _last(rig)["mode"] == "live"
             await R.until(lambda: sum(fed) > SEC // 2, what="直播流推出去了")
@@ -313,7 +314,7 @@ def test_old_app_in_room_forces_live_for_everyone(rig):
 
     async def go():
         async with Run(rig) as R:
-            rig.D.request_replay("OLD")
+            speak_queue.request_replay("OLD")
             await R.until(lambda: _last(rig).get("fid") == "OLD", what="状态换成 OLD")
             return _last(rig)["mode"]
     assert asyncio.run(go()) == "live"
@@ -329,7 +330,7 @@ def test_replay_while_another_segment_plays_then_queue_continues(rig):
             await R.say("B", 1)
             await R.until(lambda: PS.STATE.current()[:2] == ("A", "playing"), what="A 开播")
             assert _last(rig)["q"] == ["B"], "队列也在状态里"
-            assert rig.D.request_replay("OLD")
+            assert speak_queue.request_replay("OLD")
             await R.until(lambda: PS.STATE.current()[0] == "OLD", what="OLD 顶上")
             await R.until(lambda: PS.STATE.current()[0] == "B", timeout=6, what="OLD 放完接着放 B")
             return [s["fid"] for s in rig.states if s["st"] == "playing"]
@@ -347,7 +348,7 @@ def test_replay_current_segment_rewinds_to_zero(rig):
             await asyncio.sleep(0.4)
             rig.P.pause()
             assert PS.STATE.position() > 0.5
-            assert rig.D.request_replay("A")
+            assert speak_queue.request_replay("A")
             return PS.STATE.snapshot()
     s = asyncio.run(go())
     assert s["fid"] == "A" and s["st"] == "playing" and s["pos"] < 0.3
@@ -356,7 +357,7 @@ def test_replay_current_segment_rewinds_to_zero(rig):
 def test_replay_unknown_segment_refused(rig):
     async def go():
         async with Run(rig):
-            return rig.D.request_replay("GONE")
+            return speak_queue.request_replay("GONE")
     assert asyncio.run(go()) is False, "服务端没缓存、App 也没全有：回 False（App 退回 cc.audio 取回来自己放）"
 
 
@@ -374,7 +375,7 @@ def test_local_segment_pause_seek_by_state_and_clock_end(rig):
             await R.until(lambda: ("push", "A") in rig.ev, what="合成完推 App")
             for a in rig.apps:
                 rig.M.note_reply_got("A", a)
-            R.task = asyncio.create_task(rig.D._speak_consumer())
+            R.task = asyncio.create_task(speak_queue._speak_consumer())
             await R.until(lambda: PS.STATE.current()[:3] == ("A", "playing", "local"), what="A local")
             await asyncio.sleep(0.3)
             assert rig.P.seek_seconds(-10), "按秒挪：状态夹到 0"

@@ -315,7 +315,7 @@ class TurnMixin:
             # 语音通话那条路早就有 barge-in（`livekit_io.py` 里 CloseCrabLLM
             # flush 时调），但飞书语音消息走的是 STT → BotCore 这条，一路上没有
             # 任何地方碰得到 TTS 队列。而队列里的 reply 是**永不过期**的
-            # （`discord_voice_sidecar.py` 里 `is_reply` 那个判断），于是上一轮
+            # （`playback/speak_queue.py` 里 `is_reply` 那个判断），于是上一轮
             # 的回复会一直排着，等这一轮说完才轮到它播 —— 听感就是「永远慢一拍」。
             # 只对真人私聊触发：群里别人说话不该掐掉正在念给本人听的内容。
             #

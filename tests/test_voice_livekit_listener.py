@@ -14,6 +14,8 @@ import sys
 import types
 import unittest
 from unittest import mock
+import asyncio
+from closecrab.playback import speak_queue  # noqa: E402
 
 
 # ── 造一个够用的假 livekit.rtc ────────────────────────────────────────
@@ -130,22 +132,22 @@ class TestStreamSpeakGate(unittest.TestCase):
         self._patch = _install_fake_livekit()
         self._patch.start()
         self.addCleanup(self._patch.stop)
-        from closecrab.voice import discord_voice_sidecar as dvs
-        self.dvs = dvs
+        from closecrab.playback import speak_queue
+        self.sq = speak_queue
         # 语音线程那两个前置条件先满足，免得测出来的 False 其实来自别处。
         loop = mock.Mock()
         loop.is_closed.return_value = False
-        for name, val in (("_sidecar_loop", loop),
+        for name, val in (("_voice_loop", loop),
                           ("_speak_queue", mock.Mock())):
-            self.addCleanup(setattr, dvs, name, getattr(dvs, name))
-            setattr(dvs, name, val)
+            self.addCleanup(setattr, speak_queue, name, getattr(speak_queue, name))
+            setattr(speak_queue, name, val)
 
     def _run(self, *, livekit):
         from closecrab.livekit import room as lk_room
         with mock.patch.object(lk_room, "is_connected", return_value=livekit), \
-             mock.patch.object(self.dvs.asyncio, "run_coroutine_threadsafe") as sched, \
-             mock.patch.object(self.dvs, "_notify_feishu_voice_card"):
-            ok = self.dvs.stream_speak_text("念一句", fid="abc")
+             mock.patch.object(asyncio, "run_coroutine_threadsafe") as sched, \
+             mock.patch.object(speak_queue, "_notify_feishu_voice_card"):
+            ok = speak_queue.stream_speak_text("念一句", fid="abc")
         return ok, sched.call_count
 
     def test_no_outlet_is_rejected(self):
@@ -165,14 +167,14 @@ class TestStreamSpeakGate(unittest.TestCase):
 
     def test_no_discord_client_needed(self):
         """Discord 语音归档：模块里不该再有 Discord 客户端 / 连接判断。"""
-        self.assertFalse(hasattr(self.dvs, "is_voice_connected"))
-        self.assertFalse(hasattr(self.dvs, "_sidecar_bot"))
+        self.assertFalse(hasattr(self.sq, "is_voice_connected"))
+        self.assertFalse(hasattr(self.sq, "_sidecar_bot"))
 
     def test_empty_text_is_rejected(self):
         from closecrab.livekit import room as lk_room
         with mock.patch.object(lk_room, "is_connected", return_value=True), \
-             mock.patch.object(self.dvs.asyncio, "run_coroutine_threadsafe") as sched:
-            self.assertFalse(self.dvs.stream_speak_text("   "))
+             mock.patch.object(asyncio, "run_coroutine_threadsafe") as sched:
+            self.assertFalse(speak_queue.stream_speak_text("   "))
             self.assertEqual(sched.call_count, 0)
 
 

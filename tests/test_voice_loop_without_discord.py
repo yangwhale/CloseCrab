@@ -24,7 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: E402
 
-from closecrab.voice import discord_voice_sidecar as dvs  # noqa: E402
+from closecrab.playback import replay_buf  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
+from closecrab.playback import synth  # noqa: E402
 from closecrab.app import reply_audio  # noqa: E402
 from closecrab.app import reply_text  # noqa: E402
 from closecrab.livekit import room as lk_room  # noqa: E402
@@ -54,25 +56,25 @@ def _on_loop(fn, *a):
             fut.set_result(fn(*a))
         except Exception as e:  # pragma: no cover
             fut.set_exception(e)
-    dvs._sidecar_loop.call_soon_threadsafe(_call)
+    speak_queue._voice_loop.call_soon_threadsafe(_call)
     return fut.result(timeout=5)
 
 
 def _qsize():
-    return _on_loop(lambda: dvs._speak_queue.qsize())
+    return _on_loop(lambda: speak_queue._speak_queue.qsize())
 
 
 def _queue_items():
-    return _on_loop(lambda: [(i.text, i.is_reply) for i in dvs._speak_queue._queue])
+    return _on_loop(lambda: [(i.text, i.is_reply) for i in speak_queue._speak_queue._queue])
 
 
 @pytest.fixture(scope="module")
 def voice_loop():
     """起一次真的语音线程（不带 IPC，免得在 /tmp 留 socket）。"""
-    assert not hasattr(dvs, "_sidecar_bot"), "Discord 语音已归档"
-    th = dvs.start_voice_loop("")
+    assert not hasattr(speak_queue, "_sidecar_bot"), "Discord 语音已归档"
+    th = speak_queue.start_voice_loop("")
     assert th is not None and th.is_alive()
-    assert dvs.is_voice_loop_running()
+    assert speak_queue.is_voice_loop_running()
     return th
 
 
@@ -87,8 +89,8 @@ def lk(monkeypatch, voice_loop):
     monkeypatch.setattr(reply_audio, "publish_reply_audio", lambda fid, path: None)
     yield got
     # 收尾：清队列、停播，别把状态留给下一条
-    dvs.barge_in("test-teardown")
-    _wait(lambda: _qsize() == 0 and dvs._current_speak_task is None, timeout=5)
+    speak_queue.barge_in("test-teardown")
+    _wait(lambda: _qsize() == 0 and speak_queue._current_speak_task is None, timeout=5)
 
 
 # ── 1. LiveKit 出声 ───────────────────────────────────────────────────────
@@ -102,11 +104,11 @@ def test_livekit_receives_pcm(lk, monkeypatch):
             await asyncio.sleep(0)
             yield tone
 
-    monkeypatch.setattr(dvs, "_gemini_tts_stream", fake_tts)
+    monkeypatch.setattr(synth, "_gemini_tts_stream", fake_tts)
 
     fid = "t" + uuid.uuid4().hex[:12]
     try:
-        ok = dvs.stream_speak_text("[calm] LiveKit 要出声", fid=fid, backend="gemini")
+        ok = speak_queue.stream_speak_text("[calm] LiveKit 要出声", fid=fid, backend="gemini")
         assert ok is True, "LiveKit 在线时 stream_speak_text 必须收下"
         # 播放器按 20ms 一帧往外推，等 LiveKit 收齐
         assert _wait(lambda: sum(len(b) for b in lk) >= nframes * FRAME, timeout=10), \
@@ -114,10 +116,10 @@ def test_livekit_receives_pcm(lk, monkeypatch):
         # 收到的就是 TTS 出来的那段音频（LiveKit 不补静音）
         assert b"".join(lk)[: nframes * FRAME] == tone * nframes
         # 正式回复要落盘（重播 / 推 App 用）
-        assert _wait(lambda: os.path.exists(dvs._buf_path(fid)), timeout=5)
+        assert _wait(lambda: os.path.exists(replay_buf._buf_path(fid)), timeout=5)
     finally:
         try:
-            os.unlink(dvs._buf_path(fid))
+            os.unlink(replay_buf._buf_path(fid))
         except OSError:
             pass
 
@@ -125,21 +127,21 @@ def test_livekit_receives_pcm(lk, monkeypatch):
 def test_no_outlet_still_rejected(voice_loop, monkeypatch):
     """反例：语音线程活着，但一个出口都没有 —— 照旧不收（闸门没被放成恒真）。"""
     monkeypatch.setattr(lk_room, "is_connected", lambda: False)
-    assert dvs.stream_speak_text("没人听", fid="x1") is False
+    assert speak_queue.stream_speak_text("没人听", fid="x1") is False
 
 
 def test_gate_rejects_without_loop(voice_loop, monkeypatch):
     """闸门看的是语音线程的循环。循环没了就拒。"""
     monkeypatch.setattr(lk_room, "is_connected", lambda: True)
-    monkeypatch.setattr(dvs, "_sidecar_loop", None)
-    assert dvs.stream_speak_text("循环都没了", fid="x2") is False
+    monkeypatch.setattr(speak_queue, "_voice_loop", None)
+    assert speak_queue.stream_speak_text("循环都没了", fid="x2") is False
 
 
 # ── 2. 语音线程幂等 ──────────────────────────────────────────────────────
 
 def test_start_voice_loop_is_idempotent(voice_loop):
-    assert dvs.start_voice_loop("") is voice_loop
-    assert dvs.start_voice_loop("other") is voice_loop
+    assert speak_queue.start_voice_loop("") is voice_loop
+    assert speak_queue.start_voice_loop("other") is voice_loop
 
 
 # ── 3. 打断三档 ──────────────────────────────────────────────────────────
@@ -157,7 +159,7 @@ def blocking_speak(lk, monkeypatch):
             state["cancelled"].append(text)
             raise
 
-    monkeypatch.setattr(dvs, "_do_speak", fake_do_speak)
+    monkeypatch.setattr(speak_queue, "_do_speak", fake_do_speak)
     stops = []
     monkeypatch.setattr(playback, "stop", lambda: stops.append(1) or True)
     state["stops"] = stops
@@ -166,10 +168,10 @@ def blocking_speak(lk, monkeypatch):
 
 def test_interrupt_all_drops_queue_and_cancels(blocking_speak):
     st = blocking_speak
-    assert dvs.stream_speak_text("正在念的", fid="a1")
+    assert speak_queue.stream_speak_text("正在念的", fid="a1")
     assert _wait(lambda: st["started"] == ["正在念的"])
-    assert dvs.stream_speak_text("排着的一", fid="a2")
-    assert dvs.stream_speak_text("排着的二", fid="a3")
+    assert speak_queue.stream_speak_text("排着的一", fid="a2")
+    assert speak_queue.stream_speak_text("排着的二", fid="a3")
     assert _wait(lambda: _qsize() == 2)
 
     BotVoiceClient("t").interrupt("feishu:audio", queue="all")
@@ -181,10 +183,10 @@ def test_interrupt_all_drops_queue_and_cancels(blocking_speak):
 def test_interrupt_hints_keeps_replies(blocking_speak):
     st = blocking_speak
     # 在念一条提示音；后面排两条提示音（reply 一入队就会把 hint 清掉，所以分开测）
-    assert dvs.stream_speak_text("在念的提示", fid="")
+    assert speak_queue.stream_speak_text("在念的提示", fid="")
     assert _wait(lambda: st["started"] == ["在念的提示"])
-    assert dvs.stream_speak_text("提示一", fid="")
-    assert dvs.stream_speak_text("提示二", fid="")
+    assert speak_queue.stream_speak_text("提示一", fid="")
+    assert speak_queue.stream_speak_text("提示二", fid="")
     assert _wait(lambda: _qsize() == 2)
 
     BotVoiceClient("t").interrupt("voice-new-message", queue="hints")
@@ -193,7 +195,7 @@ def test_interrupt_hints_keeps_replies(blocking_speak):
     assert st["cancelled"] == [], "hints 档不 cancel consumer"
 
     # 正式回复排着时，hints 档不碰它
-    assert dvs.stream_speak_text("正式回复", fid="h-r1")
+    assert speak_queue.stream_speak_text("正式回复", fid="h-r1")
     assert _wait(lambda: _qsize() == 1)
     BotVoiceClient("t").interrupt("voice-new-message", queue="hints")
     time.sleep(0.1)
@@ -202,9 +204,9 @@ def test_interrupt_hints_keeps_replies(blocking_speak):
 
 def test_interrupt_keep_only_stops(blocking_speak):
     st = blocking_speak
-    assert dvs.stream_speak_text("在念的", fid="k1")
+    assert speak_queue.stream_speak_text("在念的", fid="k1")
     assert _wait(lambda: st["started"] == ["在念的"])
-    assert dvs.stream_speak_text("排着的", fid="k2")
+    assert speak_queue.stream_speak_text("排着的", fid="k2")
     assert _wait(lambda: _qsize() == 1)
 
     BotVoiceClient("t").interrupt("stop", queue="keep")

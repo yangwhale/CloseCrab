@@ -32,7 +32,7 @@ os.environ.pop("STT_AB_DEBUG", None)
 
 import pytest  # noqa: E402
 
-from closecrab.voice import discord_voice_sidecar as D  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
 from closecrab.app import chat_shadow as app_chat_shadow  # noqa: E402
 from closecrab.app import reply_text  # noqa: E402
 from closecrab.livekit import room as lk_room  # noqa: E402
@@ -48,9 +48,9 @@ def sidecar(monkeypatch):
     th = threading.Thread(target=loop.run_forever, daemon=True)
     th.start()
     q = asyncio.run_coroutine_threadsafe(_make_queue(), loop).result(2)
-    monkeypatch.setattr(D, "_sidecar_loop", loop)
-    monkeypatch.setattr(D, "_speak_queue", q)
-    monkeypatch.setattr(D, "_feishu_ref", None)
+    monkeypatch.setattr(speak_queue, "_voice_loop", loop)
+    monkeypatch.setattr(speak_queue, "_speak_queue", q)
+    monkeypatch.setattr(speak_queue, "_feishu_ref", None)
     monkeypatch.setattr(lk_room, "is_connected", lambda: True)
     got = []
     monkeypatch.setattr(reply_text, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid, kw)))
@@ -74,9 +74,9 @@ async def _q_size(q):
 
 def test_reply_text_published_on_accept_even_if_queue_is_stuck(sidecar):
     # 三轮回复连着来，队列一条都没消费（前面那段 TTS 卡着）
-    assert D.stream_speak_text("[casually] 又派了三个", fid="f1", turn_log="LOG1") is True
-    assert D.stream_speak_text("[casually] 刚才那条", fid="f2", turn_log="LOG2") is True
-    assert D.stream_speak_text("[casually] 子助手一跑完了", fid="f3", turn_log="") is True
+    assert speak_queue.stream_speak_text("[casually] 又派了三个", fid="f1", turn_log="LOG1") is True
+    assert speak_queue.stream_speak_text("[casually] 刚才那条", fid="f2", turn_log="LOG2") is True
+    assert speak_queue.stream_speak_text("[casually] 子助手一跑完了", fid="f3", turn_log="") is True
     # 文字是**同步**发出去的 —— 返回时就已经在了，不靠消费者
     assert [(t, f) for t, f, _ in sidecar.got] == [
         ("[casually] 又派了三个", "f1"), ("[casually] 刚才那条", "f2"), ("[casually] 子助手一跑完了", "f3")]
@@ -88,35 +88,35 @@ def test_reply_text_published_on_accept_even_if_queue_is_stuck(sidecar):
 
 
 def test_hint_without_fid_does_not_publish_text(sidecar, monkeypatch):
-    monkeypatch.setattr(D, "hint_allowed", lambda: (True, ""))
-    assert D.stream_speak_text("[casually] 我看看") is True
+    monkeypatch.setattr(speak_queue, "hint_allowed", lambda: (True, ""))
+    assert speak_queue.stream_speak_text("[casually] 我看看") is True
     assert sidecar.got == []
 
 
 def test_not_accepted_does_not_publish_text(sidecar, monkeypatch):
     """一个出口都不在：返回 False，文字交给 BotCore.finish_reply 走 ccm- 那条路，这里不发（否则两遍）。"""
     monkeypatch.setattr(lk_room, "is_connected", lambda: False)
-    assert D.stream_speak_text("[casually] 好", fid="f9", turn_log="L") is False
+    assert speak_queue.stream_speak_text("[casually] 好", fid="f9", turn_log="L") is False
     assert sidecar.got == []
 
 
 def test_feishu_card_failure_still_counts_as_accepted(sidecar, monkeypatch):
     """入队、文字都发了之后飞书进度卡片挂不上：仍返回 True —— 返回 False 调用方会再补发一遍文字。"""
-    monkeypatch.setattr(D, "_feishu_ref", object())
-    monkeypatch.setattr(D, "_feishu_loop", sidecar.loop)
-    monkeypatch.setattr(D, "_feishu_chat_id", "oc_x")
+    monkeypatch.setattr(speak_queue, "_feishu_ref", object())
+    monkeypatch.setattr(speak_queue, "_feishu_loop", sidecar.loop)
+    monkeypatch.setattr(speak_queue, "_feishu_chat_id", "oc_x")
 
     def boom(fid):
         raise RuntimeError("card")
-    monkeypatch.setattr(D, "_notify_feishu_voice_card", boom)
-    assert D.stream_speak_text("[casually] 好", fid="f8", turn_log="L") is True
+    monkeypatch.setattr(speak_queue, "_notify_feishu_voice_card", boom)
+    assert speak_queue.stream_speak_text("[casually] 好", fid="f8", turn_log="L") is True
     assert len(sidecar.got) == 1
 
 
 # ── 2. 开播时不再发 ───────────────────────────────────────────────────────
 
 def test_do_speak_no_longer_publishes_reply_text():
-    code = "\n".join(l.split("#", 1)[0] for l in inspect.getsource(D._do_speak).splitlines())
+    code = "\n".join(l.split("#", 1)[0] for l in inspect.getsource(speak_queue._do_speak).splitlines())
     assert "publish_reply_text" not in code
 
 

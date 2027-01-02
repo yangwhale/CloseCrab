@@ -25,6 +25,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
 from test_voice_pause_queue import Run, rig, run  # noqa: E402,F401  rig 是 fixture
+from closecrab.playback import replay_buf  # noqa: E402
+from closecrab.playback import speak_queue  # noqa: E402
+from closecrab.playback import synth  # noqa: E402
+from closecrab.speech import cloud_tts  # noqa: E402
 
 PTT = {"reason": "ptt"}
 MSG = "[channel: voice]\n[from: CloseCrab App · 按住说话]\n那换个话题，帮我看看日历"
@@ -35,7 +39,7 @@ def S(rig, monkeypatch):  # noqa: N802
     from closecrab.bot import voice_client as bvc
     from closecrab.playback import playstate
     playstate.STATE.reset()
-    monkeypatch.setattr(rig.D, "_sidecar_loop", None)
+    monkeypatch.setattr(speak_queue, "_voice_loop", None)
     rig.vc = bvc.BotVoiceClient("test")
     rig.st = playstate.STATE
     rig.ps = playstate
@@ -44,7 +48,7 @@ def S(rig, monkeypatch):  # noqa: N802
 
 
 async def _start(R, S, fid="A", secs=10):
-    S.D._sidecar_loop = asyncio.get_running_loop()        # 重播 / 继续搁置段走队列要它
+    speak_queue._voice_loop = asyncio.get_running_loop()        # 重播 / 继续搁置段走队列要它
     await R.say(fid, secs=secs)
     await R.until(lambda: R.now()[:2] == (fid, True), what=f"{fid} 开播")
     await asyncio.sleep(0.25)
@@ -107,7 +111,7 @@ def test_shelved_segment_replay_starts_from_zero(S):
             await _start(R, S)
             S.vc.rpc("pause", {})
             S.vc.user_message(MSG, "livekit:test")
-            await R.until(lambda: S.st.snapshot()["st"] == "idle" and S.D._current_reply_fid == "",
+            await R.until(lambda: S.st.snapshot()["st"] == "idle" and speak_queue._current_reply_fid == "",
                           what="A 让路")
             assert S.vc.rpc("replay", {"fid": "A"}) is True
             await R.until(lambda: R.now()[:2] == ("A", True), what="A 重播")
@@ -256,8 +260,8 @@ def _hint(S, monkeypatch, secs):
         for _ in range(secs):
             await asyncio.sleep(0.01)
             yield b"\x01" * 48000 * 4
-    monkeypatch.setattr(S.D, "_gemini_tts_stream", tts)
-    monkeypatch.setattr(S.D, "_resolve_tts_backend", lambda b="": "gemini")
+    monkeypatch.setattr(synth, "_gemini_tts_stream", tts)
+    monkeypatch.setattr(cloud_tts, "_resolve_tts_backend", lambda b="": "gemini")
 
 
 async def _shelve_then_opener(R, S):
@@ -265,9 +269,9 @@ async def _shelve_then_opener(R, S):
     S.vc.rpc("pause", {})
     pos = S.st.position()
     S.vc.user_message(MSG, "livekit:test")
-    await R.until(lambda: S.D._current_reply_fid == "", what="A 让路")
-    await S.D._enqueue_speak("[thinking] 我先看看", "")          # 开场白：没有 fid
-    await R.until(lambda: S.D._current_speak_task is not None and S.player.is_busy(), what="开场白在念")
+    await R.until(lambda: speak_queue._current_reply_fid == "", what="A 让路")
+    await speak_queue._enqueue_speak("[thinking] 我先看看", "")          # 开场白：没有 fid
+    await R.until(lambda: speak_queue._current_speak_task is not None and S.player.is_busy(), what="开场白在念")
     await asyncio.sleep(0.1)
     return pos
 
@@ -314,8 +318,8 @@ def test_next_opener_not_affected_by_old_yield(S, monkeypatch):
             S.vc.rpc("resume", {"fid": "A"})
             await R.until(lambda: R.now()[:2] == ("A", True), what="A 接着放")
             S.vc.rpc("skip", {})
-            await R.until(lambda: S.st.snapshot()["st"] == "idle" and S.D._current_speak_task is None, what="A 跳过")
-            await S.D._enqueue_speak("再来一句", "")
+            await R.until(lambda: S.st.snapshot()["st"] == "idle" and speak_queue._current_speak_task is None, what="A 跳过")
+            await speak_queue._enqueue_speak("再来一句", "")
             await R.until(lambda: S.player.is_busy(), what="开场白在念")
             await asyncio.sleep(0.4)
             return S.player.is_busy()
@@ -328,7 +332,7 @@ def test_shelve_while_waiting_for_next_chunk_does_not_block_new_reply(S):
     """旧段两块之间隔 3 秒：搁置后新回复马上开播，不等旧段的下一块（真机等了 13 秒）。"""
     async def go():
         async with Run(S) as R:
-            S.D._sidecar_loop = asyncio.get_running_loop()
+            speak_queue._voice_loop = asyncio.get_running_loop()
             S.slow["A"] = (3, 1.5)
             await R.say("A")
             await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
@@ -348,7 +352,7 @@ def test_shelved_before_synthesis_done_plays_to_the_end(S, how):
     """没合成完就搁置，再点继续 / 重播：边合成边放，放到最后，不在半截处当成放完。"""
     async def go():
         async with Run(S) as R:
-            S.D._sidecar_loop = asyncio.get_running_loop()
+            speak_queue._voice_loop = asyncio.get_running_loop()
             S.slow["A"] = (6, 0.25)                        # 共 6 秒音频
             await R.say("A")
             await R.until(lambda: R.now()[:2] == ("A", True), what="A 开播")
@@ -356,8 +360,8 @@ def test_shelved_before_synthesis_done_plays_to_the_end(S, how):
             S.vc.rpc("pause", {})
             pos = S.st.position()
             S.vc.user_message(MSG, "livekit:test")
-            await R.until(lambda: S.D._current_reply_fid == "", what="A 让路")
-            assert "A" in S.D._shelved_jobs, "这时还没合成完"
+            await R.until(lambda: speak_queue._current_reply_fid == "", what="A 让路")
+            assert "A" in speak_queue._shelved_jobs, "这时还没合成完"
             S.vc.rpc(how, {"fid": "A"})
             await R.until(lambda: R.now()[:2] == ("A", True) and S.player.progress()[0] > 0, what="A 又放")
             first = S.player.progress()[0]
@@ -367,8 +371,8 @@ def test_shelved_before_synthesis_done_plays_to_the_end(S, how):
                 far = max(far, (S.player.progress() or (0,))[0])
                 await asyncio.sleep(0.005)
             await asyncio.sleep(0.1)
-            size = os.path.getsize(S.D._buf_path("A")) / 48000 / 4
-            return pos, first, far, size, dict(S.D._shelved_jobs)
+            size = os.path.getsize(replay_buf._buf_path("A")) / 48000 / 4
+            return pos, first, far, size, dict(speak_queue._shelved_jobs)
     pos, first, far, size, left = run(go())
     if how == "resume":
         assert pos - 0.1 <= first <= pos + 1.0, f"从停处接着放：停 {pos:.2f} 起 {first:.2f}"

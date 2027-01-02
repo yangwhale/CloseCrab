@@ -139,7 +139,7 @@ def build():
     ns["app_attention"] = types.SimpleNamespace(note=lambda what, who: pb.attention.append((what, who)))
     pb.notes = []
     ns["note_local_pause"] = lambda fid, who, paused: pb.notes.append((fid, who, paused))
-    # 语音线程那个模块（`discord_voice_sidecar`）：当前轮到哪段、跳过、排着几段。
+    # 语音线程那个模块（`playback/speak_queue.py`）：当前轮到哪段、跳过、排着几段。
     sc = types.SimpleNamespace(_current_reply_fid="", skips=[], queued=0, skip_ret=True)
     sc.request_skip = lambda fid: sc.skips.append(fid) or sc.skip_ret
     sc.pending_reply_count = lambda: sc.queued
