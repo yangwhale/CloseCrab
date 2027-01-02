@@ -132,15 +132,15 @@ STATE = Attention()
 
 def note(src: str, who: Optional[str] = None) -> None:
     """【任意线程】记一次用户操作并（限频地）广播。`who` 给了就只认 App 用户（机器参与者不算）。"""
-    from ..voice import livekit_out
-    if who is not None and not livekit_out._app_sender_ok(who):
+    from ..livekit import identity as lk_identity
+    if who is not None and not lk_identity.is_app_identity(who):
         return
     if STATE.note(src):
         _schedule()
 
 
 def _schedule() -> None:
-    from ..voice import livekit_out
+    from ..livekit import room as lk_room
     wait = STATE.plan()
     if wait is None:
         return
@@ -152,7 +152,7 @@ def _schedule() -> None:
             return
         await _publish(room, 0.0)
 
-    if not livekit_out.run_in_room(_job):
+    if not lk_room.run_in_room(_job):
         STATE.reset_published()     # 没连上：连上时 `register` 会补写
 
 
@@ -171,11 +171,11 @@ async def _publish(room, delay: float = 0.0) -> None:  # noqa: ANN001
 
 
 def register(room) -> None:  # noqa: ANN001
-    """在房间连接上注册 `cc.attention`（`livekit_out._session` 每次连上调一次），并补写一次属性。"""
+    """在房间连接上注册 `cc.attention`（`livekit.room._session` 每次连上调一次），并补写一次属性。"""
     async def _rpc(data) -> str:  # noqa: ANN001
         who = str(getattr(data, "caller_identity", "") or "")
-        from ..voice import livekit_out
-        if not livekit_out._app_sender_ok(who):
+        from ..livekit import identity as lk_identity
+        if not lk_identity.is_app_identity(who):
             return _json.dumps({"ok": False, "error": "not_app"})
         note("rpc", who)
         return _json.dumps({"ok": True, "t": STATE.last_ms})

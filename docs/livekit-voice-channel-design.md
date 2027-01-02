@@ -12,7 +12,7 @@
 > 日常语音走的是 Channel 层 STT（`closecrab/speech/stt.py`）+
 > `closecrab/speech/tts_config.py`，**不经过本文这套 PoC 房间**。
 > （注：2026-12 起 App 语音改走另一套 LiveKit —— 专机上的 SFU ＋ bot 进程里的
-> `closecrab/voice/livekit_out.py`，见 `docs/stack-overview.md` 与 `infra/lk-hk/README.md`；
+> `closecrab/livekit/room.py`，见 `docs/stack-overview.md` 与 `infra/lk-hk/README.md`；
 > 跟本文描述的 PoC 房间模式不是一回事。）
 >
 > 保留本文是因为选型过程和 infra 操作序列仍有参考价值。**当史料读，别当 runbook 跑。**

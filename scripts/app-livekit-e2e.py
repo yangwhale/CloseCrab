@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""App ⇄ bot 的 LiveKit 端到端冒烟：真 SFU、真 `livekit_out` ＋ `AppChannel`，假 BotCore。
+"""App ⇄ bot 的 LiveKit 端到端冒烟：真 SFU、真房间连接（`closecrab/livekit/`）＋ `AppChannel`，假 BotCore。
 
 用一个**独立的测试房间** `cc-app-e2e-<时间>`（脚本里断言了前缀，进不了任何 bot 的房间），
-bot 一侧是本进程里真的 `voice/livekit_out.py`（`<bot>-speaker`）＋ 真的 `channels/app/`，
+bot 一侧是本进程里真的 `livekit/room.py`（`<bot>-speaker`）＋ 真的 `channels/app/`，
 App 一侧是本进程里另一个参与者（identity 照 App 的格式 `voice_assistant_user_<uuid>`）。
 
 旁路全部换成本地的：不写 LiveKit 名单库、不写聊天影子 Firestore、不写 ~/voice-regression、
 附件 / 语音原件存到临时目录、BotCore 只记账不起 worker、STT 是假的。只读 Firestore `config/livekit`
-拿 SFU 地址和 key、从 Secret Manager 拿 api_secret（读法同 `livekit_out._load_config`）。
+拿 SFU 地址和 key、从 Secret Manager 拿 api_secret（读法同 `livekit.room._load_config`）。
 
     python3 scripts/app-livekit-e2e.py                 # 全部场景
     python3 scripts/app-livekit-e2e.py voice audio     # 只跑某几个
@@ -72,10 +72,10 @@ def _load_shared_cfg() -> dict:
 
 
 def setup_bot(room: str, tmp: str):
-    """装好 bot 一侧并连上测试房间。返回 (core, channel, livekit_out 模块)。"""
+    """装好 bot 一侧并连上测试房间。返回 (core, channel, `livekit.room` 模块, cfg)。"""
     from closecrab.channels.app import channel as LC, voice_in as LV
     from closecrab.app import history_audio as app_audio, chat_shadow as app_chat_shadow
-    from closecrab.voice import livekit_out
+    from closecrab.livekit import room as lk_room
     from closecrab.livekit import registry as livekit_registry
 
     # 旁路都换成本地的
@@ -101,14 +101,14 @@ def setup_bot(room: str, tmp: str):
     core = FakeCore()
     ch = LC.AppChannel(core, stt=FakeSTT(), bot_name=BOT)
     ch.attach()
-    assert livekit_out.start(BOT, config=cfg)
+    assert lk_room.start(BOT, config=cfg)
     app_chat_shadow.get()._loaded.set()
     for _ in range(100):
-        if livekit_out.is_connected():
+        if lk_room.is_connected():
             break
         time.sleep(0.1)
-    assert livekit_out.is_connected(), "bot 一侧没连上测试房间"
-    return core, ch, livekit_out, cfg
+    assert lk_room.is_connected(), "bot 一侧没连上测试房间"
+    return core, ch, lk_room, cfg
 
 
 # ── App 一侧 ─────────────────────────────────────────────────────────────
@@ -251,13 +251,14 @@ async def sc_voice(env):
 
 
 async def sc_reply_audio(env):
-    """livekit_out.publish_reply_audio → App 收到 cc.reply-audio（ALAC m4a）。"""
-    app, lo = env["app"], env["lo"]
+    """app.reply_audio.publish_reply_audio → App 收到 cc.reply-audio（ALAC m4a）。"""
+    app = env["app"]
     pcm = os.path.join(env["tmp"], "r.pcm")
     with open(pcm, "wb") as f:
         f.write(b"\x00\x01" * 48000 * 2)       # 1 秒 48k 立体声 s16
     fid = f"e2e{uuid.uuid4().hex[:8]}"
-    lo.publish_reply_audio(fid, pcm)
+    from closecrab.app import reply_audio
+    reply_audio.publish_reply_audio(fid, pcm)
     got = await app.wait(lambda: [f for f in app.files if f[0] == "cc.reply-audio" and f[1]["attrs"].get("fid") == fid],
                          timeout=30, what="cc.reply-audio")
     assert got[0][2][4:8] == b"ftyp", "不是 m4a"
@@ -287,7 +288,7 @@ async def sc_track(env):
     import math
     import struct
     from livekit import rtc
-    app, lo = env["app"], env["lo"]
+    app = env["app"]
     pub = await app.wait(lambda: [p for p in app.room.remote_participants[app.bot].track_publications.values()
                                   if p.kind == rtc.TrackKind.KIND_AUDIO], what="bot 音轨发布")
     pub[0].set_subscribed(True)
@@ -301,7 +302,8 @@ async def sc_track(env):
     task = asyncio.ensure_future(listen())
     tone = b"".join(struct.pack("<hh", v, v) for v in
                     (int(8000 * math.sin(2 * math.pi * 440 * i / 48000)) for i in range(48000)))
-    lo.write_threadsafe(tone)
+    from closecrab.livekit import speaker as lk_speaker
+    lk_speaker.write_threadsafe(tone)
     try:
         await app.wait(lambda: sum(1 for e in energy if e > 2000) >= 20, timeout=15, what="收到有声音的帧")
     finally:
@@ -438,6 +440,7 @@ async def main_async(args) -> int:
     room = f"{ROOM_PREFIX}{time.strftime('%Y%m%d-%H%M%S')}"
     assert room.startswith(ROOM_PREFIX)
     tmp = tempfile.mkdtemp(prefix="cc-app-e2e-")
+    from closecrab.livekit import state as lk_state
     core, ch, lo, cfg = setup_bot(room, tmp)
     env = {"core": core, "ch": ch, "lo": lo, "tmp": tmp, "cfg": cfg}
     env["app"], env["app2"] = App(cfg), App(cfg)
@@ -446,7 +449,7 @@ async def main_async(args) -> int:
     # bot 那一侧要等一会儿（实测约 1 秒）才在 remote_participants 里看到新进来的人；
     # 没看到之前「发给其他设备」「发给所有 App」那几样会找不到收件人。
     for _ in range(100):
-        seen = set(lo._room.remote_participants)
+        seen = set(lk_state._room.remote_participants)
         if {env["app"].identity, env["app2"].identity} <= seen:
             break
         await asyncio.sleep(0.1)

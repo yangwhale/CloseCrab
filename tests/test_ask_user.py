@@ -121,8 +121,8 @@ class FakeWorker:
 
 def make_core(monkeypatch, reply, published):
     from closecrab.bot import botcore as B
-    from closecrab.voice import livekit_out
-    monkeypatch.setattr(livekit_out, "publish_state", lambda p: published.append(dict(p)))
+    from closecrab.app import status as app_status
+    monkeypatch.setattr(app_status, "publish_agent_state", lambda p: published.append(dict(p)))
     core = B.BotCore.__new__(B.BotCore)
     core._db = None
     core.bot_name = "testbot"
@@ -204,9 +204,9 @@ def test_inbox_turn_keeps_unanswered_wait(monkeypatch):
 
 def test_bg_result_stripped_and_sets_wait(monkeypatch):
     from closecrab.bot import botcore as B
-    from closecrab.voice import livekit_out
+    from closecrab.app import status as app_status
     pub, sent = [], []
-    monkeypatch.setattr(livekit_out, "publish_state", lambda p: pub.append(dict(p)))
+    monkeypatch.setattr(app_status, "publish_agent_state", lambda p: pub.append(dict(p)))
     core = B.BotCore.__new__(B.BotCore)
     core._user_task_locks = {}
     core._pending_ask = {}

@@ -210,8 +210,8 @@ class InboundMixin:
                                     source: str = "", voice: bool = False, app_line: str = ""):
         """外部注入一条文字消息到消息处理流程，当作 open_id 在 chat_id 里发的一条私聊。
 
-        通用接口，调用方有 CloseCrab App 的文字消息（`livekit_out`，LiveKit `lk.chat`）
-        和 App 的按住说话（`livekit_out`，`cc.voice`）。
+        通用接口，调用方有 CloseCrab App 的文字消息（`channels/app/`，LiveKit `lk.chat`）
+        和 App 的按住说话（`channels/app/`，`cc.voice`）。
         `source` 只用来拼合成消息 id 和打日志，方便在日志里分清是谁注入的；
         不给就是 `injected-<毫秒>`（2027-01-02 前默认是 Zello 的 `zello-stt`，随 Zello 归档改掉）。
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BotVoiceClient 门面层：每个入口都转调到对的底层函数，步长换算对。
 
-底层模块（discord_voice_sidecar / livekit_out / playback）全换成
+底层模块（discord_voice_sidecar / livekit.room / app.status / playback）全换成
 只记调用的假货，不起任何线程、不连任何东西。
 
 跑法：`pytest test_bot_voice_client.py` 或 `python3 test_bot_voice_client.py`
@@ -91,10 +91,12 @@ class FakePlayback:
 def mods(monkeypatch):
     m = types.SimpleNamespace(
         dvs=Rec("dvs", stream_speak_text=True, hint_allowed=(False, "正式输出正在播")),
-        lko=Rec("lko", start_sidecar=(True, "lk-on"), stop_sidecar=(True, "lk-off")),
+        lko=Rec("lko", enable=(True, "lk-on"), disable=(True, "lk-off")),
+        status=Rec("status"),
     )
     monkeypatch.setattr(bvc, "_dvs", lambda: m.dvs)
-    monkeypatch.setattr(bvc, "_lko", lambda: m.lko)
+    monkeypatch.setattr(bvc, "_lk_room", lambda: m.lko)
+    monkeypatch.setattr(bvc, "_app_status", lambda: m.status)
     return m
 
 
@@ -141,7 +143,7 @@ def test_stop_only_stops_livekit(mods):
 
 
 @pytest.mark.parametrize("outlet,mod,fn,ret", [
-    ("livekit", "lko", "start_sidecar", (True, "lk-on")),
+    ("livekit", "lko", "enable", (True, "lk-on")),
 ])
 def test_enable_per_outlet(mods, outlet, mod, fn, ret):
     assert client_with(FakePlayback()).enable(outlet) == ret
@@ -149,7 +151,7 @@ def test_enable_per_outlet(mods, outlet, mod, fn, ret):
 
 
 @pytest.mark.parametrize("outlet,mod,fn,ret", [
-    ("livekit", "lko", "stop_sidecar", (True, "lk-off")),
+    ("livekit", "lko", "disable", (True, "lk-off")),
 ])
 def test_disable_per_outlet(mods, outlet, mod, fn, ret):
     assert client_with(FakePlayback()).disable(outlet) == ret
@@ -366,15 +368,16 @@ def test_publish_state_and_step(mods):
     c = client_with(FakePlayback())
     c.publish_state({"on": True})
     c.publish_step({"v": 1, "lines": ["a"]})
-    assert mods.lko.calls == [("publish_state", ({"on": True},), {}),
-                              ("publish_step", ({"v": 1, "lines": ["a"]},), {})]
+    assert mods.status.calls == [("publish_agent_state", ({"on": True},), {}),
+                                 ("publish_step", ({"v": 1, "lines": ["a"]},), {})]
+    assert mods.lko.calls == []
 
 
-def test_publish_state_respects_monkeypatched_livekit_out(monkeypatch):
-    """client 每次现取 livekit_out —— 别处 monkeypatch 它的写法照样生效。"""
-    from closecrab.voice import livekit_out
+def test_publish_state_respects_monkeypatched_app_status(monkeypatch):
+    """client 每次现取 app.status —— 别处 monkeypatch 它的写法照样生效。"""
+    from closecrab.app import status as app_status
     got = []
-    monkeypatch.setattr(livekit_out, "publish_state", lambda p: got.append(p))
+    monkeypatch.setattr(app_status, "publish_agent_state", lambda p: got.append(p))
     BotVoiceClient().publish_state({"x": 1})
     assert got == [{"x": 1}]
 

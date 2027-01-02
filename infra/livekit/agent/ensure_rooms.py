@@ -15,7 +15,7 @@
 （systemd timer），不能只在部署时跑一次。它是幂等的：房间已存在就是更新一遍
 超时设置，没有副作用。
 
-凭据跟 livekit_out.py 同一份：url / api_key 在 Firestore `config/livekit`，
+凭据跟 closecrab/livekit/room.py 同一份：url / api_key 在 Firestore `config/livekit`，
 api_secret 在 Secret Manager（默认 `livekit-api-secret`，项目同 FIRESTORE_PROJECT；
 可用 CLOSECRAB_SECRETS_PROJECT / CLOSECRAB_LIVEKIT_API_SECRET_NAME 覆盖）。
 读不到就退出，不回退 Firestore。
@@ -83,7 +83,7 @@ async def _has_agent(lk: api.LiveKitAPI, room: str) -> bool:
     但派发记录不一定跟着消失，照着它判会漏补。
 
     注意房间里的 AGENT 不止一个：`<bot>-speaker` 是 bot 本体那条只推不收的
-    音频流（livekit_out.py），它也是 kind=AGENT。所以按身份前缀区分，
+    音频流（closecrab/livekit/room.py），它也是 kind=AGENT。所以按身份前缀区分，
     LiveKit 给 job 起的身份固定是 `agent-<job_id>`。
     """
     res = await lk.room.list_participants(api.ListParticipantsRequest(room=room))

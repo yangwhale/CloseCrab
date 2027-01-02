@@ -109,7 +109,7 @@ Gemini session、同一份对话历史。不带 `?room=` 时保持上游的随�
 ```
 iOS 房间 bunny ──ask_bunny──► Firestore inbox ──► bunny 本体（飞书那条进程）
       ▲                                                    │
-      └────────── livekit_out：bunny-speaker ◄──────────────┘
+      └────────── livekit/room：bunny-speaker ◄─────────────┘
                   （常驻音轨，只说不听）
 ```
 
@@ -121,7 +121,7 @@ iOS 房间 bunny ──ask_bunny──► Firestore inbox ──► bunny 本体
 | sender 后缀 | `BOT_NAME=<bot>-voice` | 2027-01-01 起本体**不再认**这个后缀（inbox 的 from 可冒充）：按普通 bot 派活处理，回复只显示不念、不能急停。要恢复语音转交得先做发件人签名 |
 | 回程开关 | `bots/<bot>.channels.livekit.enabled` | 活派出去了，答案永远回不来（`/lkon` 打开） |
 | App 房间名单 | 独立库 `livekit` 的 `rooms/<room>.enabled`（bot 起语音客户端时自己登记） | App 列表里没这个房间、签不出票。bot 重启一次就会补登记 |
-| 回程音轨 | `closecrab/voice/livekit_out.py` | 同上，日志里搜 `LiveKit 输出已连上房间` |
+| 回程音轨 | `closecrab/livekit/room.py` | 同上，日志里搜 `LiveKit 输出已连上房间` |
 
 三个容易被漏掉的点：
 
@@ -132,7 +132,7 @@ iOS 房间 bunny ──ask_bunny──► Firestore inbox ──► bunny 本体
   就是这条。给一个指向不存在的 bot 的工具比没有更糟：它会派出去、Firestore
   里留一条永远没人收的消息，而用户听到的是「已经交给它了」。
 - **`<bot>-speaker` 是常驻音轨，房间空着它也连着。** 所以「轨在线」不能当成
-  「有人在听」—— 判据是 `livekit_out.has_listener()`（数房间里的非 agent 参与者）。
+  「有人在听」—— 判据是 `livekit.room.has_listener()`（数房间里的非 agent 参与者）。
   混了会让飞书那条 ogg 兜底被永久静音，而日志里一切正常。
 
 ## 房间常驻（2026-09-13）

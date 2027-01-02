@@ -377,7 +377,7 @@ def test_feishu_display_helpers_are_the_same_functions():
 
 def test_voice_client_live_listeners(monkeypatch):
     from closecrab.bot import voice_client as B
-    monkeypatch.setattr(B, "_lko", lambda: type("K", (), {"has_listener": staticmethod(lambda: True)}))
+    monkeypatch.setattr(B, "_lk_room", lambda: type("K", (), {"has_listener": staticmethod(lambda: True)}))
     assert B.BotVoiceClient().live_listeners() == {"livekit": True}
 
 

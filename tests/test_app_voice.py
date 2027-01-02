@@ -7,7 +7,7 @@
 结果交给 BotCore；飞书在时由它回显、照 `inject_synthetic_text(voice=True)` 那条路跑。
 
 要钉住的：
-  1. 发送方只收 app 用户（跟 `lk.chat` 同一条 `_app_sender_ok`），被拒的也要把流读完
+  1. 发送方只收 app 用户（跟 `lk.chat` 同一条 `is_app_identity`），被拒的也要把流读完
   2. 大小：< 512 字节当空录音丢；> 5 MB 整段丢并在飞书里说一声；恰好上限收
   3. 按 stream id 去重，被拒的不占 id，投递失败把 id 还回去；跟文字那条的 id 互不影响
   4. 落盘后缀按 mime（优先）/ 文件名定，认不出当 m4a
@@ -356,15 +356,15 @@ def test_transcript_payload_shape():
 
 
 def test_publish_transcript_noop_when_not_connected():
-    from closecrab.voice import livekit_out as M
-    M._connected = False
+    from closecrab.livekit import state as lk_state
+    lk_state._connected = False
     LV._publish_transcript(GOOD, "A", "ok", "x")          # 不抛
     LV._publish_transcript(GOOD, "", "ok", "x")
 
 
 def test_publish_transcript_goes_through_the_one_room(monkeypatch):
-    """回传借 livekit_out 那条连接（run_in_room），新版 App 只发数据消息，老版 App 只发回显。"""
-    from closecrab.voice import livekit_out as M
+    """回传借 `livekit/room.py` 那条连接（run_in_room），新版 App 只发数据消息，老版 App 只发回显。"""
+    from closecrab.livekit import room as lk_room
 
     class LP:
         def __init__(self):
@@ -379,7 +379,7 @@ def test_publish_transcript_goes_through_the_one_room(monkeypatch):
     room = type("R", (), {})()
     room.local_participant = LP()
     ran = []
-    monkeypatch.setattr(M, "run_in_room", lambda fn: ran.append(asyncio.run(fn(room))) or True)
+    monkeypatch.setattr(lk_room, "run_in_room", lambda fn: ran.append(asyncio.run(fn(room))) or True)
     LV._publish_transcript(GOOD, "CLIP", "ok", "你好")
     LV._publish_transcript(GOOD, "", "failed", "")
     lp = room.local_participant

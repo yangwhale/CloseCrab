@@ -11,7 +11,7 @@
 
 ## 这一层**只转调，不改行为**（第 1 步）
 
-每个方法内部原样调现有函数 —— `discord_voice_sidecar`（语音线程，文件名是历史遗留）、`playback`、`livekit_out`
+每个方法内部原样调现有函数 —— `discord_voice_sidecar`（语音线程，文件名是历史遗留）、`playback`、`livekit/`、`app/`
 里的那些（Zello、Discord 语音 2027-01-02 归档，见 docs/ARCHIVED.md）。全局状态还在那几个模块里，这里一个都没搬
 （那是第 3 步）。所以「一个进程一个实例」现在是**约定**不是隔离：
 `init_client()` / `get_client()` 拿到的永远是同一个。
@@ -20,7 +20,7 @@
 
 `closecrab.bot`（BotCore） 这类所有 bot 都会走的地方也要拿 client，而不是每个 bot 都装了
 livekit / py-cord。所以本模块顶层不 import 任何语音模块，每个方法用到时现取 ——
-测试里 monkeypatch `livekit_out.publish_state` 这种写法也照样生效。
+测试里 monkeypatch `app.status.publish_agent_state` 这种写法也照样生效。
 
 ## 不在这里的（这次不动）
 
@@ -87,8 +87,13 @@ def _dvs():
     return m
 
 
-def _lko():
-    from ..voice import livekit_out as m
+def _lk_room():
+    from ..livekit import room as m
+    return m
+
+
+def _app_status():
+    from ..app import status as m
     return m
 
 
@@ -132,9 +137,9 @@ class BotVoiceClient:
         from ..playback.playstate import STATE
         return STATE.snapshot()
 
-    # 「这台 App 把这段停了 / 放开了」的账（`livekit_out._paused`）。LiveKit 那一路没加载过就没有账可记。
+    # 「这台 App 把这段停了 / 放开了」的账（`app.playsync._paused`）。LiveKit 那一路没加载过就没有账可记。
     def _note_pause(self, fid: str, who: str, paused: bool) -> None:
-        m = sys.modules.get("closecrab.voice.livekit_out")
+        m = sys.modules.get("closecrab.app.playsync")
         if m is None:
             return
         try:
@@ -143,7 +148,7 @@ class BotVoiceClient:
             log.debug("记 App 暂停失败", exc_info=True)
 
     def _clear_pause(self, fid: str) -> None:
-        m = sys.modules.get("closecrab.voice.livekit_out")
+        m = sys.modules.get("closecrab.app.playsync")
         if m is None:
             return
         try:
@@ -181,7 +186,7 @@ class BotVoiceClient:
         # LiveKit 输出 (发送方向: TTS → LiveKit 房间)。
         # 由 /lkon /lkoff 控制, 开关状态在 channels.livekit.enabled, 这里按它自启。
         try:
-            _lko().start(bot)
+            _lk_room().start(bot)
         except Exception as e:
             log.warning(f"LiveKit 输出启动失败 (non-fatal): {e}")
 
@@ -191,7 +196,7 @@ class BotVoiceClient:
         只有 LiveKit 一路要停（语音线程是 daemon，随进程退出）。
         """
         try:
-            _lko().stop()
+            _lk_room().stop()
         except Exception:
             log.warning("停 LiveKit 输出失败", exc_info=True)
 
@@ -202,13 +207,13 @@ class BotVoiceClient:
         （"zello" / "hls" / "discord" 2027-01-02 归档，当未知出口。）
         """
         if outlet == "livekit":
-            return _lko().start_sidecar(self.bot_name)
+            return _lk_room().enable(self.bot_name)
         raise ValueError(f"未知出口: {outlet}")
 
     def disable(self, outlet: str) -> tuple[bool, str]:
         """按出口关闭（飞书 /lkoff），并持久化。语音线程照跑。"""
         if outlet == "livekit":
-            return _lko().stop_sidecar(self.bot_name)
+            return _lk_room().disable(self.bot_name)
         raise ValueError(f"未知出口: {outlet}")
 
     # ── 说话 ────────────────────────────────────────────────────────────
@@ -231,7 +236,7 @@ class BotVoiceClient:
         （2027-01-02 前还有一条 ``"zello"``：Zello 独立 TTS 路径，随 Zello 归档删掉。）
 
         `turn_log`：这段回复属于哪一轮（日志 id，空串＝不属于任何一轮，None＝调用方不知道）。
-        播放器收下时连同回复文字一起推给 App，见 `livekit_out.publish_reply_text`。
+        播放器收下时连同回复文字一起推给 App，见 `app.reply_text.publish_reply_text`。
 
         `display`：推给 App 显示的那份（完整回复，含代码块 / 表格）；None ＝ 跟念的同一份。
         只念 `text`。
@@ -319,7 +324,7 @@ class BotVoiceClient:
             replay          {fid?}   重播：服务端状态换成这段，房间里每台设备一起放（不带 fid ＝ 当前段）
             seek            {sec, fid?} 按秒挪；{delta} 是老 App 的比例（-1..1）
 
-        谁在调：App 的 RPC（`livekit_out._register_playback_rpc`，`who` ＝ App 的 identity）、飞书卡片按钮和
+        谁在调：App 的 RPC（`app.playback_rpc._register_playback_rpc`，`who` ＝ App 的 identity）、飞书卡片按钮和
         语音 / 文字口令（经 `intent` 换算成同一条 RPC 再进这里，`who` 为空）、老接口 `control`。
         所有路径最后都落到 `playback.*` / 语音线程的 `request_*`，它们改的是服务端播放状态（`playstate.STATE`），
         状态一变就广播 `cc.playback.state`，每台 App 和飞书卡片都跟着对齐。成没成如实返回。
@@ -556,26 +561,26 @@ class BotVoiceClient:
 
     def publish_state(self, snapshot: dict) -> None:
         """发「此刻的 bot 状态」（cc.bot.state）。没连上静默丢弃 —— 这一路是旁路。"""
-        _lko().publish_state(snapshot)
+        _app_status().publish_agent_state(snapshot)
 
     def publish_step(self, step: dict) -> None:
         """发一条过程步骤（cc.bot.step）。不可靠档，丢了就丢了。"""
-        _lko().publish_step(step)
+        _app_status().publish_step(step)
 
     def publish_status(self, status: dict) -> None:
         """发 App 底部那行状态（cc.status：ctx · 轮次 · worker · 模型，忙时带开始时刻）。去重限频在底下。"""
-        _lko().publish_status(status)
+        _app_status().publish_status_line(status)
 
     # ── 查询 ────────────────────────────────────────────────────────────
 
     def live_listeners(self) -> dict[str, bool]:
         """有没有**真人**在流式听：{"livekit"}。
 
-        LiveKit 要真去数房间里有没有非 agent 的参与者（`livekit_out.has_listener()`）。
+        LiveKit 要真去数房间里有没有非 agent 的参与者（`livekit.room.has_listener()`）。
         BotCore 判「要不要让通道发播放控制卡片」用（`core/speech.heard_live`）。
         （2027-01-02 前还有 "discord" 键，随 Discord 语音归档。）
         """
-        return {"livekit": bool(_lko().has_listener())}
+        return {"livekit": bool(_lk_room().has_listener())}
 
     def online(self) -> dict[str, bool]:
         """各出口此刻在不在线：{"livekit"}。"""

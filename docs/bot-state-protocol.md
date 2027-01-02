@@ -33,7 +33,7 @@
 不需要 → 数据包。走不可靠档，不重传。「刚才读了哪个文件」晚到一秒就是
 废信息，为它重传是在浪费带宽。
 
-服务端实现：`closecrab/voice/livekit_out.py` 的 `publish_state()` /
+服务端实现：`closecrab/livekit/room.py` 的 `publish_state()` /
 `publish_step()`。
 
 ### ⚠️ 限频只拦中间态
@@ -230,7 +230,7 @@ result      subtype=success              num_turns=2
 | 步骤详情页服务端测试（17 例，7 条变异全杀） | CloseCrab | `tests/test_turn_steps.py` |
 | 一条事件 → 几行 / 短钥匙 / 头尾截断 | CloseCrab | `closecrab/core/step_format.py` |
 | 最近几轮的步骤 ＋ `cc.turn.steps` | CloseCrab | `closecrab/core/turn_steps.py` |
-| 发出去 | CloseCrab | `closecrab/voice/livekit_out.py` |
+| 发出去 | CloseCrab | `closecrab/livekit/room.py` |
 | 接进事件流 | CloseCrab | `closecrab/bot/botcore.py` 的 `_on_step` ＋ `finally` |
 | 收 | agent-starter-swift | `VoiceAgent/CloseCrab/CCBotStatus.swift` |
 | 画 | agent-starter-swift | `VoiceAgent/CloseCrab/CCBotStatusStrip.swift` |
@@ -281,6 +281,6 @@ result      subtype=success              num_turns=2
 | `worker` | string | worker 简称：CC / OC / KL / GM / JS / AG，其余取前两字母大写 |
 | `model` | string | 模型简称（`shorten_model_name`，优先 worker 实际在用的 `session_model`） |
 
-产出：`closecrab/core/app_status.py`；发送：`livekit_out.publish_status()`（去重；同一轮内
+产出：`closecrab/core/app_status.py`；发送：`app/status.py` 的 `publish_status_line()`（去重；同一轮内
 3 秒限频，`busy` 翻转不限频；没连上先记下、连上补发）。
 

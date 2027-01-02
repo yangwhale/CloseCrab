@@ -68,7 +68,7 @@ class _HeldCard:
         from closecrab.ui import a2ui
         from closecrab.ui.store import get_store
         from ..app import files as app_files
-        from ..voice import livekit_out
+        from ..app import reply_audio
         aid = card_audio_id(fid)
         if not aid or app_files.room_name() is None:
             return False
@@ -77,7 +77,7 @@ class _HeldCard:
         if e is None:
             return False
         title = str((e.spec.get("data") or {}).get("title") or "讲解")
-        data = livekit_out._encode_reply_m4a_bytes(pcm)  # noqa: SLF001
+        data = reply_audio._encode_reply_m4a_bytes(pcm)  # noqa: SLF001
         if not data:
             log.info("卡片 %s 的录音没编出来（段 %s），卡里只有图", self.sid, fid)
             return False

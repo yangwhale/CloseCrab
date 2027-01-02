@@ -88,10 +88,10 @@ def _patch_vc(monkeypatch, vc):
 
 
 def _published(monkeypatch):
-    """段文字推 App 走 `livekit_out.publish_reply_text`：记下顺序。"""
-    from closecrab.voice import livekit_out
+    """段文字推 App 走 `app.reply_text.publish_reply_text`：记下顺序。"""
+    from closecrab.app import reply_text
     got: list = []
-    monkeypatch.setattr(livekit_out, "publish_reply_text",
+    monkeypatch.setattr(reply_text, "publish_reply_text",
                         lambda text, fid, source="voice", **k: got.append((fid, text, k)))
     return got
 
@@ -586,7 +586,7 @@ def test_section_audio_attaches_into_card(lk_env, room, shadow, af_store, tmp_pa
 
 def test_synth_failure_card_keeps_only_image(lk_env, room, shadow, af_store, tmp_path, monkeypatch):  # noqa: F811
     """没合成出来（从来不调 audio_ready）/ 编码失败：卡里只有图，不报错；被跳过的节音频合成了照样挂进卡里。"""
-    from closecrab.voice import livekit_out
+    from closecrab.app import reply_audio
     from test_a2ui_livekit import _ui_texts
     env, store_ = lk_env
     vc = _VC()
@@ -598,15 +598,15 @@ def test_synth_failure_card_keeps_only_image(lk_env, room, shadow, af_store, tmp
     ui = _ui_texts(room)
     assert len(ui) == 2 and all(_aud(json.loads(b)) is None for _, b, _, _ in ui)
     # 第 1 节编码失败：卡还是只有图
-    real_enc = livekit_out._encode_reply_m4a_bytes
-    monkeypatch.setattr(livekit_out, "_encode_reply_m4a_bytes", lambda pcm: None)
+    real_enc = reply_audio._encode_reply_m4a_bytes
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a_bytes", lambda pcm: None)
     assert card_timing.audio_ready(fids[1], PCM) is True
     import time
     time.sleep(0.3)
     assert len(_ui_texts(room)) == 2
     assert all("audio" not in e.spec["data"] for e in store_._entries.values())
     # 第 2 节被跳过、没播，但合成好了：照样挂进卡里（原地更新）
-    monkeypatch.setattr(livekit_out, "_encode_reply_m4a_bytes", real_enc)
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a_bytes", real_enc)
     assert card_timing.audio_ready(fids[2], PCM) is True
     assert _wait(lambda: len(_ui_texts(room)) == 3)
     assert _aud(json.loads(_ui_texts(room)[2][1])) is not None and _ui_texts(room)[2][3]["cc.sid"] == ui[1][3]["cc.sid"]

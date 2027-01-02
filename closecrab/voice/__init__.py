@@ -8,7 +8,7 @@
 
 """旧的语音包（搬家过渡中）。
 
-现在还在这里的：`discord_voice_sidecar`（语音线程，文件名是历史遗留）、`livekit_out`（房间连接）、
+现在还在这里的：`discord_voice_sidecar`（语音线程，文件名是历史遗留）、
 `tts_config`（兼容壳）、`avatar_*`（数字人，待归档）。其余按 docs/architecture.md 第二节
 搬去了 `speech/`、`playback/`、`livekit/`、`app/`；浏览器 /voice 通话（`livekit_io`、`instant_ack`、
 `web/index.html`）2027-01-02 归档，见 docs/ARCHIVED.md。

@@ -9,7 +9,7 @@
   5. 写入和推送：状态快照 `title`、`cc.turn.steps` 回包 `title`（内存和 Firestore 两份）、
      Firestore `logs/{id}.title`、回来立刻推一次状态；这一轮已经被下一轮顶掉了就不推
   6. BotCore 一轮：标题任务不阻塞这一轮（模型慢也照样先回答）
-  7. livekit_out：标题刚到的那份快照不吃 0.5 秒限频
+  7. app/status.py：标题刚到的那份快照不吃 0.5 秒限频
 
 跑法：`python3 -m pytest -q test_turn_title.py`
 """
@@ -322,11 +322,12 @@ def test_botcore_turn_title_pushed(monkeypatch):
     assert logs and logs[0].get("title") == "查长东西"
 
 
-# ── 7. livekit_out 限频 ────────────────────────────────────────────
+# ── 7. app/status.py 限频 ────────────────────────────────────────────
 
 def test_publish_state_title_not_throttled(monkeypatch):
     import json
-    from closecrab.voice import livekit_out as LO
+    from closecrab.app import status as app_status
+    from closecrab.livekit import state as lk_state
 
     class _Loop:
         def __init__(self):
@@ -338,14 +339,14 @@ def test_publish_state_title_not_throttled(monkeypatch):
         def call_soon_threadsafe(self, fn, text):
             self.sent.append(json.loads(text))
     loop = _Loop()
-    monkeypatch.setattr(LO, "_connected", True)
-    monkeypatch.setattr(LO, "_loop", loop)
-    monkeypatch.setattr(LO, "_last_state_json", None)
-    monkeypatch.setattr(LO, "_last_state_at", 0.0)
-    monkeypatch.setattr(LO, "_last_state_log", None)
-    monkeypatch.setattr(LO, "_last_state_title", "")
-    LO.publish_state({"on": True, "log": "A", "title": "", "act": "x"})
-    LO.publish_state({"on": True, "log": "A", "title": "", "act": "y"})          # 中间态：拦
-    LO.publish_state({"on": True, "log": "A", "title": "装 App", "act": "y"})    # 标题刚到：照发
-    LO.publish_state({"on": True, "log": "A", "title": "装 App", "act": "z"})    # 中间态：拦
+    monkeypatch.setattr(lk_state, "_connected", True)
+    monkeypatch.setattr(lk_state, "_loop", loop)
+    monkeypatch.setattr(app_status, "_last_state_json", None)
+    monkeypatch.setattr(app_status, "_last_state_at", 0.0)
+    monkeypatch.setattr(app_status, "_last_state_log", None)
+    monkeypatch.setattr(app_status, "_last_state_title", "")
+    app_status.publish_agent_state({"on": True, "log": "A", "title": "", "act": "x"})
+    app_status.publish_agent_state({"on": True, "log": "A", "title": "", "act": "y"})          # 中间态：拦
+    app_status.publish_agent_state({"on": True, "log": "A", "title": "装 App", "act": "y"})    # 标题刚到：照发
+    app_status.publish_agent_state({"on": True, "log": "A", "title": "装 App", "act": "z"})    # 中间态：拦
     assert [(p["title"], p["act"]) for p in loop.sent] == [("", "x"), ("装 App", "y")]

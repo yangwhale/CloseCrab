@@ -507,7 +507,7 @@ async def write_file(path: str, content: str) -> str:
 #    inbox-send.py 一路 ImportError —— 跟 tee.py 第一版栽的是同一个坑。
 #
 # 结果怎么回到耳朵里：本体在飞书回复时，`_send_voice_summary` 会把 TTS 同时
-# 灌进 `livekit_out` 那条常驻音轨（房间名 == bot 名 == 人格文件名），也就是
+# 灌进 `closecrab/livekit/room.py` 那条常驻音轨（房间名 == bot 名 == 人格文件名），也就是
 # 本体**在这个房间里自己开口**，用它自己的声音。助手听不见那条轨（混音池
 # 按 kind 过滤掉 agent），所以不会跟本体互相捧哏 —— 这是设计，不是漏了。
 

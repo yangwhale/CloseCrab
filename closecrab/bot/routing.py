@@ -34,10 +34,10 @@ def _app_queue_state(line_id: str, state: str) -> None:
     """App 那一行的状态改了（排队中 / 已交给 bot / 已取消）：改影子、推给所有 App（数据包 `cc.line.state`）。旁路，出错只记日志。"""
     try:
         from closecrab.app import chat_shadow as app_chat_shadow
-        from closecrab.voice import livekit_out
+        from ..app import reply_text
         row = app_chat_shadow.set_state(line_id, state)
         if row:
-            livekit_out.publish_line_state(row)
+            reply_text.publish_line_state(row)
     except Exception:  # noqa: BLE001
         log.debug("App 行状态推送失败 %s", line_id, exc_info=True)
 

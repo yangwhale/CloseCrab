@@ -184,8 +184,8 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "UNSYNTH_DIR", str(tmp_path / "unsynth"))
     D = _D()
     monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path / "buf"))
-    from closecrab.voice import livekit_out as M
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: b"\x00\x00\x00\x20ftypM4A " + open(p, "rb").read()[:64])
+    from closecrab.app import reply_audio
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: b"\x00\x00\x00\x20ftypM4A " + open(p, "rb").read()[:64])
     A._regen_inflight.clear()
     A._regen_waiters.clear()
     A.configure("jarvis")

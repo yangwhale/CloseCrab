@@ -145,7 +145,11 @@ def test_choose_mode(apps, got, sync, complete, avatar, want):
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
     from closecrab.voice import discord_voice_sidecar as D
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playsync
+    from closecrab.app import reply_audio
+    from closecrab.livekit import identity as lk_identity
+    from closecrab.livekit import room as lk_room
+    from closecrab.livekit import state as lk_state
     from closecrab.playback import output as P
     from closecrab.playback.player import Sink, UnifiedPlayer
 
@@ -176,24 +180,24 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(D, "_tts_pcm_stream", fake_tts)
     monkeypatch.setattr(D, "_synth_job_stream", lambda job: fake_tts(job.text))
 
-    monkeypatch.setattr(M, "publish_reply_turn",
+    monkeypatch.setattr(playsync, "publish_reply_turn",
                         lambda fid, seq, mode, paused=False: ev.append(("turn", fid, mode)))
-    monkeypatch.setattr(M, "publish_reply_stop", lambda seq: ev.append(("stop_app",)))
-    monkeypatch.setattr(M, "publish_reply_audio_pcm",
+    monkeypatch.setattr(playsync, "publish_reply_stop", lambda seq: ev.append(("stop_app",)))
+    monkeypatch.setattr(reply_audio, "publish_reply_audio_pcm",
                         lambda fid, pcm, seq, **kw: ev.append(("push", fid)) or True)
-    monkeypatch.setattr(M, "is_connected", lambda: True)
-    monkeypatch.setattr(M, "_connected", True)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
+    monkeypatch.setattr(lk_state, "_connected", True)
     apps = ["mac", "phone"]
-    monkeypatch.setattr(M, "_current_apps", lambda: list(apps))
-    M.forget_reply_acks()
-    M._sync_apps.clear()
+    monkeypatch.setattr(lk_identity, "_current_apps", lambda: list(apps))
+    playsync.forget_reply_acks()
+    playsync._sync_apps.clear()
     monkeypatch.setattr(PS.STATE, "listener", states.append)
 
-    yield types.SimpleNamespace(D=D, M=M, P=P, player=player, ev=ev, states=states, secs=secs,
+    yield types.SimpleNamespace(D=D, M=playsync, P=P, player=player, ev=ev, states=states, secs=secs,
                                 apps=apps, tmp=tmp_path)
     player.close()
-    M.forget_reply_acks()
-    M._sync_apps.clear()
+    playsync.forget_reply_acks()
+    playsync._sync_apps.clear()
 
 
 class Run:
@@ -390,15 +394,16 @@ def test_local_segment_pause_seek_by_state_and_clock_end(rig):
 
 def test_rpcs_state_pull_marks_sync_and_got_batch(rig):
     """`cc.playback.state` 回状态 ＋ 服务端时间（校时样本），调过的 App 记成认状态；got 可一次报一批。"""
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playback_rpc
+    from closecrab.app import playsync
     regs = {}
 
     class LP:
         def register_rpc_method(self, name, fn):
             regs[name] = fn
     room = types.SimpleNamespace(local_participant=LP())
-    M._register_playback_rpc(room)
-    M._register_reply_rpc(room)
+    playback_rpc._register_playback_rpc(room)
+    playsync._register_reply_rpc(room)
     who = "voice_assistant_user_12345678-1234-1234-1234-123456789abc"
     PS.STATE.start("A", 3, PS.LIVE, 4.0)
 
@@ -409,23 +414,23 @@ def test_rpcs_state_pull_marks_sync_and_got_batch(rig):
         return json.loads(asyncio.run(regs[name](d)))
     r = call("cc.playback.state", {})
     assert r["ok"] and r["state"]["fid"] == "A" and isinstance(r["now"], int)
-    assert who in M._sync_apps
+    assert who in playsync._sync_apps
     r = call("cc.reply.got", {"fids": ["X1", "X2", "../bad"], "sync": True}, caller=who2)
-    assert r["ok"] and who2 in M._got["X1"] and who2 in M._got["X2"] and "../bad" not in M._got
-    assert who2 in M._sync_apps, "got 带 sync 也算认服务端状态"
+    assert r["ok"] and who2 in playsync._got["X1"] and who2 in playsync._got["X2"] and "../bad" not in playsync._got
+    assert who2 in playsync._sync_apps, "got 带 sync 也算认服务端状态"
     call("cc.reply.got", {"fid": "X3"}, caller="voice_assistant_user_32345678-1234-1234-1234-123456789abc")
-    assert "voice_assistant_user_32345678-1234-1234-1234-123456789abc" not in M._sync_apps, "老 App 的 got 不算"
+    assert "voice_assistant_user_32345678-1234-1234-1234-123456789abc" not in playsync._sync_apps, "老 App 的 got 不算"
     assert call("cc.reply.got", {})["ok"] is False
 
 
 def test_seek_rpc_accepts_seconds(rig):
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playback_rpc
     regs = {}
 
     class LP:
         def register_rpc_method(self, name, fn):
             regs[name] = fn
-    M._register_playback_rpc(types.SimpleNamespace(local_participant=LP()))
+    playback_rpc._register_playback_rpc(types.SimpleNamespace(local_participant=LP()))
     PS.STATE.start("A", 3, PS.LOCAL, 30.0)
 
     def call(payload):
@@ -437,24 +442,25 @@ def test_seek_rpc_accepts_seconds(rig):
 
 
 def test_state_is_published_on_livekit_topic(monkeypatch):
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playsync
+    from closecrab.livekit import room as lk_room
     sent = []
-    monkeypatch.setattr(M, "_publish_reliable", lambda topic, payload: sent.append((topic, payload)) or True)
-    assert PS.STATE.listener is M.publish_play_state
+    monkeypatch.setattr(lk_room, "_publish_reliable", lambda topic, payload: sent.append((topic, payload)) or True)
+    assert PS.STATE.listener is playsync.publish_play_state
     PS.STATE.start("A", 1, PS.LIVE, None)
     assert sent and sent[-1][0] == "cc.playback.state" and sent[-1][1]["fid"] == "A"
 
 
 def test_live_gate_ignores_local_state(monkeypatch):
     """LiveKit 音轨开关只看播放器：App 本地播（状态在放、播放器空着）时音轨照样关，不白发静音包。"""
-    from closecrab.voice import livekit_out as M
+    from closecrab.livekit import speaker as lk_speaker
     from closecrab.playback import output as P
     from closecrab.playback.player import Sink, UnifiedPlayer
     pl = UnifiedPlayer([Sink(name="x", write=lambda b: None, online=lambda: True)], frame_interval_s=FRAME_S)
     monkeypatch.setattr(P, "_player", pl)
     PS.STATE.start("A", 1, PS.LOCAL, 10.0)
     assert P.progress()[2] is True, "对外的进度认状态"
-    assert M._still_playing() is False, "音轨开关不认"
+    assert lk_speaker._still_playing() is False, "音轨开关不认"
 
 
 def test_snapshot_op_marks_explicit_vs_reanchor():

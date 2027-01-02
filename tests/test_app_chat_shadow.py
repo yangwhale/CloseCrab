@@ -399,8 +399,8 @@ def shadow(monkeypatch):
 
 def test_publish_line_records_with_side_from_prefix(shadow, monkeypatch):
     from closecrab.channels.app import publish as LPub, voice_in as LV
-    from closecrab.voice import livekit_out as M
-    monkeypatch.setattr(M, "run_in_room", lambda fn: False)       # 没连上
+    from closecrab.livekit import room as lk_room
+    monkeypatch.setattr(lk_room, "run_in_room", lambda fn: False)       # 没连上
     LPub._publish_line("💬 飞书：喂", "ccu-1", source="feishu")
     LPub._publish_line("好的", "ccm-2", source="inbox")
     LPub._publish_line("📬 tommy 回报", "ccn-3", source="inbox")
@@ -409,10 +409,11 @@ def test_publish_line_records_with_side_from_prefix(shadow, monkeypatch):
 
 
 def test_publish_reply_text_records_even_when_not_connected(shadow, monkeypatch):
-    from closecrab.voice import livekit_out as M
-    monkeypatch.setattr(M, "_connected", False)
-    M.publish_reply_text("[casually] 搞定了", "f123")
-    M.publish_reply_text("[casually] 文字那轮", "f124", source="app")
+    from closecrab.app import reply_text
+    from closecrab.livekit import state as lk_state
+    monkeypatch.setattr(lk_state, "_connected", False)
+    reply_text.publish_reply_text("[casually] 搞定了", "f123")
+    reply_text.publish_reply_text("[casually] 文字那轮", "f124", source="app")
     lines = shadow.since(0)["lines"]
     assert [(l["id"], l["side"], l["source"], l["text"]) for l in lines] == [
         ("ccr-f123", "bot", "voice", "搞定了"), ("ccr-f124", "bot", "app", "文字那轮")]
@@ -422,9 +423,9 @@ def test_sidecar_publishes_reply_text_regardless_of_livekit_outlet():
     """播放器收下回复时 LiveKit 这一路不在线也要调 publish_reply_text（先记影子）。
     2026-12-14 起在 `_publish_reply_text_now`（收下那一刻）调，不再在 `_do_speak` 开播时调。"""
     src = source_of("closecrab.voice.discord_voice_sidecar")
-    i = src.index("livekit_out.publish_reply_text(text, fid, log=turn_log, queued=True, spoken=True)")
+    i = src.index("reply_text.publish_reply_text(text, fid, log=turn_log, queued=True, spoken=True)")
     assert 'if not fid:\n        return' in src[i - 300:i]
-    assert 'outs["livekit"]:\n        try:\n            from . import livekit_out' not in src
+    assert 'outs["livekit"]:\n        try:\n            from ..app import reply_text' not in src
 
 
 def test_app_text_and_voice_recorded_on_receive(shadow):

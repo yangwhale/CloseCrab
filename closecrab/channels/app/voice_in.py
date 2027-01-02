@@ -67,7 +67,7 @@ def _archive_app_voice(path: str, root: str | None = None, keep: int | None = No
         nums = [int(os.path.basename(f)[:3]) for f in glob.glob(os.path.join(out, "[0-9][0-9][0-9].json"))]
         seq = max(nums, default=0) + 1
         wav = os.path.join(out, f"{seq:03d}.wav")
-        # 绝对路径 + close_fds=False → posix_spawn，避开 macOS fork 带 gRPC 线程的崩溃（见 voice/livekit_out.py）
+        # 绝对路径 + close_fds=False → posix_spawn，避开 macOS fork 带 gRPC 线程的崩溃（见 app/reply_audio.py）
         subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", path,
                         "-ac", "1", "-ar", "48000", wav], check=True, timeout=30, close_fds=False)
         shutil.copyfile(path, os.path.join(out, f"{seq:03d}{os.path.splitext(path)[1] or '.m4a'}"))
@@ -345,7 +345,7 @@ class VoiceInMixin:
         except Exception as e:      # noqa: BLE001
             log.warning("读 App 语音流失败 (from=%s): %s", sender, e)
             return False
-        if not publish._app_sender_ok(sender):
+        if not publish.is_app_identity(sender):
             log.debug("cc.voice 丢弃：发送方 %r 不是 app 用户", sender)
             return False
         app_attention.note("cc.voice")         # 用户在关注（`app_attention`）

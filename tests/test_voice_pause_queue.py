@@ -36,7 +36,10 @@ FRAME_S = 0.004              # 真实 20 ms 一帧 → 4 ms：音频 5 倍速播
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
     from closecrab.voice import discord_voice_sidecar as D
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playsync
+    from closecrab.app import reply_audio
+    from closecrab.livekit import identity as lk_identity
+    from closecrab.livekit import room as lk_room
     from closecrab.playback import output as P
     from closecrab.playback.player import Sink, UnifiedPlayer
 
@@ -74,18 +77,18 @@ def rig(monkeypatch, tmp_path):
     monkeypatch.setattr(D, "_tts_pcm_stream", fake_tts)
     monkeypatch.setattr(D, "_synth_job_stream", lambda job: fake_tts(job.text))
 
-    monkeypatch.setattr(M, "publish_reply_turn",
+    monkeypatch.setattr(playsync, "publish_reply_turn",
                         lambda fid, seq, mode, paused=False: ev.append(
                             ("turn", fid, mode) + (("paused",) if paused else ())))
-    monkeypatch.setattr(M, "publish_reply_stop", lambda seq: ev.append(("stop_app",)))
-    monkeypatch.setattr(M, "publish_reply_audio_pcm",
+    monkeypatch.setattr(playsync, "publish_reply_stop", lambda seq: ev.append(("stop_app",)))
+    monkeypatch.setattr(reply_audio, "publish_reply_audio_pcm",
                         lambda fid, pcm, seq, **kw: ev.append(("push", fid)) or True)
-    monkeypatch.setattr(M, "is_connected", lambda: True)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
     ready = set()
-    monkeypatch.setattr(M, "local_ready", lambda fid: fid in ready)
-    monkeypatch.setattr(M, "mark_local_paused", lambda fid: ev.append(("mark_paused", fid)))
+    monkeypatch.setattr(playsync, "local_ready", lambda fid: fid in ready)
+    monkeypatch.setattr(playsync, "mark_local_paused", lambda fid: ev.append(("mark_paused", fid)))
 
-    yield types.SimpleNamespace(D=D, M=M, P=P, player=player, ev=ev, secs=secs, ready=ready, slow=slow)
+    yield types.SimpleNamespace(D=D, M=playsync, ID=lk_identity, P=P, player=player, ev=ev, secs=secs, ready=ready, slow=slow)
     player.close()
 
 
@@ -336,7 +339,7 @@ def _last_skip(rig, monkeypatch, *, paused: bool, local: bool):
     from closecrab.playback import playstate
     if local:
         rig.ready.add("A")
-        monkeypatch.setattr(rig.M, "_current_apps", lambda: ["app1"])
+        monkeypatch.setattr(rig.ID, "_current_apps", lambda: ["app1"])
         rig.M.forget_reply_acks()
 
     async def go():
@@ -479,7 +482,7 @@ def test_user_message_while_app_paused_local_segment(rig, monkeypatch):
     playstate.STATE.reset()
     rig.ready.add("A")
     M = rig.M
-    monkeypatch.setattr(M, "_current_apps", lambda: ["app1"])
+    monkeypatch.setattr(rig.ID, "_current_apps", lambda: ["app1"])
     monkeypatch.setattr(M, "forget_reply_acks", M.forget_reply_acks)
     M.forget_reply_acks()
 

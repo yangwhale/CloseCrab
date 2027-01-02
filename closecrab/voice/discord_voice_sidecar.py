@@ -1212,9 +1212,10 @@ async def _do_speak(text: str, fid: str = "", backend: str = ""):
     if fid and wrote > 0 and not _tts_interrupted:
         _card_audio(fid, lambda: _read_buf(fid))
         try:
-            from . import livekit_out
-            if livekit_out.is_connected():
-                livekit_out.publish_reply_audio(fid, _buf_path(fid))
+            from ..app import reply_audio
+            from ..livekit import room as lk_room
+            if lk_room.is_connected():
+                reply_audio.publish_reply_audio(fid, _buf_path(fid))
         except Exception:
             log.warning("回复音频推 App 调度失败 fid=%s", fid, exc_info=True)
 
@@ -1274,9 +1275,10 @@ async def _on_synth_done(job) -> None:  # noqa: ANN001
     _card_audio(job.fid, job.pcm)
     what = "直播段整段推" if (job.readers > 0 or _current_reply_fid == job.fid) else "提前推"
     try:
-        from . import livekit_out
-        if livekit_out.is_connected():
-            livekit_out.publish_reply_audio_pcm(job.fid, job.pcm(), job.seq, what=what)
+        from ..app import reply_audio
+        from ..livekit import room as lk_room
+        if lk_room.is_connected():
+            reply_audio.publish_reply_audio_pcm(job.fid, job.pcm(), job.seq, what=what)
         else:
             log.info("回复音频没推 App fid=%s（%s）：LiveKit 没连上", job.fid, what)
     except Exception:
@@ -1315,8 +1317,8 @@ def _cancel_reply_jobs(reason: str = "") -> int:
         except Exception:
             log.exception("取消合成任务失败")
     try:
-        from . import livekit_out
-        livekit_out.publish_reply_stop(_reply_seq)
+        from ..app import playsync
+        playsync.publish_reply_stop(_reply_seq)
     except Exception:
         log.debug("通知 App 停本地播放失败", exc_info=True)
     return n
@@ -1330,7 +1332,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
     """轮到一段正式回复了。顺序由这个串行 consumer 定，怎么播看这段合成到哪了：
 
     - 合成失败（无语音）→ 告诉 App `none`，跳过，后面照常。
-    - 合成完、而且房间里每个 App 都已经把完整音频存进本地（`livekit_out.local_ready`）→ `local`：
+    - 合成完、而且房间里每个 App 都已经把完整音频存进本地（`app.playsync.local_ready`）→ `local`：
       LiveKit 这一路不推流，App 播本地文件；等 App 回 `cc.reply.done`（上限＝时长＋15 秒）。
     - 否则（还在合成 / 有老 App / App 还没回 got）→ `live`：照旧边合成边推流（Chris 12-14 17:26：
       「当前要播的这一段，用直播流以最快速度发出去」）。
@@ -1341,7 +1343,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
     """
     import time as _time
     global _tts_active, _tts_interrupted
-    from . import livekit_out
+    from ..app import playsync
     from ..playback import output as playback
 
     global _current_reply_fid
@@ -1351,12 +1353,12 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
     if job.finished and not job.ok and not job.missing_text:
         log.warning("TTS 跳过 fid=%s seq=%d：合成失败（%s），这段无语音", fid, job.seq, job.reason)
         _note_unsynthesized(fid, job.text, f"合成失败：{job.reason}")
-        livekit_out.publish_reply_turn(fid, job.seq, "none")
+        playsync.publish_reply_turn(fid, job.seq, "none")
         _forget_job(job)
         _finish_cards(fid, "合成失败")
         return
     # 缺字的段（被截断）不本地播：App 手上就算有文件也只是半截，要走直播流从断点接着合成（12-15）。
-    local = bool(job.finished and job.complete and livekit_out.local_ready(fid))
+    local = bool(job.finished and job.complete and playsync.local_ready(fid))
     mode = "local" if local else "live"
     # 暂停按在两段之间（`playback.pause` 时没在放）：这一段装好先停在 0 秒，等继续 / 跳过 / 新消息。
     held = playback.take_hold_next()
@@ -1366,11 +1368,11 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
     playstate.STATE.start(fid, job.seq, mode, job.duration if (job.finished and job.complete) else None,
                           paused=held, pos=start_pos)
     if held:
-        livekit_out.publish_reply_turn(fid, job.seq, mode, paused=True)
+        playsync.publish_reply_turn(fid, job.seq, mode, paused=True)
         if local:
-            livekit_out.mark_local_paused(fid)      # 停着的时间不算 App 本地播的超时
+            playsync.mark_local_paused(fid)      # 停着的时间不算 App 本地播的超时
     else:
-        livekit_out.publish_reply_turn(fid, job.seq, mode)
+        playsync.publish_reply_turn(fid, job.seq, mode)
     log.info("TTS 轮到 fid=%s seq=%d → %s（合成%s）%s", fid, job.seq, mode,
              "完了" if job.finished else "中", "，用户暂停着：先停住" if held else "")
 
@@ -1433,7 +1435,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
                 if pr and pr[3] == fid and pr[1] > 0:
                     playstate.STATE.set_dur(fid, pr[1])
             if job.finished and not job.ok and wrote == 0:
-                livekit_out.publish_reply_turn(fid, job.seq, "none")
+                playsync.publish_reply_turn(fid, job.seq, "none")
             if wrote > 0 and not _tts_interrupted and not _skipping(fid):
                 await playback.wait_playout(wrote / 4 / 48000 + 10.0, skip=lambda: _skipping(fid))
             if job.finished and (job.missing_text or job.incomplete) and not filled and not _skipping(fid):
@@ -1444,7 +1446,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
             # 没有实时出口：播放器不经手，重播 / 历史取回要的落盘文件这里补写一份。
             _write_buf_file(fid, job.pcm())
         if local and not _tts_interrupted and not _skipping(fid):
-            why = await livekit_out.wait_local_done(
+            why = await playsync.wait_local_done(
                 fid, job.duration + _LOCAL_DONE_GRACE_S,
                 cancelled=lambda: _tts_interrupted or _skipping(fid), follow_state=True)
             if why == "cancelled" and _skipping(fid):
@@ -1461,7 +1463,7 @@ async def _play_job(job, start_pos: float = 0.0) -> None:  # noqa: ANN001
             log.info("TTS 跳过 fid=%s seq=%d（%s）", fid, job.seq, skip_why)
             # 告诉 App 这段不播了：它本地放着 / 停着这段（App 本地播、或者暂停时装到本地的那份）就停掉，
             # 按钮回到「播放」。按跳过的那台自己已经停了，别的设备靠这一包。
-            livekit_out.publish_reply_turn(fid, job.seq, "skip")
+            playsync.publish_reply_turn(fid, job.seq, "skip")
             pr = playback.progress()
             if pr and pr[3] == fid:
                 playback.stop()
@@ -1537,7 +1539,7 @@ async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
     """【consumer】重播某一段（2026-12-15，Chris 11:07：「MacBook 上点个重播，手机上就能听见声音」）。
 
     任何设备点重播 → `request_replay` 把它排到队列最前面、当前段让路 → 轮到这里：服务端播放状态换成这段，
-    房间里每台设备跟着放。怎么出声跟正常轮到一段一样（`livekit_out.local_ready` → `playstate.choose_mode`）：
+    房间里每台设备跟着放。怎么出声跟正常轮到一段一样（`app.playsync.local_ready` → `playstate.choose_mode`）：
     每台 App 都有这段的文件、都认服务端状态 → local（各自本地放，LiveKit 这一路不推）；否则 → live（服务端从
     重播缓存推直播流，所有设备听流 —— 手机没文件也听得到）。Discord / Zello 照旧由播放器实时放。
     放完 / 跳过 / 停止 / 新消息：同正常段。
@@ -1546,7 +1548,7 @@ async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
     """
     import time as _time
     global _current_reply_fid, _tts_interrupted, _reply_seq
-    from . import livekit_out
+    from ..app import playsync
     from ..playback import output as playback
 
     job = _shelved_jobs.get(fid)
@@ -1568,7 +1570,7 @@ async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
         log.info("重播 fid=%s：服务端重播缓存没了，放不了", fid)
         return
     start_pos = min(max(0.0, float(start_pos or 0.0)), max(0.0, dur - 0.5))
-    local = bool(livekit_out.local_ready(fid))
+    local = bool(playsync.local_ready(fid))
     _reply_seq += 1
     seq = _reply_seq
     mode = "local" if local else "live"
@@ -1577,7 +1579,7 @@ async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
     _current_reply_fid = fid
     t0 = _time.monotonic()
     # 老 App（单台、会本地播的那版）靠 turn 知道要本地放；新 App 看状态。
-    livekit_out.publish_reply_turn(fid, seq, mode)
+    playsync.publish_reply_turn(fid, seq, mode)
     _refresh_state_queue()
     playstate.STATE.start(fid, seq, mode, dur, pos=start_pos)
     log.info("TTS 重播 fid=%s seq=%d → %s（%.1fs）%s", fid, seq, mode, dur,
@@ -1594,13 +1596,13 @@ async def _play_replay(fid: str, start_pos: float = 0.0) -> None:  # noqa: C901
             finally:
                 _tts_active_set(False)
         if local and not _tts_interrupted and not _skipping(fid):
-            why = await livekit_out.wait_local_done(
+            why = await playsync.wait_local_done(
                 fid, dur + _LOCAL_DONE_GRACE_S,
                 cancelled=lambda: _tts_interrupted or _skipping(fid), follow_state=True)
             log.info("TTS 重播 fid=%s App 本地放结束: %s（等了 %.1fs）", fid, why, _time.monotonic() - t0)
         if _skipping(fid):
             log.info("TTS 重播 fid=%s 让路（%s）", fid, _skip_fids.get(fid, ""))
-            livekit_out.publish_reply_turn(fid, seq, "skip")
+            playsync.publish_reply_turn(fid, seq, "skip")
             pr = playback.player_progress()
             if pr and pr[3] == fid:
                 playback.stop()
@@ -1789,7 +1791,8 @@ async def _finish_missing(job) -> tuple[int, bool]:  # noqa: ANN001
     **补不全就不推**（Chris 12-15 09:08「音频不完整，你推它干啥，不用推」）：App 上这段没有框，
     一眼就看得出这段有问题；只打一条 WARNING 写清断点、补了几轮、为什么补不全。
     返回 (补上的字节数, 补完没有)；被打断 / 跳过时「补完没有」为 False，调用方另外看那两个状态。"""
-    from . import livekit_out
+    from ..app import reply_audio
+    from ..livekit import room as lk_room
     from ..playback import output as playback
     fid = job.fid
     extra: list[bytes] = []
@@ -1843,8 +1846,8 @@ async def _finish_missing(job) -> tuple[int, bool]:  # noqa: ANN001
     full = job.pcm() + b"".join(extra)
     _card_audio(fid, lambda: full)
     try:
-        if livekit_out.is_connected():
-            livekit_out.publish_reply_audio_pcm(fid, full, job.seq, what="补完后推")
+        if lk_room.is_connected():
+            reply_audio.publish_reply_audio_pcm(fid, full, job.seq, what="补完后推")
     except Exception:
         log.warning("推补完的回复音频失败 fid=%s", fid, exc_info=True)
     return added, True
@@ -1961,8 +1964,8 @@ def is_paused_for_user() -> bool:
     cur = _current_reply_fid
     if cur:
         try:
-            from . import livekit_out
-            return livekit_out.local_paused(cur)
+            from ..app import playsync
+            return playsync.local_paused(cur)
         except Exception:
             log.debug("读 App 本地播暂停状态失败，按没暂停算", exc_info=True)
             return False
@@ -2008,8 +2011,8 @@ def user_returned(reason: str = "") -> bool:
         playstate.STATE.shelve(cur, pos or 0.0)
         _skip_fids[cur] = "用户发了新消息（搁置）"
         try:
-            from . import livekit_out
-            livekit_out.clear_local_pause(cur)        # App 记的「这段我停着」作废，`wait_local_done` 立刻放行
+            from ..app import playsync
+            playsync.clear_local_pause(cur)        # App 记的「这段我停着」作废，`wait_local_done` 立刻放行
         except Exception:
             log.debug("清 App 暂停账失败", exc_info=True)
     else:
@@ -2094,8 +2097,8 @@ def _drop_item(item) -> bool:  # noqa: ANN001
         _finish_cards(item.fid, "这段不播了", stop=True)
     job = item.job
     try:
-        from . import livekit_out
-        livekit_out.publish_reply_turn(item.fid, getattr(job, "seq", 0), "skip")
+        from ..app import playsync
+        playsync.publish_reply_turn(item.fid, getattr(job, "seq", 0), "skip")
     except Exception:
         log.debug("通知 App 失败", exc_info=True)
     if job is not None:
@@ -2260,9 +2263,9 @@ def _publish_reply_text_now(text: str, fid: str, turn_log: str | None) -> None:
     if not fid:
         return
     try:
-        from . import livekit_out
+        from ..app import reply_text
         # 播放器收下了 ⇒ 这一行进了 TTS（影子 spoken=true）
-        livekit_out.publish_reply_text(text, fid, log=turn_log, queued=True, spoken=True)
+        reply_text.publish_reply_text(text, fid, log=turn_log, queued=True, spoken=True)
     except Exception:
         log.debug("回复文字发 App 失败", exc_info=True)
 
@@ -2292,8 +2295,8 @@ def stream_speak_text(text: str, fid: str = "", backend: str = "",
     loop = _sidecar_loop
     if loop is None or loop.is_closed():
         return False
-    from . import livekit_out
-    if not livekit_out.is_connected():
+    from ..livekit import room as lk_room
+    if not lk_room.is_connected():
         return False
     if _speak_queue is None:
         return False
@@ -2409,8 +2412,8 @@ async def _start_ipc_listener(bot_name: str):
             text = (payload.get("text") or "").strip()
             ok = False
             # 闸门跟 stream_speak_text 一致：LiveKit 在线（Discord 语音 2027-01-02 归档）。
-            from . import livekit_out
-            if text and _speak_queue is not None and livekit_out.is_connected():
+            from ..livekit import room as lk_room
+            if text and _speak_queue is not None and lk_room.is_connected():
                 await _enqueue_speak(text, str(payload.get("fid") or ""),
                                      backend=payload.get("backend", ""))
                 ok = True

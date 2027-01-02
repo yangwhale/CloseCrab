@@ -142,7 +142,7 @@ def configure(room: str, *, start_pruner: bool = True) -> None:
 
 
 def room_name() -> Optional[str]:
-    """附件存在哪个房间：LiveKit 通道配过的那个；没配过就跟聊天影子的房间走（它在 `livekit_out.start` 时就定了）。"""
+    """附件存在哪个房间：LiveKit 通道配过的那个；没配过就跟聊天影子的房间走（它在 `livekit.room.start` 时就定了）。"""
     if _room_name:
         return _room_name
     try:

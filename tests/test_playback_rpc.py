@@ -5,7 +5,7 @@ Chris 2026-09-17：「你就想办法把那个控制开关搬过来就行」。
 背景是飞书卡片上有一整套播放控制（暂停/继续/重播/快进退），
 而 iOS app 里一个都没有 —— 人在手机上听，却要切到飞书去按暂停。
 
-⚠️ 这份测试不导入 livekit_out 整个模块（它拖 livekit SDK 和一条 asyncio 循环），
+⚠️ 这份测试不导入 `app/playback_rpc.py` 整个模块（它拖 livekit SDK 和一条 asyncio 循环），
    直接把 `_register_playback_rpc` 的源码抠出来 exec，喂一个假 room 和假 playback。
    被测的是 handler 里的判断，那部分没有外部依赖。
 """
@@ -43,7 +43,7 @@ def _done():
     assert not bad, "失败：\n" + "\n".join(bad)
 
 
-SRC = "closecrab.voice.livekit_out"
+SRC = "closecrab.app.playback_rpc"
 src = RPC_PREFIX = _m = None
 
 
@@ -55,7 +55,7 @@ def _load_source():
     m = re.search(r"^_RPC_PREFIX = (.+)$", src, re.M)
     assert m, "_RPC_PREFIX 不见了"
     RPC_PREFIX = eval(m.group(1).strip())
-    _m = re.search(r"^def _register_playback_rpc\(room\).*?\n(?=\S)", src, re.M | re.S)
+    _m = re.search(r"^def _register_playback_rpc\(room\).*?\n(?=\S|\Z)", src, re.M | re.S)
     assert _m, "_register_playback_rpc 不见了"
 
 
@@ -133,7 +133,7 @@ def build():
     assert body != _m.group(0), "RPC handler 不再从 bot_voice_client 取 client 了"
     ns["_GET_CLIENT"] = lambda: client
     ns["_RPC_PREFIX"] = RPC_PREFIX
-    # livekit_out 模块级 import 的 `app_attention`（12 月起播放控制记一笔「用户在关注」）：
+    # `app/playback_rpc.py` 模块级 import 的 `app_attention`（12 月起播放控制记一笔「用户在关注」）：
     # 抠出来 exec 的 handler 拿不到模块全局，这里给个记账的替身。
     pb.attention = []
     ns["app_attention"] = types.SimpleNamespace(note=lambda what, who: pb.attention.append((what, who)))
@@ -149,7 +149,7 @@ def build():
     client._sidecar = lambda: sc
     client._note_pause = lambda fid, who, paused: pb.notes.append((fid, who, paused))
     client._clear_pause = lambda fid: None
-    ns["_sidecar"] = lambda: sc
+    ns["_playback_engine"] = lambda: sc
     ns["_sidecar_attr"] = lambda name, default=None: getattr(sc, name, default)
 
     def _clear_hold():
@@ -345,9 +345,10 @@ def test_token_allows_data():
     print("\n── token 必须放开 data，否则 RPC 回不去 ──")
     # RPC 架在数据通道上，响应也是一次 data publish。can_publish_data=False 的话
     # 现象是「客户端一直等到超时」而服务端毫无动静 —— 看着像没注册上。
-    check("⭐ can_publish_data=True", re.search(r"can_publish_data=True", src) is not None)
+    room_src = source_of("closecrab.livekit.room")      # 签票在房间连接那个文件里
+    check("⭐ can_publish_data=True", re.search(r"can_publish_data=True", room_src) is not None)
     check("can_subscribe 仍然是 False（「只说不听」没破）",
-          re.search(r"can_subscribe=False", src) is not None)
+          re.search(r"can_subscribe=False", room_src) is not None)
     _done()
 
 

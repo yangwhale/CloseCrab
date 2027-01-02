@@ -807,7 +807,7 @@ _shadow_lock = threading.Lock()
 
 
 def configure(bot_name: str, room: str, **kw) -> AppChatShadow:
-    """`livekit_out.start` 调：这个进程的 App 聊天影子记到哪个房间。同一房间重复调不重建。"""
+    """`livekit.room.start` 调：这个进程的 App 聊天影子记到哪个房间。同一房间重复调不重建。"""
     global _shadow
     with _shadow_lock:
         if _shadow is not None and _shadow.bot_name == bot_name and _shadow.room == room:
@@ -888,7 +888,7 @@ def set_reaction(line_id: str, emoji: str, on: bool, side: str = "bot") -> tuple
 
 
 def register_history_rpc(room) -> None:  # noqa: ANN001
-    """在房间连接上注册 `cc.history`。`livekit_out._session` 每次连上调一次。
+    """在房间连接上注册 `cc.history`。`livekit.room._session` 每次连上调一次。
 
     入参 JSON `{"since_seq": int?, "limit": int?}`；回包见 `AppChatShadow.since`。
     预期调用方：App 的 `CCChatSync`（连上房间 / 回到前台时）。手机和 Mac 同一套。

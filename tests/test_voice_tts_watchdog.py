@@ -333,8 +333,9 @@ def test_partial_batch_trimmed_to_last_complete_batch():
 # ── 3. 真卡住：轮到播时从断点补完，推完整音频 ──────────────────────────────────────────
 
 def _capture_push(side, monkeypatch):
+    from closecrab.app import reply_audio
     pushes = []
-    monkeypatch.setattr(side.M, "publish_reply_audio_pcm",
+    monkeypatch.setattr(reply_audio, "publish_reply_audio_pcm",
                         lambda fid, pcm, seq, what="提前推":
                         pushes.append((fid, len(pcm), what)) or True)
     return pushes
@@ -585,8 +586,8 @@ def test_incomplete_job_never_plays_local(side, monkeypatch):
 def test_reply_audio_attributes_have_no_incomplete_flag():
     """推出去的一律是完整音频，没有 incomplete 键（12-15 09:08 撤掉）；也不接受这个参数。"""
     import inspect
-    from closecrab.voice import livekit_out as M
-    a = M.reply_audio_attributes("f1", 3.0, 5, pre=True)
+    from closecrab.app import reply_audio
+    a = reply_audio.reply_audio_attributes("f1", 3.0, 5, pre=True)
     assert a["pre"] == "1" and a["fid"] == "f1" and "incomplete" not in a
-    for fn in (M.reply_audio_attributes, M.publish_reply_audio_pcm, M._send_reply_audio_pcm):
+    for fn in (reply_audio.reply_audio_attributes, reply_audio.publish_reply_audio_pcm, reply_audio._send_reply_audio_pcm):
         assert "incomplete" not in inspect.signature(fn).parameters

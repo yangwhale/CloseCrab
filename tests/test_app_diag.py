@@ -23,7 +23,7 @@ class _Reader:
 def _lk(monkeypatch, tmp_path):
     monkeypatch.setattr(LD, "DIAG_DIR", str(tmp_path))
     monkeypatch.setattr(LD, "DIAG_REQUEST", str(tmp_path / "REQUEST"))
-    monkeypatch.setattr(LPub, "_app_sender_ok", lambda who: who == "app-user")
+    monkeypatch.setattr(LPub, "is_app_identity", lambda who: who == "app-user")
     return LC.AppChannel.__new__(LC.AppChannel)
 
 

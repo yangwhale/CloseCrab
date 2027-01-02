@@ -21,9 +21,10 @@ import types
 sys.path.insert(0, ".")
 
 from closecrab.app import attention as A  # noqa: E402
-from closecrab.voice import livekit_out  # noqa: E402
+from closecrab.livekit import identity as lk_identity  # noqa: E402
+from closecrab.livekit import room as lk_room  # noqa: E402
 
-GOOD = "app-chris"   # 下面 monkeypatch `_app_sender_ok`，不依赖真实 identity 规则
+GOOD = "app-chris"   # 下面 monkeypatch `is_app_identity`，不依赖真实 identity 规则
 
 
 class Clock:
@@ -153,8 +154,8 @@ def test_register_rpc_and_republish_on_connect(monkeypatch):
     c = Clock()
     s = _state(c)
     monkeypatch.setattr(A, "STATE", s)
-    monkeypatch.setattr(livekit_out, "_app_sender_ok", lambda who: who == GOOD)
-    monkeypatch.setattr(livekit_out, "run_in_room", lambda fn: False)
+    monkeypatch.setattr(lk_identity, "is_app_identity", lambda who: who == GOOD)
+    monkeypatch.setattr(lk_room, "run_in_room", lambda fn: False)
     s.note("before")
     s.plan()
     s.take()                                     # 上一条连接上写过了
@@ -180,9 +181,9 @@ def test_note_ignores_machine_participants(monkeypatch):
     c = Clock()
     s = _state(c)
     monkeypatch.setattr(A, "STATE", s)
-    monkeypatch.setattr(livekit_out, "_app_sender_ok", lambda who: who == GOOD)
+    monkeypatch.setattr(lk_identity, "is_app_identity", lambda who: who == GOOD)
     calls = []
-    monkeypatch.setattr(livekit_out, "run_in_room", lambda fn: calls.append(fn) or True)
+    monkeypatch.setattr(lk_room, "run_in_room", lambda fn: calls.append(fn) or True)
     A.note("cc.playback.pause", "agent-AJ_1")
     assert s.last_ms == 0 and not calls
     A.note("cc.playback.pause", GOOD)
@@ -196,7 +197,7 @@ def test_not_connected_does_not_wedge(monkeypatch):
     c = Clock()
     s = _state(c)
     monkeypatch.setattr(A, "STATE", s)
-    monkeypatch.setattr(livekit_out, "run_in_room", lambda fn: False)
+    monkeypatch.setattr(lk_room, "run_in_room", lambda fn: False)
     A.note("lk.chat")
     assert s.plan() == 0.0                        # 没连上没卡在 pending 上，连上时 register 能补
 
@@ -207,9 +208,8 @@ def test_user_action_entry_points_note_attention():
     lk = source_of("closecrab.channels.app")
     for src in ("lk.chat", "cc.voice", "cc.post", "cc.react", "cc.turn.stop"):
         assert f'app_attention.note("{src}"' in lk, src
-    out = source_of("closecrab.voice.livekit_out")
-    assert 'app_attention.note(f"cc.playback.{method}", who)' in out
-    assert "app_attention.register(room)" in out
+    assert 'app_attention.note(f"cc.playback.{method}", who)' in source_of("closecrab.app.playback_rpc")
+    assert "app_attention.register(room)" in source_of("closecrab.livekit.room")
 
 
 # ── 6. 契约表 ──────────────────────────────────────────────────────────────

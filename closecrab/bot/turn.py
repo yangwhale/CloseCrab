@@ -182,7 +182,7 @@ class TurnMixin:
         self._ensure_turn_store_loader(_turn_store)
 
         # App 底部那行小灰字（cc.status）：开始时刻给出去，耗时由 App 自己算。
-        # 过程中只在 ctx / 轮次变了时再发（`_on_step` 里，这里先限一道 1 秒、livekit_out 再限 3 秒）。
+        # 过程中只在 ctx / 轮次变了时再发（`_on_step` 里，这里先限一道 1 秒、app/status.py 再限 3 秒）。
         import time as _time
         _status_started = _time.time()
         _status_last = [0.0]

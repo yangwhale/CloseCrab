@@ -79,9 +79,9 @@ class RestartMixin:
             return
         loop = asyncio.get_running_loop()
         text = _sr.done_text(info, await loop.run_in_executor(None, _sr.code_version))
-        from ...voice import livekit_out
+        from ...livekit import room as lk_room
         deadline = loop.time() + 20.0
-        while not livekit_out.is_connected() and loop.time() < deadline:
+        while not lk_room.is_connected() and loop.time() < deadline:
             await asyncio.sleep(0.2)
         _sr.speak(_sr.SPEAK_AFTER)
         chat_id = str(info.get("chat_id") or "") or self._self_restart_target()[1]

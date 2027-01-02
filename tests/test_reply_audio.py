@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""每段回复的完整音频 → App 本地缓存（LiveKit 字节流 `cc.reply-audio`，`livekit_out.publish_reply_audio`）。
+"""每段回复的完整音频 → App 本地缓存（LiveKit 字节流 `cc.reply-audio`，`app.reply_audio.publish_reply_audio`）。
 
 2026-12-09 Chris 12-09：App 本地有这段的音频文件 → 气泡上的重播 / ±10 秒 / 暂停走本地播；
 没有 → 照旧发 RPC。服务端只负责「整段写完后编码成 m4a 推过去」。
@@ -27,7 +27,8 @@ import types
 import pytest
 
 sys.path.insert(0, ".")
-from closecrab.voice import livekit_out as M  # noqa: E402
+from closecrab.app import reply_audio  # noqa: E402
+from closecrab.livekit import state as lk_state  # noqa: E402
 
 APP = "voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950e"
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
@@ -77,15 +78,15 @@ def _room(identities, fail=False):
 @pytest.fixture
 def connected(monkeypatch):
     def _set(room):
-        monkeypatch.setattr(M, "_room", room)
-        monkeypatch.setattr(M, "_connected", True)
+        monkeypatch.setattr(lk_state, "_room", room)
+        monkeypatch.setattr(lk_state, "_connected", True)
     yield _set
 
 
 # ── 1. 编码 ────────────────────────────────────────────────────────────
 
 def test_ffmpeg_cmd_shape():
-    cmd = M._reply_audio_ffmpeg_cmd("/x/a.pcm", "/y/b.m4a")
+    cmd = reply_audio._reply_audio_ffmpeg_cmd("/x/a.pcm", "/y/b.m4a")
     s = " ".join(cmd)
     assert "-f s16le -ar 48000 -ac 2 -i /x/a.pcm" in s
     assert "-c:a alac" in s
@@ -132,7 +133,7 @@ def _decode_s16le(path):
 def test_encode_real_m4a_lossless(tmp_path, same_lr):
     src = tmp_path / "f1.pcm"
     pcm = _write_pcm_rich(src, 1.5, same_lr=same_lr)
-    data = M._encode_reply_m4a(str(src))
+    data = reply_audio._encode_reply_m4a(str(src))
     assert data and data[4:8] == b"ftyp"
     out = tmp_path / "o.m4a"
     out.write_bytes(data)
@@ -157,7 +158,7 @@ def test_encode_odd_tail_bytes_lossless(tmp_path):
     pcm = _write_pcm_rich(src, 0.3)
     with open(src, "ab") as f:
         f.write(b"\x01\x02\x03")
-    data = M._encode_reply_m4a(str(src))
+    data = reply_audio._encode_reply_m4a(str(src))
     assert data
     out = tmp_path / "o2.m4a"
     out.write_bytes(data)
@@ -165,7 +166,7 @@ def test_encode_odd_tail_bytes_lossless(tmp_path):
 
 
 def test_encode_failure_is_none(tmp_path):
-    assert M._encode_reply_m4a(str(tmp_path / "不存在.pcm")) is None
+    assert reply_audio._encode_reply_m4a(str(tmp_path / "不存在.pcm")) is None
 
 
 # ── 2. 发送参数 ────────────────────────────────────────────────────────
@@ -173,10 +174,10 @@ def test_encode_failure_is_none(tmp_path):
 def test_send_params_only_to_app(tmp_path, connected, monkeypatch):
     src = tmp_path / "abc123.pcm"
     n = _write_pcm(src, 0.5)
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: b"\x00\x00\x00\x20ftypM4A " + b"x" * 100)
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: b"\x00\x00\x00\x20ftypM4A " + b"x" * 100)
     room = _room([APP, "jarvis-speaker", "agent-AJ_xyz"])
     connected(room)
-    assert asyncio.run(M._send_reply_audio("abc123", str(src))) is True
+    assert asyncio.run(reply_audio._send_reply_audio("abc123", str(src))) is True
     (name, kw), = room.local_participant.calls
     assert name == "abc123.m4a"
     assert kw["topic"] == "cc.reply-audio"
@@ -191,51 +192,51 @@ def test_no_app_no_encode(tmp_path, connected, monkeypatch):
     src = tmp_path / "f.pcm"
     _write_pcm(src, 0.1)
     called = []
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: called.append(p) or b"x")
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: called.append(p) or b"x")
     room = _room(["jarvis-speaker", "agent-AJ_xyz"])
     connected(room)
-    assert asyncio.run(M._send_reply_audio("f", str(src))) is False
+    assert asyncio.run(reply_audio._send_reply_audio("f", str(src))) is False
     assert not called and not room.local_participant.calls
 
 
 def test_send_failure_is_false_not_raise(tmp_path, connected, monkeypatch):
     src = tmp_path / "f.pcm"
     _write_pcm(src, 0.1)
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: b"ftyp")
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: b"ftyp")
     connected(_room([APP], fail=True))
-    assert asyncio.run(M._send_reply_audio("f", str(src))) is False
+    assert asyncio.run(reply_audio._send_reply_audio("f", str(src))) is False
 
 
 def test_encode_failure_not_sent(tmp_path, connected, monkeypatch):
     src = tmp_path / "f.pcm"
     _write_pcm(src, 0.1)
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: None)
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: None)
     room = _room([APP])
     connected(room)
-    assert asyncio.run(M._send_reply_audio("f", str(src))) is False
+    assert asyncio.run(reply_audio._send_reply_audio("f", str(src))) is False
     assert not room.local_participant.calls
 
 
 def test_too_big_not_sent(tmp_path, connected, monkeypatch):
     src = tmp_path / "f.pcm"
     _write_pcm(src, 0.1)
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: b"x" * (M._REPLY_AUDIO_MAX_BYTES + 1))
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: b"x" * (reply_audio._REPLY_AUDIO_MAX_BYTES + 1))
     room = _room([APP])
     connected(room)
-    assert asyncio.run(M._send_reply_audio("f", str(src))) is False
+    assert asyncio.run(reply_audio._send_reply_audio("f", str(src))) is False
     assert not room.local_participant.calls
 
 
 # ── 3. 调度闸门 ────────────────────────────────────────────────────────
 
 def test_publish_noop_when_not_connected_or_bad_fid(monkeypatch):
-    monkeypatch.setattr(M, "_connected", False)
-    M.publish_reply_audio("abc", "/tmp/x.pcm")             # 不抛
-    monkeypatch.setattr(M, "_connected", True)
-    monkeypatch.setattr(M, "_loop", None)
-    M.publish_reply_audio("abc", "/tmp/x.pcm")
-    M.publish_reply_audio("../etc", "/tmp/x.pcm")
-    M.publish_reply_audio("", "/tmp/x.pcm")
+    monkeypatch.setattr(lk_state, "_connected", False)
+    reply_audio.publish_reply_audio("abc", "/tmp/x.pcm")             # 不抛
+    monkeypatch.setattr(lk_state, "_connected", True)
+    monkeypatch.setattr(lk_state, "_loop", None)
+    reply_audio.publish_reply_audio("abc", "/tmp/x.pcm")
+    reply_audio.publish_reply_audio("../etc", "/tmp/x.pcm")
+    reply_audio.publish_reply_audio("", "/tmp/x.pcm")
 
 
 # ── 4. 接线 / 契约表 ────────────────────────────────────────────────────
@@ -243,7 +244,7 @@ def test_publish_noop_when_not_connected_or_bad_fid(monkeypatch):
 def test_sidecar_calls_publish_after_end():
     src = source_of("closecrab.voice.discord_voice_sidecar")
     i_end = src.index("playback.end()\n        if _tts_interrupted:")
-    i_pub = src.index("livekit_out.publish_reply_audio(fid, _buf_path(fid))")
+    i_pub = src.index("reply_audio.publish_reply_audio(fid, _buf_path(fid))")
     assert i_pub > i_end
 
 

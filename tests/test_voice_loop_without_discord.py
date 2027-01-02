@@ -8,7 +8,7 @@
 2027-01-02 Discord 语音整条归档后，语音线程是唯一的一条。这里测三件事：
 
 1. `stream_speak_text` 收下，**LiveKit 那一路真的收到 PCM**
-   （走真的 `_do_speak` + 真的统一播放器；只 mock 掉 TTS 后端和 livekit_out 的出网部分）。
+   （走真的 `_do_speak` + 真的统一播放器；只 mock 掉 TTS 后端和 LiveKit 的出网部分）。
 2. 语音线程幂等（原来还测 Discord 开 / 关不影响语音线程，随 Discord 语音归档删掉）。
 3. 打断三档（all / hints / keep）在新线程上照旧。
 
@@ -25,7 +25,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pytest  # noqa: E402
 
 from closecrab.voice import discord_voice_sidecar as dvs  # noqa: E402
-from closecrab.voice import livekit_out  # noqa: E402
+from closecrab.app import reply_audio  # noqa: E402
+from closecrab.app import reply_text  # noqa: E402
+from closecrab.livekit import room as lk_room  # noqa: E402
+from closecrab.livekit import speaker as lk_speaker  # noqa: E402
 from closecrab.playback import output as playback  # noqa: E402
 from closecrab.bot.voice_client import BotVoiceClient  # noqa: E402
 
@@ -77,11 +80,11 @@ def voice_loop():
 def lk(monkeypatch, voice_loop):
     """LiveKit 假出口：在线，收到的 PCM 记下来。"""
     got = []
-    monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
-    monkeypatch.setattr(livekit_out, "write_threadsafe", lambda pcm: got.append(bytes(pcm)))
-    monkeypatch.setattr(livekit_out, "clear", lambda: None)
-    monkeypatch.setattr(livekit_out, "publish_reply_text", lambda text, fid: None)
-    monkeypatch.setattr(livekit_out, "publish_reply_audio", lambda fid, path: None)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
+    monkeypatch.setattr(lk_speaker, "write_threadsafe", lambda pcm: got.append(bytes(pcm)))
+    monkeypatch.setattr(lk_speaker, "clear", lambda: None)
+    monkeypatch.setattr(reply_text, "publish_reply_text", lambda text, fid: None)
+    monkeypatch.setattr(reply_audio, "publish_reply_audio", lambda fid, path: None)
     yield got
     # 收尾：清队列、停播，别把状态留给下一条
     dvs.barge_in("test-teardown")
@@ -121,13 +124,13 @@ def test_livekit_receives_pcm(lk, monkeypatch):
 
 def test_no_outlet_still_rejected(voice_loop, monkeypatch):
     """反例：语音线程活着，但一个出口都没有 —— 照旧不收（闸门没被放成恒真）。"""
-    monkeypatch.setattr(livekit_out, "is_connected", lambda: False)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: False)
     assert dvs.stream_speak_text("没人听", fid="x1") is False
 
 
 def test_gate_rejects_without_loop(voice_loop, monkeypatch):
     """闸门看的是语音线程的循环。循环没了就拒。"""
-    monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
     monkeypatch.setattr(dvs, "_sidecar_loop", None)
     assert dvs.stream_speak_text("循环都没了", fid="x2") is False
 

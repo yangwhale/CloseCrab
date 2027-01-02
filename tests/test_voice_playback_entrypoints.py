@@ -135,13 +135,13 @@ def _press(f, action, fid):
 
 def _app_rpc(name, payload, who="voice_assistant_user_12345678-1234-1234-1234-123456789abc"):
     """App 发一条 `cc.playback.<name>`（真的 RPC handler）。"""
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playback_rpc
     regs = {}
 
     class LP:
         def register_rpc_method(self, n, fn):
             regs[n] = fn
-    M._register_playback_rpc(types.SimpleNamespace(local_participant=LP()))
+    playback_rpc._register_playback_rpc(types.SimpleNamespace(local_participant=LP()))
     d = types.SimpleNamespace(payload=json.dumps(payload), caller_identity=who)
     # handler 是 async 但不 await 任何东西：直接推一步拿结果（测试里常常已经在一个 loop 里）
     coro = regs["cc.playback." + name](d)
@@ -154,10 +154,11 @@ def _app_rpc(name, payload, who="voice_assistant_user_12345678-1234-1234-1234-12
 
 def test_feishu_pause_bumps_version_broadcasts_and_app_sees_same_state(rig, monkeypatch):
     """飞书卡片上点 ⏸：服务端状态停住、版本号涨、`cc.playback.state` 广播出去；App 拉到的跟广播的是同一份。"""
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playsync
+    from closecrab.livekit import room as lk_room
     sent = []
-    monkeypatch.setattr(M, "_publish_reliable", lambda topic, payload: sent.append((topic, payload)) or True)
-    monkeypatch.setattr(PS.STATE, "listener", M.publish_play_state)
+    monkeypatch.setattr(lk_room, "_publish_reliable", lambda topic, payload: sent.append((topic, payload)) or True)
+    monkeypatch.setattr(PS.STATE, "listener", playsync.publish_play_state)
     f = CardFeishu()
     rpcs = []
     from closecrab.bot.voice_client import BotVoiceClient
@@ -377,8 +378,8 @@ def test_no_entry_bypasses_the_single_rpc_entry():
         src = source_of(path)
         hits = [m.group(0) for m in bad.finditer(src)]
         assert not hits, f"{path} 绕开了 BotVoiceClient.rpc：{hits}"
-    src = source_of("closecrab.voice.livekit_out")
-    body = src[src.index("def _register_playback_rpc"):src.index("# ── 挂在这条房间连接上的 handler")]
+    body = source_of("closecrab.app.playback_rpc")
+    assert "def _register_playback_rpc" in body
     hits = [m.group(0) for m in bad.finditer(body)]
     assert not hits, f"RPC handler 绕开了 BotVoiceClient.rpc：{hits}"
 

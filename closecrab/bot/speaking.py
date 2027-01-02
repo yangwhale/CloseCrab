@@ -142,8 +142,8 @@ class SpeakingMixin:
 
         def _text_emit(fid: str, dp: str):  # noqa: ANN202
             def go() -> None:
-                from ..voice import livekit_out
-                livekit_out.publish_reply_text(dp, fid, log=turn_log, queued=True, spoken=fid not in unspoken)
+                from ..app import reply_text
+                reply_text.publish_reply_text(dp, fid, log=turn_log, queued=True, spoken=fid not in unspoken)
             return go
 
         chain = card_timing.bind([

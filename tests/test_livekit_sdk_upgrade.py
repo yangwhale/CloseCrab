@@ -39,7 +39,7 @@ def _record(target, level):
 
 
 def test_libwebrtc_noise_demoted_but_sdk_errors_kept():
-    from closecrab.voice import livekit_out  # noqa: F401  —— import 时挂上过滤器
+    from closecrab.livekit import room  # noqa: F401  —— import 时挂上过滤器
     lg = logging.getLogger("livekit")
     f = next(x for x in lg.filters if type(x).__name__ == "_QuietLibwebrtc")
     old = lg.level
@@ -58,6 +58,6 @@ def test_libwebrtc_noise_demoted_but_sdk_errors_kept():
 
 
 def test_filter_installed_once():
-    from closecrab.voice import livekit_out  # noqa: F401
+    from closecrab.livekit import room  # noqa: F401
     n = sum(1 for x in logging.getLogger("livekit").filters if type(x).__name__ == "_QuietLibwebrtc")
     assert n == 1

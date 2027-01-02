@@ -431,21 +431,37 @@ class Scanner:
                     return tm, node
         raise Unresolved(f"调用 {ast.dump(func)[:60]}")
 
+    def _calls_into(self, m: _Mod, fn_name: str):
+        """`m` 里名叫 `fn_name` 的函数的调用点：(调用点所在模块, Call)。
+
+        同模块里按名字找（含 `self.x(...)` 这类方法调用）；别的模块里只认经 import 调到 `m` 的那种 ——
+        `别名.fn(...)`（别名指向 `m`）或 `from m import fn` 之后的 `fn(...)`。后者是大文件拆成几个模块以后
+        才有的（第 7 批：`playsync` 经 `lk_room._publish_reliable(topic, …)` 发数据包）。"""
+        for cm in self.mods.values():
+            for n in ast.walk(cm.tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                f = n.func
+                if cm is m:
+                    callee = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else None)
+                    if callee == fn_name:
+                        yield cm, n
+                elif isinstance(f, ast.Attribute) and f.attr == fn_name and isinstance(f.value, ast.Name):
+                    if self._resolve_module_alias(cm, f.value.id) is m:
+                        yield cm, n
+                elif isinstance(f, ast.Name) and cm.imports.get(f.id) == (m.modname, fn_name):
+                    yield cm, n
+
     def _eval_param(self, m: _Mod, fn, name: str, params: list, depth: int) -> set:
-        """函数参数：在同一个模块里找这个函数的调用点，把对应实参求值。"""
+        """函数参数：找这个函数的调用点（见 `_calls_into`），把对应实参在调用点那个模块里求值。"""
         if isinstance(fn, ast.Lambda):
             raise Unresolved("lambda 参数")
         out: set = set()
         found = False
         pos = params.index(name) if name in params else None
         is_method = bool(params) and params[0] in ("self", "cls")
-        for n in ast.walk(m.tree):
-            if not isinstance(n, ast.Call):
-                continue
+        for cm, n in self._calls_into(m, fn.name):
             f = n.func
-            callee = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else None)
-            if callee != fn.name:
-                continue
             arg = None
             for kw in n.keywords:
                 if kw.arg == name:
@@ -457,7 +473,7 @@ class Scanner:
             if arg is None:
                 continue
             found = True
-            out |= self.eval(m, arg, n, depth + 1)
+            out |= self.eval(cm, arg, n, depth + 1)
         if not found:
             raise Unresolved(f"参数 {fn.name}({name}) 找不到调用点")
         return out

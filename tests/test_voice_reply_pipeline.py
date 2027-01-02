@@ -14,7 +14,7 @@
   2. 轮到一段时怎么播：合成完且每个 App 都回过 got → local（LiveKit 不推流、等 App done）；
      否则 live（边合成边推流）；合成失败 → none 跳过
   3. 入队即合成、合成完即推（不等前一段播完）；打断清空并通知 App
-  4. livekit_out：local_ready 判据（老 App 在场就不本地）、等 done、RPC 只认 App、
+  4. app/playsync.py：local_ready 判据（老 App 在场就不本地）、等 done、RPC 只认 App、
      cc.reply-audio 的老字段原样保留（老 App 照样认）
 """
 import asyncio
@@ -176,7 +176,9 @@ def test_chunks_stream_while_synthesizing():
 @pytest.fixture
 def side(monkeypatch, tmp_path):
     from closecrab.voice import discord_voice_sidecar as D
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playsync
+    from closecrab.app import reply_audio
+    from closecrab.livekit import room as lk_room
     from closecrab.playback import output as P
     ev = []
     outs = {"livekit": True}
@@ -202,23 +204,23 @@ def side(monkeypatch, tmp_path):
         ev.append(("wait_playout", round(t, 2)))
         return "done"
     monkeypatch.setattr(P, "wait_playout", wait_playout)
-    monkeypatch.setattr(M, "publish_reply_turn",
+    monkeypatch.setattr(playsync, "publish_reply_turn",
                         lambda fid, seq, mode, paused=False: ev.append(
                             ("turn", fid, mode) + (("paused",) if paused else ())))
-    monkeypatch.setattr(M, "publish_reply_stop", lambda seq: ev.append(("stop_app", seq)))
-    monkeypatch.setattr(M, "publish_reply_audio_pcm",
+    monkeypatch.setattr(playsync, "publish_reply_stop", lambda seq: ev.append(("stop_app", seq)))
+    monkeypatch.setattr(reply_audio, "publish_reply_audio_pcm",
                         lambda fid, pcm, seq, **kw: ev.append(("push", fid, len(pcm))) or True)
-    monkeypatch.setattr(M, "is_connected", lambda: True)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
     ready = set()
-    monkeypatch.setattr(M, "local_ready", lambda fid: fid in ready)
+    monkeypatch.setattr(playsync, "local_ready", lambda fid: fid in ready)
 
     async def wait_local_done(fid, timeout, **kw):
         ev.append(("wait_local", fid, round(timeout, 2)))
         return "done"
-    monkeypatch.setattr(M, "wait_local_done", wait_local_done)
+    monkeypatch.setattr(playsync, "wait_local_done", wait_local_done)
     monkeypatch.setattr(D, "_pipeline", None)
     monkeypatch.setattr(D, "_pipeline_loop", None)
-    yield types.SimpleNamespace(D=D, M=M, P=P, ev=ev, outs=outs, ready=ready, tmp=tmp_path)
+    yield types.SimpleNamespace(D=D, P=P, ev=ev, outs=outs, ready=ready, tmp=tmp_path)
     P._livekit_suppressed = False
 
 
@@ -380,7 +382,7 @@ def test_barge_in_cancels_jobs_and_tells_app(side, monkeypatch):
     assert not [e for e in side.ev if e[0] == "push"]
 
 
-# ── 4. livekit_out：判据、等 done、RPC、老字段 ─────────────────────────────
+# ── 4. app/playsync.py：判据、等 done、RPC、老字段 ─────────────────────────────
 
 APP1 = "voice_assistant_user_11111111-1111-4111-8111-111111111111"
 APP2 = "voice_assistant_user_22222222-2222-4222-8222-222222222222"
@@ -388,14 +390,15 @@ APP2 = "voice_assistant_user_22222222-2222-4222-8222-222222222222"
 
 @pytest.fixture
 def lk(monkeypatch):
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import playsync
+    from closecrab.livekit import state as lk_state
     parts = {}
     room = types.SimpleNamespace(remote_participants=parts)
-    monkeypatch.setattr(M, "_connected", True)
-    monkeypatch.setattr(M, "_room", room)
-    M.forget_reply_acks()
-    yield types.SimpleNamespace(M=M, parts=parts, room=room)
-    M.forget_reply_acks()
+    monkeypatch.setattr(lk_state, "_connected", True)
+    monkeypatch.setattr(lk_state, "_room", room)
+    playsync.forget_reply_acks()
+    yield types.SimpleNamespace(M=playsync, S=lk_state, parts=parts, room=room)
+    playsync.forget_reply_acks()
 
 
 def _join(lk, ident):
@@ -421,7 +424,7 @@ def test_local_ready_rules(lk):
     _join(lk, "agent-AJ_x")
     assert M.local_ready("f")
     # （原来这里还测「挂着数字人 ⇒ 推流」，数字人 2027-01-02 归档，`choose_mode(avatar=)` 本身仍在 test_voice_playback_state 里测）
-    M._connected = False
+    lk.S._connected = False
     assert not M.local_ready("f")
 
 
@@ -503,17 +506,18 @@ def test_reply_rpcs_only_accept_app_callers(lk):
 
 
 def test_reply_audio_attributes_keep_old_keys():
-    from closecrab.voice import livekit_out as M
-    assert M.reply_audio_attributes("f", 1.234) == {"fid": "f", "duration": "1.23"}, \
+    from closecrab.app import playsync
+    from closecrab.app import reply_audio
+    assert reply_audio.reply_audio_attributes("f", 1.234) == {"fid": "f", "duration": "1.23"}, \
         "不带新参数时跟原来一字不差"
-    assert M.reply_audio_attributes("f", 1.234, 7, pre=True) == {
+    assert reply_audio.reply_audio_attributes("f", 1.234, 7, pre=True) == {
         "fid": "f", "duration": "1.23", "seq": "7", "pre": "1"}
-    assert M.reply_turn_payload("f", 7, "local") == {"v": 1, "fid": "f", "seq": 7, "mode": "local"}
+    assert playsync.reply_turn_payload("f", 7, "local") == {"v": 1, "fid": "f", "seq": 7, "mode": "local"}
 
 
 def test_send_reply_audio_pcm_goes_to_all_apps_with_seq(lk, monkeypatch):
     """提前推：同一个 topic `cc.reply-audio`，老字段齐全（老 App 照样收、照样存），只发给 App。"""
-    M = lk.M
+    from closecrab.app import reply_audio
     _join(lk, APP1)
     _join(lk, "agent-AJ_x")
     sent = []
@@ -529,8 +533,8 @@ def test_send_reply_audio_pcm_goes_to_all_apps_with_seq(lk, monkeypatch):
         sent.append(("open", name, kw))
         return W()
     lk.room.local_participant = types.SimpleNamespace(stream_bytes=stream_bytes)
-    monkeypatch.setattr(M, "_encode_reply_m4a_bytes", lambda pcm: b"m4a" * 400)
-    ok = run(M._send_reply_audio_pcm("f9", b"\x00" * (SEC * 2), 42))
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a_bytes", lambda pcm: b"m4a" * 400)
+    ok = run(reply_audio._send_reply_audio_pcm("f9", b"\x00" * (SEC * 2), 42))
     assert ok
     name, kw = sent[0][1], sent[0][2]
     assert name == "f9.m4a" and kw["topic"] == "cc.reply-audio"
@@ -541,8 +545,8 @@ def test_send_reply_audio_pcm_goes_to_all_apps_with_seq(lk, monkeypatch):
 
 def test_playback_suppress_only_hits_livekit(monkeypatch):
     from closecrab.playback import output as P
-    from closecrab.voice import livekit_out as M
-    monkeypatch.setattr(M, "is_connected", lambda: True)
+    from closecrab.livekit import room as lk_room
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
     assert P._livekit_online()
     P.suppress_livekit(True)
     try:

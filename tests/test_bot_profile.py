@@ -26,7 +26,7 @@ sys.path.insert(0, ".")
 
 from closecrab.app import profile as P  # noqa: E402
 from closecrab.livekit import registry as R  # noqa: E402
-from closecrab.voice import livekit_out  # noqa: E402
+from closecrab.livekit import identity as lk_identity  # noqa: E402
 
 
 # ── 1. 载荷校验 ──────────────────────────────────────────────────────────────
@@ -116,7 +116,7 @@ class _Data:
 
 def _rpc(monkeypatch, state, payload, who="app", load_ok=True):
     monkeypatch.setattr(P, "STATE", state)
-    monkeypatch.setattr(livekit_out, "_app_sender_ok", lambda i: i == "app")
+    monkeypatch.setattr(lk_identity, "is_app_identity", lambda i: i == "app")
     persisted = []
     monkeypatch.setattr(P, "_persist", lambda f: persisted.append(f))
 
@@ -207,8 +207,8 @@ def test_register_without_extra_and_update(monkeypatch):
     assert len(sink) == 2
 
 
-def test_livekit_out_start_passes_profile():
-    src = source_of("closecrab.voice.livekit_out")
+def test_livekit_room_start_passes_profile():
+    src = source_of("closecrab.livekit.room")
     assert "bot_profile.init(bot_name, cfg[\"room\"])" in src
     assert "extra=bot_profile.registry_fields()" in src
     assert "bot_profile.register(room)" in src
@@ -314,7 +314,7 @@ def test_voice_apply_and_clear():
 def test_rpc_voice_persists_tts(monkeypatch):
     calls = []
     monkeypatch.setattr(P, "STATE", _loaded(avatar="🐰", tts={"voice": "Orus"}))
-    monkeypatch.setattr(livekit_out, "_app_sender_ok", lambda i: i == "app")
+    monkeypatch.setattr(lk_identity, "is_app_identity", lambda i: i == "app")
     monkeypatch.setattr(P, "_persist", lambda *a: calls.append(a))
     out = json.loads(asyncio.run(P.handle_rpc(_Data('{"v":1,"voice":"Kore"}'))))
     assert out["ok"] and out["applied"] and out["profile"]["voice"] == "Kore" and out["profile"]["avatar"] == "🐰"

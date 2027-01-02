@@ -33,7 +33,10 @@ os.environ.pop("STT_AB_DEBUG", None)
 import pytest  # noqa: E402
 
 from closecrab.voice import discord_voice_sidecar as D  # noqa: E402
-from closecrab.voice import livekit_out as M  # noqa: E402
+from closecrab.app import chat_shadow as app_chat_shadow  # noqa: E402
+from closecrab.app import reply_text  # noqa: E402
+from closecrab.livekit import room as lk_room  # noqa: E402
+from closecrab.livekit import state as lk_state  # noqa: E402
 
 
 # ── 1. 收下就发文字，不等队列 ─────────────────────────────────────────────
@@ -48,9 +51,9 @@ def sidecar(monkeypatch):
     monkeypatch.setattr(D, "_sidecar_loop", loop)
     monkeypatch.setattr(D, "_speak_queue", q)
     monkeypatch.setattr(D, "_feishu_ref", None)
-    monkeypatch.setattr(M, "is_connected", lambda: True)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
     got = []
-    monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid, kw)))
+    monkeypatch.setattr(reply_text, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid, kw)))
     yield types.SimpleNamespace(loop=loop, q=q, got=got)
     loop.call_soon_threadsafe(loop.stop)
     th.join(2)
@@ -92,7 +95,7 @@ def test_hint_without_fid_does_not_publish_text(sidecar, monkeypatch):
 
 def test_not_accepted_does_not_publish_text(sidecar, monkeypatch):
     """一个出口都不在：返回 False，文字交给 BotCore.finish_reply 走 ccm- 那条路，这里不发（否则两遍）。"""
-    monkeypatch.setattr(M, "is_connected", lambda: False)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: False)
     assert D.stream_speak_text("[casually] 好", fid="f9", turn_log="L") is False
     assert sidecar.got == []
 
@@ -136,11 +139,11 @@ def room(monkeypatch):
     th = threading.Thread(target=loop.run_forever, daemon=True)
     th.start()
     lp = _LP()
-    monkeypatch.setattr(M, "_connected", True)
-    monkeypatch.setattr(M, "_loop", loop)
-    monkeypatch.setattr(M, "_room", types.SimpleNamespace(local_participant=lp))
+    monkeypatch.setattr(lk_state, "_connected", True)
+    monkeypatch.setattr(lk_state, "_loop", loop)
+    monkeypatch.setattr(lk_state, "_room", types.SimpleNamespace(local_participant=lp))
     rec = []
-    monkeypatch.setattr(M.app_chat_shadow, "record", lambda *a, **kw: rec.append((a, kw)))
+    monkeypatch.setattr(app_chat_shadow, "record", lambda *a, **kw: rec.append((a, kw)))
     yield types.SimpleNamespace(lp=lp, rec=rec, loop=loop)
     loop.call_soon_threadsafe(loop.stop)
     th.join(2)
@@ -152,7 +155,7 @@ def _drain(loop):
 
 
 def test_publish_reply_text_sends_meta_then_text_with_log(room):
-    M.publish_reply_text("[casually] 又派了三个子助手", "f1", log="LOG1", queued=True)
+    reply_text.publish_reply_text("[casually] 又派了三个子助手", "f1", log="LOG1", queued=True)
     _drain(room.loop)
     assert room.rec == [(("ccr-f1", "bot", "voice", "又派了三个子助手"), {"log": "LOG1", "spoken": False})]
     assert room.lp.calls == [
@@ -164,7 +167,7 @@ def test_publish_reply_text_sends_meta_then_text_with_log(room):
 
 def test_publish_reply_text_without_log_keeps_old_shape(room):
     """老调用方（不传 log）：meta 不带 log 键（App 照老规矩按先后猜），文字 attributes 跟原来一样。"""
-    M.publish_reply_text("[casually] 好", "f2", source="app")
+    reply_text.publish_reply_text("[casually] 好", "f2", source="app")
     _drain(room.loop)
     assert room.rec == [(("ccr-f2", "bot", "app", "好"), {"log": None, "spoken": False})]
     assert room.lp.calls == [
@@ -174,9 +177,9 @@ def test_publish_reply_text_without_log_keeps_old_shape(room):
 
 
 def test_reply_meta_payload_none_vs_empty():
-    assert M.reply_meta_payload("a", None, False) == {"v": 1, "fid": "a", "queued": False}
-    assert M.reply_meta_payload("a", "", True) == {"v": 1, "fid": "a", "queued": True, "log": ""}
-    assert M.reply_meta_payload("a", "L", True)["log"] == "L"
+    assert reply_text.reply_meta_payload("a", None, False) == {"v": 1, "fid": "a", "queued": False}
+    assert reply_text.reply_meta_payload("a", "", True) == {"v": 1, "fid": "a", "queued": True, "log": ""}
+    assert reply_text.reply_meta_payload("a", "L", True)["log"] == "L"
 
 
 def test_shadow_row_carries_log_only_when_given():

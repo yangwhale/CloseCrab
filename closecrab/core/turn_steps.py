@@ -679,7 +679,7 @@ def get_store() -> TurnStepStore:
 
 
 def register_turn_steps_rpc(room) -> None:  # noqa: ANN001
-    """在房间连接上注册 `cc.turn.steps`。`livekit_out._session` 每次连上调一次。
+    """在房间连接上注册 `cc.turn.steps`。`livekit.room._session` 每次连上调一次。
 
     入参 JSON `{"log": str, "since": int?}`；回包见 `TurnStepStore.page`。
     找不到 `{"ok": false, "log", "error": "not_found"}`；没给 log `error: "bad_request"`。

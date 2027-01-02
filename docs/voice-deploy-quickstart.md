@@ -10,7 +10,7 @@
 > [`infra/lk-hk/README.md`](../infra/lk-hk/README.md)。本文是自建单机 / 实验环境用的
 > `scripts/install-livekit.sh`（`config.yaml` 里写明文 `keys:`）。
 
-现在的语音怎么跑：CloseCrab App 经 LiveKit 房间跟 bot 通话（bot 进程内的 `livekit_out`，
+现在的语音怎么跑：CloseCrab App 经 LiveKit 房间跟 bot 通话（bot 进程内的 `closecrab/livekit/room.py`，
 按 `bots/{name}.channels.livekit` 开关连房间），飞书语音消息在 Channel 层做 STT
 （`closecrab/speech/stt.py`），TTS 走 `closecrab/speech/tts_config.py`。SFU 是 App 这条路的传输。
 

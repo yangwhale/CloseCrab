@@ -1,4 +1,4 @@
-"""closecrab/infra/secrets.py 和 livekit_out._load_config 的 Secret Manager 读取。
+"""closecrab/infra/secrets.py 和 livekit.room._load_config 的 Secret Manager 读取。
 
 全部 mock，不碰真 Secret Manager / Firestore。
 """
@@ -109,7 +109,7 @@ def test_error_message_has_no_value(monkeypatch):
     assert "livekit-api-secret" in str(ei.value)
 
 
-# ── livekit_out._load_config：api_secret 只认 Secret Manager ──────────────
+# ── livekit.room._load_config：api_secret 只认 Secret Manager ──────────────
 
 class _Doc:
     def __init__(self, data):
@@ -149,21 +149,21 @@ _SHARED = {"url": "wss://sfu.example/lk", "api_key": "APIxyz", "api_secret": "fi
 
 
 def test_load_config_uses_secret_manager(monkeypatch):
-    from closecrab.voice import livekit_out
+    from closecrab.livekit import room as lk_room
     _patch_firestore(monkeypatch, _BOT, _SHARED)
     monkeypatch.setattr(S, "livekit_api_secret", lambda: "from-sm")
-    cfg = livekit_out._load_config("b1")
+    cfg = lk_room._load_config("b1")
     assert cfg == {"url": "wss://sfu.example/lk", "api_key": "APIxyz",
                    "api_secret": "from-sm", "room": "b1"}
 
 
 def test_load_config_no_firestore_fallback(monkeypatch, caplog):
-    from closecrab.voice import livekit_out
+    from closecrab.livekit import room as lk_room
     _patch_firestore(monkeypatch, _BOT, _SHARED)
 
     def boom():
         raise S.SecretUnavailable("403")
     monkeypatch.setattr(S, "livekit_api_secret", boom)
     with caplog.at_level("ERROR", logger="closecrab.voice.livekit_out"):
-        assert livekit_out._load_config("b1") is None
+        assert lk_room._load_config("b1") is None
     assert any("api_secret" in r.getMessage() for r in caplog.records if r.levelname == "ERROR")

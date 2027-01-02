@@ -234,11 +234,11 @@ def test_rpc_send_failure_does_not_raise(store):
 # ── 4. reply ─────────────────────────────────────────────────────────────
 
 def test_rpc_reply_encodes_from_buffer(store, monkeypatch):
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import reply_audio
     os.makedirs(store / "buf")
     (store / "buf" / "f123.pcm").write_bytes(b"\x01\x00" * 4800)
     seen = []
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: seen.append(p) or b"\x00\x00\x00\x20ftypM4A " + b"z" * 50)
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: seen.append(p) or b"\x00\x00\x00\x20ftypM4A " + b"z" * 50)
     room = _room()
     A.register_audio_rpc(room)
     resp = _call(room, json.dumps({"kind": "reply", "ref": "f123"}))
@@ -249,8 +249,8 @@ def test_rpc_reply_encodes_from_buffer(store, monkeypatch):
 
 
 def test_rpc_reply_cache_gone_is_expired(store, monkeypatch):
-    from closecrab.voice import livekit_out as M
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: pytest.fail("缓存不在不该编码"))
+    from closecrab.app import reply_audio
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: pytest.fail("缓存不在不该编码"))
     room = _room()
     A.register_audio_rpc(room)
     resp = _call(room, json.dumps({"kind": "reply", "ref": "gone1"}))
@@ -258,10 +258,10 @@ def test_rpc_reply_cache_gone_is_expired(store, monkeypatch):
 
 
 def test_rpc_reply_encode_failure_is_expired(store, monkeypatch):
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import reply_audio
     os.makedirs(store / "buf")
     (store / "buf" / "f9.pcm").write_bytes(b"\x01\x00" * 100)
-    monkeypatch.setattr(M, "_encode_reply_m4a", lambda p: None)
+    monkeypatch.setattr(reply_audio, "_encode_reply_m4a", lambda p: None)
     room = _room()
     A.register_audio_rpc(room)
     assert _call(room, json.dumps({"kind": "reply", "ref": "f9"}))["ok"] is False
@@ -309,7 +309,7 @@ def test_failed_transcript_not_saved(store):
 
 
 def test_session_registers_audio_rpc_and_start_configures():
-    src = source_of("closecrab.voice.livekit_out")
+    src = source_of("closecrab.livekit.room")
     i = src.index("app_chat_shadow.register_history_rpc(room)")
     assert "app_audio.register_audio_rpc(room)" in src[i:i + 300]
     assert 'app_audio.configure(cfg["room"])' in src

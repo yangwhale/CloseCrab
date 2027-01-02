@@ -37,7 +37,9 @@ from closecrab.core.types import UnifiedMessage  # noqa: E402
 from closecrab.ui import a2ui, card_timing, cards, confirm  # noqa: E402
 from closecrab.ui.store import SurfaceStore, reset_store_for_tests  # noqa: E402
 from closecrab.app import chat_shadow as S, quote as app_quote, card_push as app_ui, profile as P
-from closecrab.voice import livekit_out
+from closecrab.app import playback_rpc
+from closecrab.livekit import identity as lk_identity
+from closecrab.livekit import room as lk_room
 from closecrab.livekit import registry as R
 from closecrab.playback import playstate as PS  # noqa: E402
 from test_a2ui_cards import _core, store  # noqa: E402,F401
@@ -107,7 +109,7 @@ def test_profile_lecture_media_parse_apply_rpc_and_attr(monkeypatch, tmp_path):
     P.STATE.load_from({})
     monkeypatch.setattr(P, "_bot", "hulk")
     monkeypatch.setattr(P, "_room", "hulk")
-    monkeypatch.setattr(livekit_out, "_app_sender_ok", lambda i: i == "app")
+    monkeypatch.setattr(lk_identity, "is_app_identity", lambda i: i == "app")
     monkeypatch.setattr(P, "_persist", lambda *a: persisted.append(a))
 
     def _fake_run(coro_fn):
@@ -123,7 +125,7 @@ def test_profile_lecture_media_parse_apply_rpc_and_attr(monkeypatch, tmp_path):
 
         asyncio.get_running_loop().create_task(_collect())
 
-    monkeypatch.setattr(livekit_out, "run_in_room", _fake_run)
+    monkeypatch.setattr(lk_room, "run_in_room", _fake_run)
     cb = lambda bot, on: notified.append((bot, on))  # noqa: E731
     P.add_lecture_media_listener(cb)
     try:
@@ -194,7 +196,7 @@ def test_firestore_direct_toggle_not_overwritten_by_avatar_rpc(monkeypatch, tmp_
     monkeypatch.setattr(P, "_bot", "hulk")
     monkeypatch.setattr(P, "_room", "hulk")
     monkeypatch.setattr(R, "update", lambda room, f: rooms_updates.append((room, dict(f))))
-    monkeypatch.setattr(livekit_out, "_app_sender_ok", lambda i: i == "app")
+    monkeypatch.setattr(lk_identity, "is_app_identity", lambda i: i == "app")
 
     def _fake_run(coro_fn):
         async def _collect():
@@ -212,7 +214,7 @@ def test_firestore_direct_toggle_not_overwritten_by_avatar_rpc(monkeypatch, tmp_
         except RuntimeError:
             asyncio.run(_collect())
 
-    monkeypatch.setattr(livekit_out, "run_in_room", _fake_run)
+    monkeypatch.setattr(lk_room, "run_in_room", _fake_run)
 
     # 1) 名片内存仍是旧值 True（还没刷到库里的 False），此时 App 改头像：绝不把库里 lecture_media 写回 True！
     stale = P.Profile()
@@ -1038,7 +1040,7 @@ def _call_playback_rpc(name: str, payload: dict, who: str = "voice_assistant_use
         def register_rpc_method(self, n, fn):
             regs[n] = fn
 
-    livekit_out._register_playback_rpc(types.SimpleNamespace(local_participant=LP()))
+    playback_rpc._register_playback_rpc(types.SimpleNamespace(local_participant=LP()))
     data = types.SimpleNamespace(payload=json.dumps(payload), caller_identity=who)
     coro = regs["cc.playback." + name](data)
     try:

@@ -106,7 +106,7 @@ _send_tasks: set = set()     # 发字节流的 task，留强引用防被 GC
 
 
 def configure(room: str) -> None:
-    """`livekit_out.start` 调：原件存到哪个房间的目录（跟影子同一个房间名）。"""
+    """`livekit.room.start` 调：原件存到哪个房间的目录（跟影子同一个房间名）。"""
     global _room_name
     _room_name = room or None
 
@@ -256,9 +256,9 @@ def load(kind: str, ref: str) -> Optional[tuple[bytes, str, str]]:
         pcm = find_reply_pcm(ref)
         if pcm is None:
             return None
-        from ..voice import livekit_out
-        data = livekit_out._encode_reply_m4a(pcm)
-        if not data or len(data) > livekit_out._REPLY_AUDIO_MAX_BYTES:
+        from . import reply_audio
+        data = reply_audio._encode_reply_m4a(pcm)
+        if not data or len(data) > reply_audio._REPLY_AUDIO_MAX_BYTES:
             return None
         return data, "audio/mp4", ".m4a"
     return None
@@ -392,7 +392,7 @@ async def _send(room, dest: str, kind: str, ref: str, data: bytes, mime: str, su
 
 
 def register_audio_rpc(room) -> None:  # noqa: ANN001
-    """在房间连接上注册 `cc.audio`。`livekit_out._session` 每次连上调一次（新 room 新注册）。
+    """在房间连接上注册 `cc.audio`。`livekit.room._session` 每次连上调一次（新 room 新注册）。
 
     预期调用方：App 的 `CCHistoryAudio`（点历史语音行 / 历史回复行的播放键、本地没有时）。手机和 Mac 同一套。
     """

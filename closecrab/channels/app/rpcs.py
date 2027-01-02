@@ -25,9 +25,10 @@ import time
 
 from ...core.types import UnifiedMessage
 from ...app import attention as app_attention, chat_shadow as app_chat_shadow, files as app_files, quote as app_quote, react as app_react, card_push as app_ui
-from ...voice import livekit_out
+from ...app import reply_text
+from ...livekit import room as lk_room
 from ...core import app_queue
-from ...voice.livekit_out import _app_identities
+from ...livekit.identity import app_identities
 from . import publish
 from .protocol import (
     BOOT_ATTR, CONTRACT_VERSION, CONTRACT_VERSION_ATTR, TURN_STOP_TIMEOUT, _BOOT_ID, _GESTURE_ATTR, _GESTURE_LABEL_ATTR, _RESUBMIT_KEEP, _hkt_now, _loc_line, _parse_loc, _say_gesture_confirm,
@@ -54,13 +55,13 @@ class RpcMixin:
             log.debug("cc.line.cancel 入参不是合法 JSON", exc_info=True)
             req = {}
         line_id = req.get("id") if isinstance(req, dict) else None
-        if not publish._app_sender_ok(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
+        if not publish.is_app_identity(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
             return _json.dumps({"ok": False, "error": "bad_request"})
         status = app_queue.cancel(line_id)
         if status == app_queue.CANCELLED:
             row = app_chat_shadow.set_state(line_id, "cancelled")
             if row:
-                livekit_out.publish_line_state(row)
+                reply_text.publish_line_state(row)
         log.info("cc.line.cancel %s (from=…%s) → %s", line_id, caller[-8:], status)
         return _json.dumps({"ok": True, "status": status})
 
@@ -83,7 +84,7 @@ class RpcMixin:
             log.debug("cc.line.resubmit 入参不是合法 JSON", exc_info=True)
             req = {}
         line_id = req.get("id") if isinstance(req, dict) else None
-        if not publish._app_sender_ok(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
+        if not publish.is_app_identity(caller) or not isinstance(line_id, str) or not app_files.valid_id(line_id):
             return _json.dumps({"ok": False, "error": "bad_request"})
         make = self._resubmit.get(line_id)
         if make is None:
@@ -93,7 +94,7 @@ class RpcMixin:
         if status in ("revived", "requeued"):
             row = app_chat_shadow.set_state(line_id, "received")
             if row:
-                livekit_out.publish_line_state(row)
+                reply_text.publish_line_state(row)
             _mark_queued(line_id, self._core)
         if status == "revived":
             # 原来那条还在排队等锁：原地复活，它到时照常跑，不再交第二遍
@@ -103,7 +104,7 @@ class RpcMixin:
                 app_queue.mark_dropped(line_id)
                 row = app_chat_shadow.set_state(line_id, "cancelled")
                 if row:
-                    livekit_out.publish_line_state(row)
+                    reply_text.publish_line_state(row)
                 return _json.dumps({"ok": False, "error": "not_ready"})
             status = "resubmitted"
         log.info("cc.line.resubmit %s (from=…%s) → %s", line_id, caller[-8:], status)
@@ -113,7 +114,7 @@ class RpcMixin:
         """RPC `cc.loc {name, tz}`：App 位置变了时调一次。记下来，下一条交给 bot 的消息带上位置行（`_inject_loc`）。
         回包 `{ok:true}` / `{ok:false, error:"bad_request"}`。只认 App 用户调。"""
         caller = str(getattr(data, "caller_identity", "") or "")
-        if not publish._app_sender_ok(caller):
+        if not publish.is_app_identity(caller):
             return _json.dumps({"ok": False, "error": "bad_request"})
         loc = _parse_loc(str(getattr(data, "payload", "") or ""))
         if loc is None:
@@ -136,7 +137,7 @@ class RpcMixin:
         但**不往聊天里写一行「停」**。回包 `{ok:true, stopped:bool}`（false ＝ 当时没有在跑的一轮）/
         `{ok:false, error:"bad_request"|"not_ready"|"timeout"|"failed"}`。只认 App 用户调。"""
         caller = str(getattr(data, "caller_identity", "") or "")
-        if not publish._app_sender_ok(caller):
+        if not publish.is_app_identity(caller):
             return _json.dumps({"ok": False, "error": "bad_request"})
         app_attention.note("cc.turn.stop", caller)
         core = self._core
@@ -200,7 +201,7 @@ class RpcMixin:
         新快照推给所有 App（另一台设备上的卡同步变只读）→ 那句人话作为用户的一行记进影子、显示在所有 App 上 → 交给 bot 开一轮。
         确认卡只做票据校验和告诉模型，不执行任何动作（见 `closecrab/ui/confirm.py`）。只认 App 用户调。"""
         caller = str(getattr(data, "caller_identity", "") or "")
-        if not publish._app_sender_ok(caller):
+        if not publish.is_app_identity(caller):
             return _json.dumps({"ok": False, "result": "rejected", "reason": "bad_request"})
         req = app_ui.parse_json(data)
         if req is None:
@@ -251,7 +252,7 @@ class RpcMixin:
         `{ok:false, error:"bad_request"|"not_found"|"not_bot"|"not_ready"}`。成功后整份状态发给所有 App。"""
         caller = str(getattr(data, "caller_identity", "") or "")
         req, err = app_react.parse_request(getattr(data, "payload", ""))
-        if err or not publish._app_sender_ok(caller):
+        if err or not publish.is_app_identity(caller):
             return _json.dumps({"ok": False, "error": err or "bad_request"})
         app_attention.note("cc.react", caller)
         row, err = app_chat_shadow.set_reaction(req["id"], req["emoji"], req["on"])
@@ -262,7 +263,7 @@ class RpcMixin:
         payload = app_react.line_payload(req["id"], reactions, rrev=row.get("rrev"))
 
         async def _do(room) -> None:  # noqa: ANN001
-            dest = _app_identities(room)
+            dest = app_identities(room)
             if not dest:
                 return
             try:
@@ -271,7 +272,7 @@ class RpcMixin:
             except Exception as e:  # noqa: BLE001
                 log.warning("cc.line.react 发送失败 %s: %s", req["id"], e)
 
-        livekit_out.run_in_room(_do)
+        lk_room.run_in_room(_do)
         log.info("cc.react %s %s %s (from=…%s) → %s", req["id"], req["emoji"], "on" if req["on"] else "off",
                  caller[-8:], "".join(reactions))
         self._react_clicked(req["id"], req["emoji"], req["on"])
@@ -339,7 +340,7 @@ class RpcMixin:
                                          rrev=row.get("rrev"))
 
         async def _do(room) -> None:  # noqa: ANN001
-            dest = _app_identities(room)
+            dest = app_identities(room)
             if not dest:
                 return
             try:
@@ -348,6 +349,6 @@ class RpcMixin:
             except Exception as e:  # noqa: BLE001
                 log.warning("cc.line.react (bot) 发送失败 %s: %s", line_id, e)
 
-        livekit_out.run_in_room(_do)
+        lk_room.run_in_room(_do)
         log.info("<react> %s → App %s", emoji, line_id)
         return True

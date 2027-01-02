@@ -264,18 +264,19 @@ class _Loop:
 
 def test_publish_state_new_turn_not_throttled(monkeypatch):
     """上一轮刚收尾、下一轮紧接着开始：新一轮第一份快照（换了 log）不许被 0.5 秒限频吞掉。"""
-    from closecrab.voice import livekit_out as LO
+    from closecrab.app import status as app_status
+    from closecrab.livekit import state as lk_state
     loop = _Loop()
-    monkeypatch.setattr(LO, "_connected", True)
-    monkeypatch.setattr(LO, "_loop", loop)
-    monkeypatch.setattr(LO, "_last_state_json", None)
-    monkeypatch.setattr(LO, "_last_state_at", 0.0)
-    monkeypatch.setattr(LO, "_last_state_log", None)
-    LO.publish_state({"on": True, "log": "A", "task": "上一句", "act": "x"})
-    LO.publish_state({"on": True, "log": "A", "task": "上一句", "act": "y"})    # 同一轮中间态：限频拦掉
-    LO.publish_state({"on": False, "log": "A", "task": "上一句"})              # 收尾：照发
-    LO.publish_state({"on": True, "log": "B", "task": "这一句"})               # 换轮：照发
-    LO.publish_state({"on": True, "log": "B", "task": "这一句", "act": "z"})   # 同一轮中间态：拦
+    monkeypatch.setattr(lk_state, "_connected", True)
+    monkeypatch.setattr(lk_state, "_loop", loop)
+    monkeypatch.setattr(app_status, "_last_state_json", None)
+    monkeypatch.setattr(app_status, "_last_state_at", 0.0)
+    monkeypatch.setattr(app_status, "_last_state_log", None)
+    app_status.publish_agent_state({"on": True, "log": "A", "task": "上一句", "act": "x"})
+    app_status.publish_agent_state({"on": True, "log": "A", "task": "上一句", "act": "y"})    # 同一轮中间态：限频拦掉
+    app_status.publish_agent_state({"on": False, "log": "A", "task": "上一句"})              # 收尾：照发
+    app_status.publish_agent_state({"on": True, "log": "B", "task": "这一句"})               # 换轮：照发
+    app_status.publish_agent_state({"on": True, "log": "B", "task": "这一句", "act": "z"})   # 同一轮中间态：拦
     assert [(p["log"], p["on"], p.get("act")) for p in loop.sent] == [
         ("A", True, "x"), ("A", False, None), ("B", True, None)]
     assert loop.sent[-1]["task"] == "这一句"

@@ -402,9 +402,9 @@ def test_app_message_not_mirrored_back_to_app(monkeypatch):
 
 def test_livekit_reply_publishes_to_app(monkeypatch):
     """BotCore 自己跑时回复交回 LiveKit 通道 → 发进 App 聊天框（lk.transcription，ccr-<fid>）。"""
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import reply_text
     got = []
-    monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
+    monkeypatch.setattr(reply_text, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
     ch = LC.AppChannel(types.SimpleNamespace(loop=None))
     asyncio.run(ch._reply("[casually] 好"))
     assert got and got[0][0] == "[casually] 好" and re.fullmatch(r"[0-9a-f]+-[0-9a-f]{8}", got[0][1])
@@ -412,9 +412,9 @@ def test_livekit_reply_publishes_to_app(monkeypatch):
 
 def test_livekit_reply_carries_turn_log(monkeypatch):
     """`_make_msg` 的回复闭包把 metadata["turn_log"] 交给 publish_reply_text(log=)（2026-12-14）。"""
-    from closecrab.voice import livekit_out as M
+    from closecrab.app import reply_text
     got = []
-    monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append(kw))
+    monkeypatch.setattr(reply_text, "publish_reply_text", lambda text, fid, **kw: got.append(kw))
     ch = LC.AppChannel(types.SimpleNamespace(loop=None, session_key=lambda: "closecrab-app"))
     m = ch._make_msg("x", "x", voice=False, source="closecrab-app")
     m.metadata["turn_log"] = "LOGa"
@@ -426,7 +426,7 @@ def test_livekit_reply_carries_turn_log(monkeypatch):
 
 def test_publish_to_other_devices_skips_sender_and_bots(monkeypatch):
     """手机上打的字同步给 Mac：只发给除发送方以外的 App 用户，bot 的嘴 / 语音助手不收。"""
-    from closecrab.voice import livekit_out as M
+    from closecrab.livekit import room as lk_room
     sent = []
 
     class _LP:
@@ -436,8 +436,8 @@ def test_publish_to_other_devices_skips_sender_and_bots(monkeypatch):
     phone, mac = "voice_assistant_user_aaaa", "voice_assistant_user_bbbb"
     room = types.SimpleNamespace(local_participant=_LP(),
                                  remote_participants={phone: 1, mac: 2, "jarvis-speaker": 3, "agent-x": 4})
-    monkeypatch.setattr(M, "run_in_room", lambda fn: asyncio.run(fn(room)))
-    monkeypatch.setattr(LPub, "_app_sender_ok", lambda ident: ident.startswith("voice_assistant_user_"))
+    monkeypatch.setattr(lk_room, "run_in_room", lambda fn: asyncio.run(fn(room)))
+    monkeypatch.setattr(LPub, "is_app_identity", lambda ident: ident.startswith("voice_assistant_user_"))
     LPub._publish_to_other_devices("hi", "cca-1", phone)
     assert len(sent) == 1
     line, kw = sent[0]

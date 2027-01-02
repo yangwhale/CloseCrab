@@ -24,7 +24,7 @@
 #    Firestore `config/livekit`，api_secret / native_secret 在 Secret Manager
 #    （livekit-api-secret / livekit-native-secret，2026-12-30 从 Firestore 挪过去）。
 #    sfu 组件生成后发布上去，别的机器从那里拉。bot 侧
-#    (closecrab/voice/livekit_out.py) 读的是同一份。
+#    (closecrab/livekit/room.py) 读的是同一份。
 #
 # ── 两个组件 ────────────────────────────────────────────────────────
 #   sfu       livekit-server 二进制 + /etc/livekit/config.yaml + systemd unit
@@ -222,7 +222,7 @@ unit_state() { systemctl is-active "$1" 2>/dev/null || echo "absent"; }
 # Firestore config/livekit: url (SFU ws 地址) / api_key —— 不敏感.
 # Secret Manager: livekit-api-secret / livekit-native-secret —— 两把密钥.
 # 主库的读者远比需要密钥的人多, Secret Manager 可以按 secret 单独授权.
-# closecrab/voice/livekit_out.py 读的是同一份, 部署侧跟它同源.
+# closecrab/livekit/room.py 读的是同一份, 部署侧跟它同源.
 # 项目 / secret 名可用 CLOSECRAB_SECRETS_PROJECT / CLOSECRAB_LIVEKIT_API_SECRET_NAME /
 # CLOSECRAB_LIVEKIT_NATIVE_SECRET_NAME 覆盖 (跟 closecrab/infra/secrets.py 同一套).
 

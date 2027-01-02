@@ -29,7 +29,7 @@ def test_loc_line_and_inject():
 def test_rpc_then_next_message_only(monkeypatch):
     lk = LC.AppChannel.__new__(LC.AppChannel)
     lk._core = types.SimpleNamespace(session_key=lambda: "u")
-    monkeypatch.setattr(LPub, "_app_sender_ok", lambda who: who == "app-user")
+    monkeypatch.setattr(LPub, "is_app_identity", lambda who: who == "app-user")
     data = types.SimpleNamespace(caller_identity="app-user", payload=json.dumps({"name": "西贡 桥咀洲", "tz": "Asia/Hong_Kong"}))
     assert json.loads(asyncio.run(lk._rpc_loc(data))) == {"ok": True}
     c = "[channel: text]\n[当前时间: x]\n[from: CloseCrab App]\nhi"
@@ -44,7 +44,7 @@ def test_same_place_not_reinjected(monkeypatch):
     """地名没变时 App 重连 / 定时 / 别的设备再调 cc.loc：不再插（Chris 12-28 11:18「何必每次都发」）；变了才插。"""
     lk = LC.AppChannel.__new__(LC.AppChannel)
     lk._core = types.SimpleNamespace(session_key=lambda: "u")
-    monkeypatch.setattr(LPub, "_app_sender_ok", lambda who: True)
+    monkeypatch.setattr(LPub, "is_app_identity", lambda who: True)
 
     def loc(name):
         asyncio.run(lk._rpc_loc(types.SimpleNamespace(

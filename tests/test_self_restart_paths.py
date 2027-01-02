@@ -176,8 +176,8 @@ def test_marker内容坏掉也要删也不能崩(tmp_path):
 def test_准备重启和重启完成飞书和App各一行(tmp_path, monkeypatch):
     from closecrab.channels.host import HostChannel
     from closecrab.bot import self_restart as sr
-    from closecrab.voice import livekit_out
-    monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
+    from closecrab.livekit import room as lk_room
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
     monkeypatch.setattr(sr, "code_version", lambda: "abc1234")
     order = []
 

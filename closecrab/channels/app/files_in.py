@@ -27,8 +27,8 @@ import time
 from typing import Optional
 
 from ...app import attention as app_attention, chat_shadow as app_chat_shadow, files as app_files, quote as app_quote
-from ...voice import livekit_out
-from ...voice.livekit_out import _app_identities
+from ...livekit import room as lk_room
+from ...livekit.identity import app_identities
 from . import publish
 from .protocol import (
     _CHAT_DEDUP_TTL, _hkt_now, _post_content, post_ack,
@@ -58,7 +58,7 @@ class FilesInMixin:
             except Exception as e:  # noqa: BLE001
                 log.warning("cc.file.ack 发送失败 %s: %s", att_id, e)
 
-        livekit_out.run_in_room(_do)
+        lk_room.run_in_room(_do)
 
     async def _deliver_file_up(self, reader, sender: str) -> str:  # noqa: ANN001
         """读完一个 `cc.file.up` 字节流，落进附件仓库并回执。返回 ack 状态（测试用）。
@@ -68,7 +68,7 @@ class FilesInMixin:
         info = getattr(reader, "info", None)
         att_id = str(getattr(info, "stream_id", "") or "")
         attrs = dict(getattr(info, "attributes", None) or {})
-        ok_sender = publish._app_sender_ok(sender)
+        ok_sender = publish.is_app_identity(sender)
         existing = app_files.find_meta(att_id) if (ok_sender and app_files.valid_id(att_id)) else None
         up = None
         if ok_sender and existing is None and app_files.valid_id(att_id):
@@ -160,7 +160,7 @@ class FilesInMixin:
         不再交第二遍；`missing` 不记账（App 补传后用同一个 cid 再发）。"""
         caller = str(getattr(data, "caller_identity", "") or "")
         req, err = self.parse_post(getattr(data, "payload", ""))
-        if err or not publish._app_sender_ok(caller):
+        if err or not publish.is_app_identity(caller):
             return app_files.dumps({"ok": False, "error": err or "bad_request"})
         app_attention.note("cc.post", caller)   # 发消息本身就是「用户在关注」（手机闲置计时复位，`app_attention`）
         cid = req["cid"]
@@ -251,7 +251,7 @@ class FilesInMixin:
         """主人在一台设备上用 `cc.post` 发的一条，同步给房间里其他 App：
         `cc.line.quote`（带引用时）→ `cc.line.atts` ＋ `lk.transcription` ＋ 缩略图（带附件时）/ 只有 `lk.transcription`。"""
         async def _do(room) -> None:  # noqa: ANN001
-            dest = [i for i in _app_identities(room) if i != sender]
+            dest = [i for i in app_identities(room) if i != sender]
             if not dest:
                 return
             if quote:
@@ -267,7 +267,7 @@ class FilesInMixin:
             except Exception as e:  # noqa: BLE001
                 log.warning("同步到其他设备的 App 失败 %s: %s", seg, e)
 
-        livekit_out.run_in_room(_do)
+        lk_room.run_in_room(_do)
 
     # ── 图片和文件：bot → App（`<send-file>`） ─────────────────────────────────
 

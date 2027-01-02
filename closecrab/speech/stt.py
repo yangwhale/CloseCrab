@@ -214,7 +214,7 @@ def decode_pcm16k(file_path: str):
     import subprocess
     try:
         # 绝对路径 + close_fds=False → 走 posix_spawn，避开 macOS fork 带 gRPC 线程的崩溃
-        # （详见 voice/livekit_out.py `_encode_reply_m4a`）。
+        # （详见 app/reply_audio.py `_encode_reply_m4a`）。
         r = subprocess.run(
             [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-loglevel", "error", "-i", file_path,
              "-ac", "1", "-ar", str(VAD_RATE), "-f", "s16le", "-"],

@@ -5,7 +5,7 @@
   1. 内容跟飞书进度卡片底部那行同源：ctx＝usage_pct、轮次＝turns、模型优先 session_model、
      worker 简称同一张表（飞书那边也改成调它）
   2. 忙时带 started_at（epoch 秒），空闲时 null —— 耗时 App 自己算，服务端不每秒推
-  3. livekit_out 去重 + 限频，但 busy 翻转（开始 / 结束）不限；没连上先记下，连上补发
+  3. app/status.py 去重 + 限频，但 busy 翻转（开始 / 结束）不限；没连上先记下，连上补发
   4. BotCore 一轮：开头发 busy=true、结尾**无论怎样**发 busy=false；发状态出错不影响回答
   5. LiveKit 通道挂上时先给一份空闲的
 
@@ -16,6 +16,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import time
 import types
 
 sys.path.insert(0, ".")
@@ -24,7 +25,9 @@ import pytest  # noqa: E402
 
 from closecrab.core.app_status import build_app_status  # noqa: E402
 from closecrab.core.model_display import shorten_worker_name  # noqa: E402
-from closecrab.voice import livekit_out as M  # noqa: E402
+from closecrab.app import status as app_status  # noqa: E402
+from closecrab.livekit import room as lk_room  # noqa: E402
+from closecrab.livekit import state as lk_state  # noqa: E402
 
 
 # ── 1/2. 内容 ──────────────────────────────────────────────────────────
@@ -82,7 +85,7 @@ def test_feishu_footer_uses_shared_worker_table():
     assert note == "⏱ 5s · 📊 ctx 74% · 🔄 T40 · 👷 KL · 🧠 Opus 5.5"
 
 
-# ── 3. livekit_out 去重 / 限频 / 补发 ───────────────────────────────────
+# ── 3. app/status.py 去重 / 限频 / 补发 ───────────────────────────────────
 
 class FakeLoop:
     def __init__(self):
@@ -98,12 +101,12 @@ class FakeLoop:
 @pytest.fixture
 def lk(monkeypatch):
     loop = FakeLoop()
-    monkeypatch.setattr(M, "_loop", loop)
-    monkeypatch.setattr(M, "_connected", True)
-    monkeypatch.setattr(M, "_last_status_text", None)
-    monkeypatch.setattr(M, "_last_status_at", 0.0)
+    monkeypatch.setattr(lk_state, "_loop", loop)
+    monkeypatch.setattr(lk_state, "_connected", True)
+    monkeypatch.setattr(app_status, "_last_status_text", None)
+    monkeypatch.setattr(app_status, "_last_status_at", 0.0)
     clock = [1000.0]
-    monkeypatch.setattr(M.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     return types.SimpleNamespace(loop=loop, clock=clock)
 
 
@@ -113,36 +116,36 @@ def _st(busy, ctx=10, turns=1):
 
 
 def test_dedupe_and_throttle_mid_turn(lk):
-    M.publish_status(_st(True))
-    M.publish_status(_st(True))                      # 一模一样 → 不发
+    app_status.publish_status_line(_st(True))
+    app_status.publish_status_line(_st(True))                      # 一模一样 → 不发
     lk.clock[0] += 1
-    M.publish_status(_st(True, ctx=11))              # 同一轮、1 秒内 → 限掉
+    app_status.publish_status_line(_st(True, ctx=11))              # 同一轮、1 秒内 → 限掉
     lk.clock[0] += 3
-    M.publish_status(_st(True, ctx=12))              # 过了限频窗口 → 发
+    app_status.publish_status_line(_st(True, ctx=12))              # 过了限频窗口 → 发
     assert [s["ctx_pct"] for s in lk.loop.sent] == [10, 12]
 
 
 def test_busy_flip_is_never_throttled(lk):
-    M.publish_status(_st(True))
-    M.publish_status(_st(False))                     # 同一时刻结束 → 必须立刻发
+    app_status.publish_status_line(_st(True))
+    app_status.publish_status_line(_st(False))                     # 同一时刻结束 → 必须立刻发
     lk.clock[0] += 0.1
-    M.publish_status(_st(True, turns=2))             # 紧接着下一轮开始 → 也立刻发
+    app_status.publish_status_line(_st(True, turns=2))             # 紧接着下一轮开始 → 也立刻发
     assert [s["busy"] for s in lk.loop.sent] == [True, False, True]
 
 
 def test_not_connected_is_remembered_for_reconnect(lk, monkeypatch):
-    monkeypatch.setattr(M, "_connected", False)
-    M.publish_status(_st(False, ctx=33))
+    monkeypatch.setattr(lk_state, "_connected", False)
+    app_status.publish_status_line(_st(False, ctx=33))
     assert lk.loop.sent == []
-    assert json.loads(M._last_status_text)["ctx_pct"] == 33   # `_session` 连上后补发的就是它
+    assert json.loads(app_status._last_status_text)["ctx_pct"] == 33   # `_session` 连上后补发的就是它
 
 
 def test_session_resends_last_status_after_connect():
-    """`_session` 连上之后补发 —— 读源码钉住顺序：先置 `_connected` 再补发（理由见 publish_status）。"""
+    """`_session` 连上之后补发 —— 读源码钉住顺序：先置 `_connected` 再补发（理由见 publish_status_line）。"""
     import inspect
-    src = inspect.getsource(M._session)
-    i_conn = src.index("_room, _source, _track, _connected = room, source, track, True")
-    i_resend = src.index("_spawn_publish_status(_last_status_text)")
+    src = inspect.getsource(lk_room._session)
+    i_conn = src.index("state._room, state._source, state._track, state._connected = room, source, track, True")
+    i_resend = src.index("_spawn_publish_status(status._last_status_text)")
     assert i_conn < i_resend
 
 
@@ -169,8 +172,8 @@ class FakeWorker:
 
 def make_core(monkeypatch, worker, published):
     from closecrab.bot import botcore as B
-    monkeypatch.setattr(M, "publish_state", lambda p: None)
-    monkeypatch.setattr(M, "publish_status", lambda p: published.append(dict(p)))
+    monkeypatch.setattr(app_status, "publish_agent_state", lambda p: None)
+    monkeypatch.setattr(app_status, "publish_status_line", lambda p: published.append(dict(p)))
     core = B.BotCore.__new__(B.BotCore)
     core._db = None
     core.bot_name = "testbot"
@@ -222,7 +225,7 @@ def test_status_failure_does_not_break_the_turn(monkeypatch):
     def boom(_p):
         raise RuntimeError("信令挂了")
     core = make_core(monkeypatch, FakeWorker(), [])
-    monkeypatch.setattr(M, "publish_status", boom)
+    monkeypatch.setattr(app_status, "publish_status_line", boom)
     assert _run(core) == "好"
 
 
@@ -232,6 +235,6 @@ def test_channel_attach_publishes_idle(monkeypatch):
     from closecrab.channels.app import channel as LC
     calls = []
     core = types.SimpleNamespace(publish_app_status=lambda **kw: calls.append(kw))
-    monkeypatch.setattr(M, "_room_handlers", [])
+    monkeypatch.setattr(lk_room, "_room_handlers", [])
     LC.AppChannel(core).attach()
     assert calls == [{"busy": False}]

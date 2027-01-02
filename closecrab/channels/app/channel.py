@@ -27,8 +27,8 @@
 
 ## 房间连接只有一条
 
-这里**不连房间**。房间连接是 `voice/livekit_out.py` 那张常驻的嘴（`<bot>-speaker`），
-本通道只是往它上面挂 handler（`livekit_out.add_room_handler`）：每次连上（含重连）
+这里**不连房间**。房间连接是 `livekit/room.py` 那张常驻的嘴（`<bot>-speaker`），
+本通道只是往它上面挂 handler（`livekit.room.add_room_handler`）：每次连上（含重连）
 它会回调 `_register(room)`，这边再在 room 上注册 `lk.chat` / `cc.voice` 两个流处理器。
 回给 App 的东西（转写结果、老版 App 的回显、回复文字）也借它的 room 发（`run_in_room`）。
 
@@ -72,7 +72,7 @@ RPC `cc.react {v, id, emoji, on}`：只给影子里 side=bot 的行点，一人�
 App 进来的消息是**主人的身份**，等于替他给 bot 下指令。房间里除了 app 用户，还有 bot
 自己这张嘴（`<bot>-speaker`）和语音助手 agent（它会往 `lk.transcription` 写字，
 将来也可能往 `lk.chat` 写）—— 这些都不该能替主人说话。判据精确匹配 token 服务
-给人签的 identity，见 `livekit_out._APP_IDENTITY_RE`（回复音频那边也用它挑接收方）。
+给人签的 identity，见 `livekit.identity._APP_IDENTITY_RE`（回复音频那边也用它挑接收方）。
 """
 
 from __future__ import annotations
@@ -86,7 +86,8 @@ from ..base import Channel
 from ...core.speech import SPEECH_VOICE
 from ...core.types import UnifiedMessage
 from ...app import attention as app_attention, chat_shadow as app_chat_shadow, files as app_files, quote as app_quote, react as app_react, card_push as app_ui
-from ...voice import livekit_out
+from ...app import reply_text
+from ...livekit import room as lk_room
 from ...core import line_ids
 
 if TYPE_CHECKING:
@@ -139,7 +140,7 @@ class AppChannel(VoiceInMixin, FilesInMixin, RpcMixin, DiagMixin, Channel):
         self.attach()
 
     async def stop(self):
-        livekit_out.remove_room_handler(self._register)
+        lk_room.remove_room_handler(self._register)
 
     async def send_message(self, target: str, text: str):
         await self._reply(text)
@@ -180,12 +181,12 @@ class AppChannel(VoiceInMixin, FilesInMixin, RpcMixin, DiagMixin, Channel):
             publish._publish_line(line, seg, source=source, atts=atts)
 
     async def show_bot_reply(self, user_key: str, text: str, *, origin: str = "") -> None:
-        line = livekit_out._reply_line(text or "")
+        line = reply_text._reply_line(text or "")
         if line:
             publish._publish_line(line, _seg_id("ccm"), source=origin)
 
     async def show_notice(self, user_key: str, text: str, *, origin: str = "") -> None:
-        line = _clip(livekit_out._reply_line(text or ""), _NOTICE_MAX_CHARS)
+        line = _clip(reply_text._reply_line(text or ""), _NOTICE_MAX_CHARS)
         if line:
             publish._publish_line(line, _seg_id("ccn"), source=origin)
 
@@ -205,10 +206,10 @@ class AppChannel(VoiceInMixin, FilesInMixin, RpcMixin, DiagMixin, Channel):
     # ── 接到房间上 ────────────────────────────────────────────────────────
 
     def attach(self) -> None:
-        """挂到 livekit_out 那条唯一的房间连接上。要在它连房间之前调（main.py 里在语音 client 启动前）。"""
-        livekit_out.add_room_handler(self._register)
+        """挂到 `livekit/room.py` 那条唯一的房间连接上。要在它连房间之前调（main.py 里在语音 client 启动前）。"""
+        lk_room.add_room_handler(self._register)
         # App 底部那行小灰字（`cc.status`）先给一份空闲的：ctx · 轮次 · worker · 模型。
-        # 这时候多半还没连上房间 —— livekit_out 会记下来，连上时补发（见 `publish_status`）。
+        # 这时候多半还没连上房间 —— `app/status.py` 会记下来，连上时补发（见 `publish_status_line`）。
         # 之后每一轮的开始 / 过程 / 结束由 BotCore 发（`_handle_message_locked`）。
         publish = getattr(self._core, "publish_app_status", None)
         if callable(publish):
@@ -402,7 +403,7 @@ class AppChannel(VoiceInMixin, FilesInMixin, RpcMixin, DiagMixin, Channel):
     async def _reply(self, text: str, log: Optional[str] = None) -> None:
         """BotCore 自己跑这一轮时（没有通道接），回复回到 App 聊天框（bot 一侧）。
         `log`：这一轮的日志 id（`_make_msg` 那个闭包给）。"""
-        livekit_out.publish_reply_text(text, line_ids.new_line_body(), source="app", log=log)
+        reply_text.publish_reply_text(text, line_ids.new_line_body(), source="app", log=log)
 
     # ── 文字 ──────────────────────────────────────────────────────────────
 
@@ -417,7 +418,7 @@ class AppChannel(VoiceInMixin, FilesInMixin, RpcMixin, DiagMixin, Channel):
         except Exception as e:      # noqa: BLE001
             log.warning("读 App 文字流失败 (from=%s): %s", sender, e)
             return False
-        if not publish._app_sender_ok(sender):
+        if not publish.is_app_identity(sender):
             # 语音助手 / 别的 bot 也可能往这个 topic 写，不是错误，只留 debug。
             log.debug("lk.chat 丢弃：发送方 %r 不是 app 用户", sender)
             return False

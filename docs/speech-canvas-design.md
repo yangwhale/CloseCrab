@@ -263,7 +263,7 @@ flowchart LR
 **为什么这样选**
 - 块用 `<visual …>…</visual>`：跟现有的 `<ask-user>` / `<send-file>` / `<react/>` 名字不撞，现有三个正则都是按名字匹配的【已核实：`core/ask_user.py:41-43`、`core/send_file.py:39-44`、`core/reactions.py:119-123`】。
 - cue 用 `⟦…⟧`（U+27E6 / U+27E7）：
-  - 情感标签是 ASCII 方括号；TTS 层判断「能不能念」的正则只认 `\[[A-Za-z][A-Za-z _-]*\]`【已核实：`discord_voice_sidecar.py` `_NON_SPEAKABLE_RE`】，`livekit_out._reply_line` 也只剥 ASCII 方括号标签。
+  - 情感标签是 ASCII 方括号；TTS 层判断「能不能念」的正则只认 `\[[A-Za-z][A-Za-z _-]*\]`【已核实：`discord_voice_sidecar.py` `_NON_SPEAKABLE_RE`】，`app.reply_text._reply_line` 也只剥 ASCII 方括号标签。
   - 正文里几乎不会自然出现 ⟦⟧，误伤概率最低。
   - 【推断】Claude 能稳定写出这两个字符，阶段 1 要统计格式错误率。
 - 结构图用受限 Mermaid，不用节点 JSON：
@@ -324,7 +324,7 @@ flowchart LR
 2. `_gemini_tts_stream` 收到多段时，**每段各自** `_clean_text_for_tts` ＋ `_plan_tts_batches`，再把批次拼起来交给 `plan()`，同时记下每段的第一批是第几批。
    - 段边界一定是批边界，所以段起点的秒数精确到采样。
    - 不在文本里塞哨兵字符，避免被清洗正则吃掉。
-3. 第 j 批开始合成前，如果它是某段的第一批：`t = done_nbytes / 192000`，写进 `cue_t`，回调 `livekit_out.publish_visual_cues(fid, …)` 发全量 `cues`。
+3. 第 j 批开始合成前，如果它是某段的第一批：`t = done_nbytes / 192000`，写进 `cue_t`，回调 `publish_visual_cues(fid, …)`（放在 `closecrab/app/` 下，跟 `reply_text` / `reply_audio` 并列） 发全量 `cues`。
    - 合成大约 3 倍实时【已核实：`_GEN_PER_CHAR_S` 上方的拟合注释】，秒数通常比播放早几十秒算出来。
    - 来不及也没关系：App 收到时位置已经过了 `t`，就立刻执行。
 4. **短段合并**：能念的字少于 12（`_MIN_SOLO_SPEAKABLE`）的段并进下一段，cue 跟着挪到合并后的起点。原因是太短的批 Gemini 会回 0 字节（同一处注释的统计）。
@@ -423,7 +423,7 @@ AI 编码时间单独列。编译装机和人测试是另一回事，单独列�
   - `core/visuals.py`（解析、编译、校验、`split_cues`）；
   - `BotCore.dispatch_visuals`，以及 `speak_reply` / `speak_text` 接入；
   - `SynthJob` 分段与 `cue_t`，`_gemini_tts_stream` 分段规划；
-  - `livekit_out.publish_visual_scene` / `publish_visual_cues`；
+  - `closecrab/app/` 下的 `publish_visual_scene` / `publish_visual_cues`；
   - 影子 `vis` 字段、Firestore `visuals`、`cc.visual.get`，`cc.caps` 加 `visual1`；
   - `main.py build_system_prompt` 注入 §2.1；飞书表格降级；`deploy.sh` 加依赖。
 - App：`CCVisualRules` / `CCVisualFeed` / `CCVisualClock`、iPhone 顶部面板、Mac 右栏、`CCTableView`、聊天流「📊」卡片、回看。

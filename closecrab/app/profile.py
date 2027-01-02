@@ -282,8 +282,8 @@ def _push_lecture_media_attr() -> None:
     if not STATE.lecture_media_ready():
         return
     try:
-        from ..voice import livekit_out
-        livekit_out.run_in_room(publish_lecture_media)
+        from ..livekit import room as lk_room
+        lk_room.run_in_room(publish_lecture_media)
     except Exception:  # noqa: BLE001
         log.debug("推参与者属性 %s 失败", LECTURE_MEDIA_ATTR, exc_info=True)
 
@@ -313,7 +313,7 @@ def _main_db():
 
 
 def init(bot: str, room: str) -> bool:
-    """【启动线程】`livekit_out.start` 调：读主库 `bots/{bot}` 的名片。失败只 warning，返回是否读到。"""
+    """【启动线程】`livekit.room.start` 调：读主库 `bots/{bot}` 的名片。失败只 warning，返回是否读到。"""
     global _bot, _room
     _bot, _room = bot, room
     return _load()
@@ -365,9 +365,9 @@ def _persist(fields: dict, tts_voice: Any = _UNSET, lecture_media: Any = _UNSET)
 
 async def handle_rpc(data) -> str:  # noqa: ANN001
     """RPC `cc.profile.set`（协议见模块注释）。"""
-    from ..voice import livekit_out
+    from ..livekit import identity as lk_identity
     caller = str(getattr(data, "caller_identity", "") or "")
-    if not livekit_out._app_sender_ok(caller):
+    if not lk_identity.is_app_identity(caller):
         return _json.dumps({"ok": False, "error": "not_app"})
     req, err = parse_request(getattr(data, "payload", ""))
     if err or req is None:
@@ -406,7 +406,7 @@ async def handle_rpc(data) -> str:  # noqa: ANN001
 
 
 def register(room) -> None:  # noqa: ANN001
-    """`livekit_out._session` 每次连上房间调一次：注册 `cc.profile.set`，名片已加载时同步 `cc.lecture_media` 参与者属性。"""
+    """`livekit.room._session` 每次连上房间调一次：注册 `cc.profile.set`，名片已加载时同步 `cc.lecture_media` 参与者属性。"""
     try:
         room.local_participant.register_rpc_method(RPC, handle_rpc)
         log.info("bot 名片 RPC 已注册: %s", RPC)

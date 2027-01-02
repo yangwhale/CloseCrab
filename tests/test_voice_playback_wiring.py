@@ -13,6 +13,7 @@
 外部模块用假的，塞进 `sys.modules` —— 连 `from . import xxx` 那条导入路径
 一起测到，不是 monkeypatch 掉函数了事。
 """
+import importlib
 import os
 import struct
 import sys
@@ -28,9 +29,8 @@ SILENCE = b"\x00" * FRAME
 
 
 def fake_modules():
-    """造两个假模块并注册进 sys.modules，让 playback 的懒加载真的能 import 到。"""
-    import closecrab.voice as pkg
-
+    """造两个假模块并注册进 sys.modules，让 playback 的懒加载真的能 import 到。
+    LiveKit 那个假模块同时顶 `livekit.room`（`is_connected`）和 `livekit.speaker`（`write_threadsafe` / `clear`）。"""
     dvs = types.ModuleType("closecrab.voice.discord_voice_sidecar")
     dvs.progress = {"fid": "", "played": 0, "total": 0, "active": False}
 
@@ -45,7 +45,7 @@ def fake_modules():
             dvs.progress["active"] = active
     dvs._set_progress = _set_progress
 
-    lko = types.ModuleType("closecrab.voice.livekit_out")
+    lko = types.ModuleType("closecrab.livekit.fake")
     lko._online = False
     lko.frames = []
     lko.cleared = 0
@@ -57,14 +57,15 @@ def fake_modules():
         lko.frames.clear()
     lko.clear = _clear
 
-    for name, mod in (("discord_voice_sidecar", dvs), ("livekit_out", lko)):
-        sys.modules[f"closecrab.voice.{name}"] = mod
-        setattr(pkg, name, mod)
+    for full, mod in zip(_FAKED, (dvs, lko, lko)):
+        pkg_name, leaf = full.rsplit(".", 1)
+        sys.modules[full] = mod
+        setattr(importlib.import_module(pkg_name), leaf, mod)
     return dvs, lko
 
 
 DVS = LKO = playback = None
-_FAKED = ("discord_voice_sidecar", "livekit_out")
+_FAKED = ("closecrab.voice.discord_voice_sidecar", "closecrab.livekit.room", "closecrab.livekit.speaker")
 _MISSING = object()
 
 
@@ -72,9 +73,10 @@ def _install():
     """装假模块并导入 playback。pytest 下由 fixture 调、用完 _uninstall；脚本跑法在 main() 里调。
     （以前在模块顶层装：pytest 收集阶段就把假模块塞进 sys.modules，整轮后面的测试全拿到假货。）"""
     global DVS, LKO, playback
-    import closecrab.voice as pkg
-    saved = {n: (sys.modules.get(f"closecrab.voice.{n}", _MISSING), getattr(pkg, n, _MISSING))
-             for n in _FAKED}
+    saved = {}
+    for full in _FAKED:
+        pkg_name, leaf = full.rsplit(".", 1)
+        saved[full] = (sys.modules.get(full, _MISSING), getattr(importlib.import_module(pkg_name), leaf, _MISSING))
     DVS, LKO = fake_modules()
     from closecrab.playback import output as _pb
     playback = _pb
@@ -83,17 +85,18 @@ def _install():
 
 def _uninstall(saved):
     import shutil
-    import closecrab.voice as pkg
     try:
         playback.get_player().close()
     finally:
         playback._player = None          # 关掉的单例别留给后面的人；下次 get_player() 重新建
         shutil.rmtree(BUF, ignore_errors=True)
-        for n, (mod, attr) in saved.items():
+        for full, (mod, attr) in saved.items():
+            pkg_name, n = full.rsplit(".", 1)
+            pkg = importlib.import_module(pkg_name)
             if mod is _MISSING:
-                sys.modules.pop(f"closecrab.voice.{n}", None)
+                sys.modules.pop(full, None)
             else:
-                sys.modules[f"closecrab.voice.{n}"] = mod
+                sys.modules[full] = mod
             if attr is _MISSING:
                 if hasattr(pkg, n):
                     delattr(pkg, n)

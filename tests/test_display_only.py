@@ -288,8 +288,8 @@ def test_say_route_drops_display_blocks(monkeypatch):
 
 
 def test_reply_line_strips_tags():
-    from closecrab.voice import livekit_out as M
-    assert M._reply_line("[casually] 好。\n<display>\nabc\n</display>") == "好。\nabc"
+    from closecrab.app import reply_text
+    assert reply_text._reply_line("[casually] 好。\n<display>\nabc\n</display>") == "好。\nabc"
 
 
 # ── 6. 影子 spoken ＋ line_attrs ──────────────────────────────────────────
@@ -333,17 +333,18 @@ def test_old_row_without_spoken_has_no_attr():
 
 
 def test_publish_reply_text_passes_spoken(shadow, monkeypatch):
-    from closecrab.voice import livekit_out as M
-    monkeypatch.setattr(M, "_connected", False)
-    M.publish_reply_text("[casually] 文字那轮", "f9", source="app")
-    M.publish_reply_text("[casually] 播放器收下的", "f8", spoken=True)
+    from closecrab.app import reply_text
+    from closecrab.livekit import state as lk_state
+    monkeypatch.setattr(lk_state, "_connected", False)
+    reply_text.publish_reply_text("[casually] 文字那轮", "f9", source="app")
+    reply_text.publish_reply_text("[casually] 播放器收下的", "f8", spoken=True)
     rows = {r["id"]: r for r in shadow.since(0)["lines"]}
     assert rows["ccr-f9"]["spoken"] is False and rows["ccr-f8"]["spoken"] is True
 
 
 def test_livekit_publish_line_attrs_carry_source_spoken(shadow, monkeypatch):
     from closecrab.channels.app import publish as LPub
-    from closecrab.voice import livekit_out as M
+    from closecrab.livekit import room as lk_room
     sent = []
 
     class LP:
@@ -356,7 +357,7 @@ def test_livekit_publish_line_attrs_carry_source_spoken(shadow, monkeypatch):
     def run_in_room(fn):
         asyncio.run(fn(Room()))
         return True
-    monkeypatch.setattr(M, "run_in_room", run_in_room)
+    monkeypatch.setattr(lk_room, "run_in_room", run_in_room)
     LPub._publish_line("收件箱回复", "ccm-abc", source="inbox")
     assert sent[0]["cc.source"] == "inbox" and sent[0]["cc.spoken"] == "0"
 

@@ -21,7 +21,7 @@ LiveAvatar 吃的是**音频**，不是文字 —— README 原话是「从音�
 | 链路 | 出口形态 | 改动 |
 |---|---|---|
 | Gemini Live 语音助手 | 模型直接输出音频 | 无 |
-| CloseCrab bot（`voice/livekit_out.py`） | TTS → 48k PCM → `rtc.AudioSource.capture_frame` | 无 |
+| CloseCrab bot（`livekit/speaker.py`） | TTS → 48k PCM → `rtc.AudioSource.capture_frame` | 无 |
 
 两条都已经是裸 PCM 流。**接数字人不需要改这两条链路的任何代码** ——
 只是音频的去向从「直接推给用户」变成「先进数字人，再由数字人推出音视频」。

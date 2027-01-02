@@ -23,9 +23,10 @@ import logging
 from typing import Optional
 
 from ...app import chat_shadow as app_chat_shadow, files as app_files, quote as app_quote
-from ...voice import livekit_out
+from ...app import reply_text
+from ...livekit import room as lk_room
 from ...core import app_queue, line_ids
-from ...voice.livekit_out import _app_sender_ok, _app_identities
+from ...livekit.identity import app_identities, is_app_identity
 from .protocol import (
     QUEUED_AFTER, _TRANSCRIPT_TOPIC, _echo_line, _say_extmic_hint, _transcript_payload,
 )
@@ -72,7 +73,7 @@ def _publish_transcript(sender: str, clip_id: str, status: str, text: str) -> No
         except Exception as e:  # noqa: BLE001
             log.warning("回显到 App 聊天框失败: %s", e)
 
-    livekit_out.run_in_room(_do)
+    lk_room.run_in_room(_do)
 
 
 #: 段 id 前缀 → 影子里的 side。App 按前缀决定画法（ChatView.swift）：
@@ -111,7 +112,7 @@ def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: st
 
     async def _do(room) -> None:  # noqa: ANN001
         if atts:
-            await app_files.publish_atts_line(room, segment_id, line, list(atts), _app_identities(room), extra=extra)
+            await app_files.publish_atts_line(room, segment_id, line, list(atts), app_identities(room), extra=extra)
             return
         try:
             await room.local_participant.send_text(
@@ -120,21 +121,21 @@ def _publish_line(line: str, segment_id: str, *, source: str = "", voice_ref: st
         except Exception as e:  # noqa: BLE001
             log.warning("同步到 App 聊天框失败: %s", e)
 
-    livekit_out.run_in_room(_do)
+    lk_room.run_in_room(_do)
 
 
 def _publish_to_other_devices(line: str, segment_id: str, sender: str, quote: Optional[dict] = None) -> None:
     """【任意线程】主人在一台设备（手机）上说的话，同步显示到房间里的其他 App（Mac 等）。
 
     Chris 12-10 21:22：飞书手机端和电脑端是同步的，CloseCrab 的手机和 Mac 也该一样。只发给除发送方以外的
-    App 用户（`_app_sender_ok`）；发送方自己已经画过这条，不回给它。影子在调用方已记过，这里不重复记。
+    App 用户（`is_app_identity`）；发送方自己已经画过这条，不回给它。影子在调用方已记过，这里不重复记。
     段 id 前缀 `cca-`（打字）/ `ccv-`（语音转写），App 把它们和 `ccu-` 一样画在右边。
     `quote`（引用预览）给了就先发一包 `cc.line.quote`，再发这行字（同 `cc.line.atts` 的顺序）。
     """
     async def _do(room) -> None:  # noqa: ANN001
         try:
             dest = [ident for ident in list(getattr(room, "remote_participants", {}) or {})
-                    if ident != sender and _app_sender_ok(ident)]
+                    if ident != sender and is_app_identity(ident)]
             if not dest:
                 return
             if quote:
@@ -146,7 +147,7 @@ def _publish_to_other_devices(line: str, segment_id: str, sender: str, quote: Op
         except Exception as e:  # noqa: BLE001
             log.warning("同步到其他设备的 App 失败: %s", e)
 
-    livekit_out.run_in_room(_do)
+    lk_room.run_in_room(_do)
 
 
 async def _publish_line_quote(room, segment_id: str, quote: dict, dest: list) -> None:  # noqa: ANN001
@@ -179,7 +180,7 @@ def _mark_queued(seg: str, core=None) -> None:  # noqa: ANN001
         if app_queue.state(seg) == app_queue.QUEUED and _busy():
             row = app_chat_shadow.set_state(seg, "queued")
             if row:
-                livekit_out.publish_line_state(row)
+                reply_text.publish_line_state(row)
                 log.info("排队中已推给 App: %s", seg)
     try:
         asyncio.get_running_loop().call_later(QUEUED_AFTER, _later)

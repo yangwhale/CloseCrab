@@ -30,7 +30,7 @@ class AppHooksMixin:
 
     # ── 会话挂多个通道：App（LiveKit 通道）进来的消息在飞书这边怎么显示、怎么跑 ──
     #
-    # 2026-12-09 App 解耦（设计文档第 2 步）。原来是 livekit_out 经 main.py 那座桥直接拿到
+    # 2026-12-09 App 解耦（设计文档第 2 步）。原来是 voice/livekit_out.py 经 main.py 那座桥直接拿到
     # 飞书频道对象，自己回显、自己注入。现在 LiveKit 通道只交给 BotCore，BotCore 再调下面
     # 这几个能力。**用户看到的一切跟原来逐字一样**：回显那行、进度卡、回复卡、念。
 
@@ -116,7 +116,7 @@ class AppHooksMixin:
         """把 App 进来的这条当成主人在私聊里发的一条，走飞书自己的整条处理路径。
 
         内容（`msg.content`）是 LiveKit 通道拼好的、带 `[channel: …]` 头的那几行，原样注入 ——
-        跟原来 `livekit_out` 调 `inject_synthetic_text` 一字不差。主人还没跟 bot 私聊过
+        跟原来 `voice/livekit_out.py` 调 `inject_synthetic_text` 一字不差。主人还没跟 bot 私聊过
         （没有 chat_id）就接不了，返回 False，由 BotCore 自己跑、回复回到 App。
         """
         chat_id = self._owner_chat(msg.user_id)

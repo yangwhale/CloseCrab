@@ -1,3 +1,16 @@
 # arch-deps.py 分层违规基线：这些是已知违规（各有整改计划，见 docs/architecture.md），
 # layers --baseline 只报不在这里的新违规。整改掉一条就删一行。
-
+# 第 7 批（拆 livekit_out）搬进分层表后显形，都是第七节预演表里列过的，第 9 批消掉：
+# R13：播放控制 RPC 借 BotVoiceClient 执行
+closecrab.app.playback_rpc -> closecrab.bot.voice_client
+# R9：连上房间时注册 App 的 RPC / 属性、import playsync 挂播放状态监听（改由装配层负责）
+closecrab.livekit.room -> closecrab.app.attention
+closecrab.livekit.room -> closecrab.app.chat_shadow
+closecrab.livekit.room -> closecrab.app.history_audio
+closecrab.livekit.room -> closecrab.app.playback_rpc
+closecrab.livekit.room -> closecrab.app.playsync
+closecrab.livekit.room -> closecrab.app.profile
+closecrab.livekit.room -> closecrab.app.status
+closecrab.livekit.room -> closecrab.playback.playstate
+# R10：关轨前问播放器还在不在播
+closecrab.livekit.speaker -> closecrab.playback.output

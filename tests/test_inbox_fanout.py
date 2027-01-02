@@ -136,10 +136,10 @@ def test_livekit_show_external_rendering(lk_lines):
 
 
 def test_livekit_lines_land_in_shadow_with_inbox_source(monkeypatch):
-    from closecrab.voice import livekit_out as M
+    from closecrab.livekit import room as lk_room
     sh = S.AppChatShadow("jarvis", "jarvis", db_factory=lambda: None, start_thread=False)
     monkeypatch.setattr(S, "_shadow", sh)
-    monkeypatch.setattr(M, "run_in_room", lambda fn: False)
+    monkeypatch.setattr(lk_room, "run_in_room", lambda fn: False)
     ch = LC.AppChannel(types.SimpleNamespace(loop=None))
 
     async def go():

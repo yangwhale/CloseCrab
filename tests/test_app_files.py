@@ -29,7 +29,8 @@ from closecrab.channels.app import channel as LC  # noqa: E402
 from closecrab.core import send_file as SF  # noqa: E402
 from closecrab.app import chat_shadow as S  # noqa: E402
 from closecrab.app import files as AF  # noqa: E402
-from closecrab.voice import livekit_out as LO  # noqa: E402
+from closecrab.livekit import room as lk_room  # noqa: E402
+from closecrab.livekit import state as lk_state  # noqa: E402
 from _livekit_harness import GOOD, Env  # noqa: E402
 
 OTHER_APP = "voice_assistant_user_11111111-2222-4333-8444-555555555555"
@@ -115,7 +116,7 @@ def shadow():
 
 @pytest.fixture
 def room(monkeypatch):
-    """把 `livekit_out.run_in_room` 换成：在一个独立 loop 里对假房间立刻跑完。"""
+    """把 `livekit.room.run_in_room` 换成：在一个独立 loop 里对假房间立刻跑完。"""
     import threading
     r = FakeRoom()
     loop = asyncio.new_event_loop()
@@ -126,7 +127,7 @@ def room(monkeypatch):
         # 跟线上一样跑在另一个线程的 loop 里（livekit 线程）；测试里等它跑完，断言才稳定
         asyncio.run_coroutine_threadsafe(fn(r), loop).result(10)
         return True
-    monkeypatch.setattr(LO, "run_in_room", _run)
+    monkeypatch.setattr(lk_room, "run_in_room", _run)
     yield r
     loop.call_soon_threadsafe(loop.stop)
     th.join(2)
@@ -620,7 +621,7 @@ def test_show_card_without_app_marks_both_undeliverable(tmp_path):
 
 def test_livekit_text_and_mirror_drop_sent_only_no_empty_bubble(store, room, shadow, monkeypatch):
     """App 纯文字回复与飞书同步：去掉成功提示、保留失败警告；剥完变空时不发气泡不记影子。"""
-    monkeypatch.setattr(LO, "_connected", False)
+    monkeypatch.setattr(lk_state, "_connected", False)
     ch = LC.AppChannel(types.SimpleNamespace(loop=None), bot_name="jarvis")
 
     async def go():

@@ -68,9 +68,9 @@ bot 进程里有一条 LiveKit 房间连接，参与者 identity 是 `<bot名>-s
 
 | 推什么 | 走哪条 | 服务端函数 | App 端 |
 |---|---|---|---|
-| 回复文字 | 文本流 `lk.transcription`，段 id 前缀决定画法（`ccr-` 回复、`ccn-` 提示、`ccf-` 文件…） | `closecrab/voice/livekit_out.py` `publish_reply_text`；别的通道同步过来的行走 `closecrab/channels/app/` `_publish_line` | `CCChatFeed`（`registerTextStreamHandler(for: "lk.transcription")`），气泡正文 `CCChatType` 里 `AttributedString(markdown:)` |
+| 回复文字 | 文本流 `lk.transcription`，段 id 前缀决定画法（`ccr-` 回复、`ccn-` 提示、`ccf-` 文件…） | `closecrab/livekit/room.py` `publish_reply_text`；别的通道同步过来的行走 `closecrab/channels/app/` `_publish_line` | `CCChatFeed`（`registerTextStreamHandler(for: "lk.transcription")`），气泡正文 `CCChatType` 里 `AttributedString(markdown:)` |
 | 回复语音 | 音轨直播 ＋ 字节流 `cc.reply-audio`（整段 ALAC） | `publish_reply_audio` / `publish_reply_turn` | `CCReplyAudioStore`、`CCReplyQueue` |
-| bot 状态 | 参与者属性 `cc.bot.state`（含 `wait` / `opts` / `optl`）、`cc.status` | `livekit_out.publish_state` / `publish_status`，内容来自 `closecrab/core/agent_state.py` `AgentState.snapshot()` | `CCBotStatus`（`ingest`）→ 各视图 |
+| bot 状态 | 参与者属性 `cc.bot.state`（含 `wait` / `opts` / `optl`）、`cc.status` | `app/status.py` 的 `publish_agent_state` / `publish_status_line`，内容来自 `closecrab/core/agent_state.py` `AgentState.snapshot()` | `CCBotStatus`（`ingest`）→ 各视图 |
 | 图片 / 文件 | 数据消息 `cc.line.atts` ＋ 字节流 `cc.file`（缩略图主动推、原件按 RPC `cc.file.get` 拉） | `closecrab/app/files.py`、`AppChannel.send_files` | `CCFileStore`、`CCFileViewer` |
 
 App → bot：文字走文本流 `lk.chat`（`closecrab/channels/app/` 收、只认 token 服务签的 App identity），

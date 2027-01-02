@@ -40,12 +40,21 @@ def _dvs():
     return m
 
 
-def _lko():
+def _lk_room():
     try:
-        from ..voice import livekit_out as m
+        from ..livekit import room as m
         return m
     except Exception:
-        log.debug("导入 livekit_out 失败，LiveKit 出口不可用", exc_info=True)
+        log.debug("导入 livekit.room 失败，LiveKit 出口不可用", exc_info=True)
+        return None
+
+
+def _lk_speaker():
+    try:
+        from ..livekit import speaker as m
+        return m
+    except Exception:
+        log.debug("导入 livekit.speaker 失败，LiveKit 出口不可用", exc_info=True)
         return None
 
 
@@ -64,7 +73,7 @@ def suppress_livekit(on: bool) -> None:
 def _livekit_online() -> bool:
     if _livekit_suppressed:
         return False
-    k = _lko()
+    k = _lk_room()
     if k is None:
         return False
     try:
@@ -75,13 +84,13 @@ def _livekit_online() -> bool:
 
 
 def _livekit_write(pcm: bytes) -> None:
-    k = _lko()
+    k = _lk_speaker()
     if k is not None:
         k.write_threadsafe(pcm)
 
 
 def _livekit_clear() -> None:
-    k = _lko()
+    k = _lk_speaker()
     if k is not None:
         try:
             k.clear()

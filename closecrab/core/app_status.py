@@ -12,7 +12,7 @@
 - 耗时不发 —— 给 `started_at`（epoch 秒），App 本地每秒算。服务端每秒推一次属性等于拿信令刷屏。
 - `busy=false` 时 `started_at` 为 null，App 只显示 ctx · 轮次 · worker · 模型。
 
-纯逻辑，不碰 IO，方便测。发送在 `voice/livekit_out.publish_status`（去重 + 限频），
+纯逻辑，不碰 IO，方便测。发送在 `app/status.publish_status_line`（去重 + 限频），
 调用点在 `bot/botcore.py`（一轮开始 / 过程中 / 结束）和 LiveKit 通道启动时（空闲那一份）。
 """
 

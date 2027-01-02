@@ -232,7 +232,7 @@ def scan(root: Path) -> tuple[dict[str, Path], list[dict]]:
                     for n in (rest or [""]):
                         edges.append({"src": cur, "dst": t, "kind": kind, "line": line,
                                       "src_sym": src_sym, "dst_sym": n if n != "*" else ""})
-        # 别名上的属性访问：`livekit_out.publish_reply_text(...)` → dst_sym
+        # 别名上的属性访问：`reply_text.publish_reply_text(...)` → dst_sym
         for n in ast.walk(tree):
             if (isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
                     and n.value.id in aliases and aliases[n.value.id] != cur):

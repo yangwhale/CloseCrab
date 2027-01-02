@@ -43,8 +43,8 @@ import time
 from typing import Any
 
 from . import chat_shadow as app_chat_shadow
-from ..voice import livekit_out
-from ..voice.livekit_out import _app_identities
+from ..livekit import room as lk_room
+from ..livekit.identity import app_identities
 
 log = logging.getLogger("closecrab.voice.app_ui")
 
@@ -105,7 +105,7 @@ def publish_card(store, sid: str) -> dict | None:  # noqa: ANN001
     body = json.dumps(msgs, ensure_ascii=False, separators=(",", ":"))
 
     async def _do(room) -> None:  # noqa: ANN001
-        to = _app_identities(room)
+        to = app_identities(room)
         if not to:
             log.info("cc.ui %s trev=%s：房间里没有 App（已进影子，cc.history 补得回来）", sid, attrs.get("cc.trev"))
             return
@@ -116,7 +116,7 @@ def publish_card(store, sid: str) -> dict | None:  # noqa: ANN001
         except Exception as e:  # noqa: BLE001
             log.warning("cc.ui 推送失败 %s: %s", sid, e)
 
-    livekit_out.run_in_room(_do)
+    lk_room.run_in_room(_do)
     if meta["kind"] == "confirm" and meta["state"] == "pending":
         e = store.get(sid)
         if e is not None:

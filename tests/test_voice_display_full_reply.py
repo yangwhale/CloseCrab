@@ -13,7 +13,7 @@
   2. `BotCore.speak_reply`：念的那份（`say_route` 第一个参数）照旧没有代码块；
      `display=` 是完整回复；通道的 `on_bot_speech`（飞书播放控制卡片）仍拿念的那份
   3. 播放器 `stream_speak_text(display=…)`：推 App 的是 display，没给就是念的那份（老调用方不变）
-  4. `livekit_out._reply_line`：剥情感标签但不碰代码块（缩进、方括号、空行）、
+  4. `app.reply_text._reply_line`：剥情感标签但不碰代码块（缩进、方括号、空行）、
      不吃 markdown 链接文字 / 复选框 / 行内代码
   5. 影子行（`cc.history` 补拉用）存的也是完整回复
 """
@@ -36,7 +36,10 @@ from closecrab.bot.botcore import BotCore  # noqa: E402
 from closecrab.core.session import SessionManager  # noqa: E402
 from closecrab.core.types import UnifiedMessage  # noqa: E402
 from closecrab.voice import discord_voice_sidecar as D  # noqa: E402
-from closecrab.voice import livekit_out as M  # noqa: E402
+from closecrab.app import chat_shadow as app_chat_shadow  # noqa: E402
+from closecrab.app import reply_text  # noqa: E402
+from closecrab.livekit import room as lk_room  # noqa: E402
+from closecrab.livekit import state as lk_state  # noqa: E402
 from _livekit_harness import FakeVoiceClient, install_voice_client  # noqa: E402
 
 VOICE_REPLY = (
@@ -174,13 +177,13 @@ def sidecar(monkeypatch):
     monkeypatch.setattr(D, "_sidecar_loop", loop)
     monkeypatch.setattr(D, "_speak_queue", q)
     monkeypatch.setattr(D, "_feishu_ref", None)
-    monkeypatch.setattr(M, "is_connected", lambda: True)
+    monkeypatch.setattr(lk_room, "is_connected", lambda: True)
 
     async def _enqueue(text, fid, backend=""):   # 只看文字推给谁，不真去合成
         q.put_nowait((text, fid))
     monkeypatch.setattr(D, "_enqueue_speak", _enqueue)
     got = []
-    monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
+    monkeypatch.setattr(reply_text, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid)))
     yield types.SimpleNamespace(got=got, q=q, loop=loop)
     loop.call_soon_threadsafe(loop.stop)
     th.join(2)
@@ -214,24 +217,24 @@ def test_player_falls_back_to_spoken_text(sidecar):
 def test_reply_line_keeps_code_block_verbatim():
     src = ("[casually] 跑这个：\n\n```bash\nif [ -f x ]; then\n    echo  \"a   b\"  [warmly]\n\n"
            "fi\n```\n\n[thinking]   看完再说")
-    assert M._reply_line(src) == ("跑这个：\n\n```bash\nif [ -f x ]; then\n    echo  \"a   b\"  [warmly]\n\n"
+    assert reply_text._reply_line(src) == ("跑这个：\n\n```bash\nif [ -f x ]; then\n    echo  \"a   b\"  [warmly]\n\n"
                                   "fi\n```\n\n看完再说")
 
 
 def test_reply_line_keeps_links_checkboxes_inline_code():
     src = "[casually] 看 [GitHub](https://x.y)，`[casually]` 是标签\n- [ ] 待办\n- [x] 完成"
-    assert M._reply_line(src) == "看 [GitHub](https://x.y)，`[casually]` 是标签\n- [ ] 待办\n- [x] 完成"
+    assert reply_text._reply_line(src) == "看 [GitHub](https://x.y)，`[casually]` 是标签\n- [ ] 待办\n- [x] 完成"
 
 
 def test_reply_line_old_behaviour_for_plain_speech():
     # 原来的纯口语回复：剥标签、并空白、多个空行并成一个 —— 跟改动前一样
-    assert M._reply_line("[casually] 你好  啊\n\n\n[warmly]  再见") == "你好 啊\n\n再见"
-    assert M._reply_line("[casually] 好。\n\n[casually] > 🔊 搞定") == "好。\n\n> 🔊 搞定"
-    assert M._reply_line("") == "" and M._reply_line("[casually]") == ""
+    assert reply_text._reply_line("[casually] 你好  啊\n\n\n[warmly]  再见") == "你好 啊\n\n再见"
+    assert reply_text._reply_line("[casually] 好。\n\n[casually] > 🔊 搞定") == "好。\n\n> 🔊 搞定"
+    assert reply_text._reply_line("") == "" and reply_text._reply_line("[casually]") == ""
 
 
 def test_reply_line_unclosed_fence_is_code_to_end():
-    assert M._reply_line("[casually] 看：\n```\n[a]  b\n") == "看：\n```\n[a]  b"
+    assert reply_text._reply_line("[casually] 看：\n```\n[a]  b\n") == "看：\n```\n[a]  b"
 
 
 def test_reply_line_drops_sent_notice_keeps_warning_and_code_block():
@@ -243,24 +246,24 @@ def test_reply_line_drops_sent_notice_keeps_warning_and_code_block():
         "已去掉 📎 已发到 App：行内说明不动\n\n"
         "```text\n📎 已发到 App：in-code.png\n```"
     )
-    out = M._reply_line(src)
+    out = reply_text._reply_line(src)
     assert "chart.png" not in out and "second.pdf" not in out
     assert "⚠️ 没发 secret.key：凭据 / 密钥类文件不外发" in out
     assert "已去掉 📎 已发到 App：行内说明不动" in out
     assert "```text\n📎 已发到 App：in-code.png\n```" in out
     assert "\n\n\n" not in out
-    assert M._reply_line("📎 已发到 App：only.png") == ""
-    assert M._reply_line("[casually] 📎 已发到 App：only.png") == ""
+    assert reply_text._reply_line("📎 已发到 App：only.png") == ""
+    assert reply_text._reply_line("[casually] 📎 已发到 App：only.png") == ""
 
 
 def test_publish_reply_text_skips_when_only_sent_notice(monkeypatch):
     rows = []
-    monkeypatch.setattr(M.app_chat_shadow, "record",
+    monkeypatch.setattr(app_chat_shadow, "record",
                         lambda seg, side, source, text, **kw: rows.append((seg, text)) or {})
-    monkeypatch.setattr(M, "_connected", False)
-    M.publish_reply_text("📎 已发到 App：only.png", "f10", source="app")
+    monkeypatch.setattr(lk_state, "_connected", False)
+    reply_text.publish_reply_text("📎 已发到 App：only.png", "f10", source="app")
     assert rows == []
-    M.publish_reply_text("⚠️ 没发 bad.png：文件不存在\n📎 已发到 App：ok.png", "f11", source="app")
+    reply_text.publish_reply_text("⚠️ 没发 bad.png：文件不存在\n📎 已发到 App：ok.png", "f11", source="app")
     assert rows == [("ccr-f11", "⚠️ 没发 bad.png：文件不存在")]
 
 
@@ -268,11 +271,11 @@ def test_publish_reply_text_skips_when_only_sent_notice(monkeypatch):
 
 def test_shadow_row_gets_full_reply(monkeypatch):
     rows = []
-    monkeypatch.setattr(M.app_chat_shadow, "record",
+    monkeypatch.setattr(app_chat_shadow, "record",
                         lambda seg, side, source, text, **kw: rows.append((seg, text)) or {})
-    monkeypatch.setattr(M, "_connected", False)
+    monkeypatch.setattr(lk_state, "_connected", False)
     display = S.pick_reply_display(VOICE_REPLY, S.SPEECH_VOICE)
-    M.publish_reply_text(display, "f9", log="L", queued=True)
+    reply_text.publish_reply_text(display, "f9", log="L", queued=True)
     [(seg, text)] = rows
     assert seg == "ccr-f9"
     assert "```bash\nkubectl get pods -n ns | grep [a]pp\n```" in text

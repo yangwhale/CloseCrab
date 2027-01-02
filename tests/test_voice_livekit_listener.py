@@ -64,14 +64,14 @@ class TestHasListener(unittest.TestCase):
         self._patch = _install_fake_livekit()
         self._patch.start()
         self.addCleanup(self._patch.stop)
-        from closecrab.voice import livekit_out
-        self.lko = livekit_out
+        from closecrab.livekit import room as lk_room, state as lk_state
+        self.lko, self.state = lk_room, lk_state
 
     def _set(self, *, connected, room):
-        self.addCleanup(setattr, self.lko, "_connected", self.lko._connected)
-        self.addCleanup(setattr, self.lko, "_room", self.lko._room)
-        self.lko._connected = connected
-        self.lko._room = room
+        self.addCleanup(setattr, self.state, "_connected", self.state._connected)
+        self.addCleanup(setattr, self.state, "_room", self.state._room)
+        self.state._connected = connected
+        self.state._room = room
 
     # -- 反例：这几种都不算有人在听 --------------------------------
 
@@ -141,8 +141,8 @@ class TestStreamSpeakGate(unittest.TestCase):
             setattr(dvs, name, val)
 
     def _run(self, *, livekit):
-        from closecrab.voice import livekit_out
-        with mock.patch.object(livekit_out, "is_connected", return_value=livekit), \
+        from closecrab.livekit import room as lk_room
+        with mock.patch.object(lk_room, "is_connected", return_value=livekit), \
              mock.patch.object(self.dvs.asyncio, "run_coroutine_threadsafe") as sched, \
              mock.patch.object(self.dvs, "_notify_feishu_voice_card"):
             ok = self.dvs.stream_speak_text("念一句", fid="abc")
@@ -169,8 +169,8 @@ class TestStreamSpeakGate(unittest.TestCase):
         self.assertFalse(hasattr(self.dvs, "_sidecar_bot"))
 
     def test_empty_text_is_rejected(self):
-        from closecrab.voice import livekit_out
-        with mock.patch.object(livekit_out, "is_connected", return_value=True), \
+        from closecrab.livekit import room as lk_room
+        with mock.patch.object(lk_room, "is_connected", return_value=True), \
              mock.patch.object(self.dvs.asyncio, "run_coroutine_threadsafe") as sched:
             self.assertFalse(self.dvs.stream_speak_text("   "))
             self.assertEqual(sched.call_count, 0)

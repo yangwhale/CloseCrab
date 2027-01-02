@@ -399,6 +399,20 @@ mixin 走 MRO 查找，这两种用法都不受影响；改成组合的话，这
   `test_voice_livekit_listener` → `room`。按字符串写模块路径的有两个：`test_secrets_util`、`test_voice_playback_wiring`。
 - 仓库里的脚本 `install-livekit.sh`、`app-livekit-e2e.py`、`cleanup-livekit-poc.sh` 跟着改。
 
+> **第 7 批实际做法（2027-01-02）**，跟上面的出入：
+> - rename commit 是 `voice/livekit_out.py` → `livekit/room.py`，拆分 commit 再分出其余 8 个文件。
+> - 跨文件一律 `from import`，只有两类写成 `模块.X`：`state` 里的全部名字（`state.X`），以及会被重新赋值、或被测试打补丁又在别的文件里用的
+>   `status._last_status_text`、`lk_room.run_in_room` / `lk_room._publish_reliable`、`lk_identity._current_apps` —— 一个名字一个补丁点，
+>   测试补丁打在定义它的模块上。
+> - `room` 顶层 import `app.status`（没有环）；`app.playsync`、`app.playback_rpc` 顶层 import 了 `room`，所以 `_session` 里现取（函数体开头两行 import），
+>   `start()` 开头照上面说的加了 `from ..app import playsync`。
+> - `_log`（`log` 的别名，给参数名叫 `log` 的函数用）跟着用它的 `reply_text` 走，不在 `room`；「挂在这条房间连接上的 handler」那段注释跟着 `_room_handlers` 进 `room`。
+> - 各文件 logger 名仍是 `closecrab.voice.livekit_out`（日志脚本按它 grep）。
+> - 调用方：`bot_voice_client._lko()` 拆成 `_lk_room()` / `_app_status()`，`playback.output._lko()` 拆成 `_lk_room()` / `_lk_speaker()`；
+>   `sys.modules` 里按字符串找 `_paused` 账本的改成 `closecrab.app.playsync`；`channels/app` 里 `publish._app_sender_ok` 跟着改名成 `publish.is_app_identity`。
+> - **旧路径没留壳**：第五节只给已部署的 skill 副本留壳，而没有任何 skill import `livekit_out`；它拆成 9 个文件，`sys.modules` 式的壳也只能指一个。
+> - 测试 `test_livekit_out_gate` 改名 `test_livekit_speaker_gate`；`test_voice_playback_wiring` 的假模块改成按完整模块名登记（`livekit.room` 和 `livekit.speaker` 共用一个假货）。
+
 #### 3.3.5 `voice/discord_voice_sidecar.py`（5993 行）
 
 > **A2 之后（2027-01-02）**：Discord 部分已就地删掉，文件剩 2611 行，只剩下表前五行那些共用部分；
@@ -683,7 +697,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 - **接 CI 的做法**（第 0 批做）：在 `.github/workflows/ci.yml` 加一个 job 跑 `layers` 和 `check-imports`，先**只报告**
   （`continue-on-error: true`）。第 6 批做完以后生成 `docs/architecture-baseline.txt`，改成 `--baseline … --strict`，
   从那以后新增的反向依赖会让 CI 变红。第 9 批每消掉一条就删掉基线里的一行。改完 CI 要同步改 `docs/ci.md` 那张表。
-- **现状（第 6 批后）**：基线已生成，目前是空的 —— 还没搬的 `voice/`、`utils/` 模块不在分层表里（列在「不在分层表里的模块」），不参与校验；R9～R13 要到第 7、8 批把它们搬进 `livekit/`、`playback/` 才会显形，那时把当批确认的违规写进基线。CI 的 `arch` job 已改成挡合并。
+- **现状（第 7 批后）**：基线里是第 7 批显形的 R9 / R10 / R13（10 个模块对）；R11、R12 要到第 8 批把 sidecar 搬进 `playback/` 才显形。CI 的 `arch` job 已改成挡合并。
 
 预演（`--planned`）目前剩下的违规，按模块对列出，也就是第 9 批和归档要消掉的：
 
@@ -744,6 +758,6 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | A3 网页通话 | 完成 | 本行所在提交（`archive(web-voice-call): ...`） | 删 `voice/livekit_io.py`（1452 行）、`voice/instant_ack.py`、`voice/web/index.html`；host 去掉 `livekit_config` / `_voice_io` 和起停两段，`on_bot_speech` 去掉 broadcast page，sidecar 去掉 `set_broadcast_reply`（它管的是这条路，不是 Discord）。跟 4.1 的出入：`strip_voice_summary_and_file` 挪到 `ui/tags.py` 而不是 `core/speech.py`（要调 `strip_ui_tags`，core → ui 是分层违规）；`/voice` 命令留一个只回提示的壳（删掉会落进「语音模式」开关）；部署脚本（`set-livekit`、`install-livekit.sh`、`voice-healthcheck.sh`）和 `infra/livekit/` 没动，记第八节。归档前核查：Firestore 没有一个 bot 开顶层 `livekit.enabled`；本机近 7 天日志无 `livekit_io`。tag `archive/web-voice-call-20270102` → `a64b940`（本地，待推） |
 | A4 数字人 | 完成 | 本行所在提交（`archive(avatar): ...`） | 删 `voice/avatar_link.py`（662 行）、`voice/avatar_policy.py`、4 个 `test_avatar_*`；`livekit_out` 去掉 `_sink` / `_set_sink` 和 5 处调用、`attach` / `reset`（`_pump` 恒发本地音轨，跟原来 `_sink is None` 逐行等价）；`test_livekit_out_gate` 删数字人用例；`run.sh` 去掉 source `~/.closecrab-liveavatar`。按第八节第 6 条，`voice/web/live2d-*` 两个前端文件这次跟着归档（没有调用方，`closecrab/voice/web/` 目录随之没了）；`assets/live2d/`、下载脚本、设计文档没动。`playstate.choose_mode(avatar=)` 参数留着（共用接口，不动）。归档前核查：本机近 7 天日志无 `avatar_link`；数字人网关 12-09 起没在跑。tag `archive/avatar-20270102` → `a64b940`（本地，待推） |
 | A5 浏览器语音部署工具 ＋ Live2D | 完成 | 本行所在提交（`archive(web-voice-tools): ...`） | 按第八节第 6、7 条（Chris 2027-01-02 拍板）。删 `assets/live2d/`（25 个文件）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`、`scripts/voice-healthcheck.sh`、`infra/livekit/frontend-env.local.tmpl`、`livekit-frontend.service.tmpl`；`config-manage.py` 删 `set-livekit` 和 `set livekit` 防呆；`install-livekit.sh` 删 `frontend` / `agent` 组件、房间白名单和只给前端用的 5 个旗标（1093 → 699 行），`deploy.sh` 删两个只转发给前端的旗标；`voice-deploy-quickstart.md` 改写成只讲 SFU ＋ 反代。跟第八节的出入：App 签票的 native 共享密钥原来只由 frontend 组件确保，改挂到 `sfu` 组件（规则不变）；`infra/livekit/frontend/` 没删（签票服务照抄的原型，`test_app_chat` 对拍），`infra/livekit/agent/` 和它的 unit 模板没删（App「语音常开」的 Gemini Live 助手，只摘了安装组件）；Caddy 两个模板整份留（gclb-iap 挂 App 的 `/native/*`，direct 回源前端和 SFU 分不开）。SFU、签票、TURN、`infra/lk-hk/` 一行没动。tag `archive/live2d-web-voice-tools-20270102` → `a64b940`（本地，待推） |
-| 7 | 未开始 | | |
+| 7 | 完成 | 56f7eb3（rename）＋ 本行所在提交（`arch batch 7: split livekit_out ...`） | 按 3.3.4 拆成 `livekit/{state,identity,room,speaker}` ＋ `app/{status,reply_text,reply_audio,playsync,playback_rpc}`，按 3.4 改名 `enable` / `disable`、`_playback_engine`、`is_app_identity` / `app_identities`、`publish_agent_state` / `publish_status_line`。134 个顶层符号 AST 比对：除 import、`global` 和 `state.X` / `模块.X` 的写法外逐字不变（唯一的正文差异是 `app_identities` 的 docstring 里旧名 `_app_sender_ok` 改成新名）。出入见 3.3.4 末尾「第 7 批实际做法」：旧路径不留壳；少数被测试打补丁的名字写成 `模块.X`；`_log` 归 `reply_text`。分层：这批把 R9 / R10 / R13 搬进分层表，`layers` 显出 12 条（10 个模块对），全是第七节预演表里的，登记进 `architecture-baseline.txt`（带 R 编号注释），`--baseline --strict` 0 条新违规。循环：top 边 0 组；top+lazy 仍是 2 组，大组里 `voice.livekit_out` 换成了它拆出来的 `livekit.room`、`livekit.speaker`、`app.playsync`、`app.playback_rpc`、`app.reply_text`（7 → 11 个模块），没有新的组。**未合 main，等实机回归** |
 | 8 | 未开始 | | |
 | 9 | 未排期 | | |

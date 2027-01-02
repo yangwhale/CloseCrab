@@ -80,7 +80,7 @@ class DiagMixin:
     async def _deliver_diag(self, reader, sender: str) -> str:  # noqa: ANN001
         """读完一个 `cc.diag` 字节流并落盘。先读完再判；只收 App 用户、上限 30 MiB。返回落盘路径（不收返回空串）。"""
         info = getattr(reader, "info", None)
-        ok = publish._app_sender_ok(sender)
+        ok = publish.is_app_identity(sender)
         buf, size, too_big = bytearray(), 0, False
         try:
             async for chunk in reader:
@@ -117,7 +117,7 @@ class DiagMixin:
             if not minutes:
                 continue
             room = getattr(self, "_diag_room", None)
-            targets = [i for i in list(getattr(room, "remote_participants", {}) or {}) if publish._app_sender_ok(i)] if room else []
+            targets = [i for i in list(getattr(room, "remote_participants", {}) or {}) if publish.is_app_identity(i)] if room else []
             if not targets:
                 log.warning("诊断日志请求 %d 分钟：房间里没有 App 在线", minutes)
                 continue

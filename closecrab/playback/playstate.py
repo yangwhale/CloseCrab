@@ -1,7 +1,7 @@
 """回复语音的「服务端播放状态」—— 所有设备跟着它走（2026-12-15，Chris 11:07 / 11:10）。
 
 设计见 `docs/voice-playback-state.md`。这个文件是**纯逻辑**（只依赖标准库，时钟可注入），
-接线在 `playback.py`（按钮）、`discord_voice_sidecar._play_job`（轮到谁）、`livekit_out`（广播 / RPC）。
+接线在 `playback.py`（按钮）、`discord_voice_sidecar._play_job`（轮到谁）、`app/playsync.py`、`app/playback_rpc.py`（广播 / RPC）。
 
 ## 为什么要它
 
@@ -82,7 +82,7 @@ class PlayState:
         self.op = ""
         #: fid → 停在第几秒（插入顺序 ＝ 搁置先后）。
         self.shelved: dict[str, float] = {}
-        #: 主监听：LiveKit 广播 `cc.playback.state`（`livekit_out` 启动时挂上）。
+        #: 主监听：LiveKit 广播 `cc.playback.state`（import `app/playsync.py` 时挂上，`livekit.room.start` 会先 import 它）。
         self.listener: Callable[[dict], None] | None = None
         #: 其他旁听者（飞书语音卡片跟着状态刷新，2026-12-15）。每次变化都按顺序调，一个出错不影响别的。
         self._extra: list[Callable[[dict], None]] = []

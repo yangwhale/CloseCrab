@@ -679,7 +679,7 @@ def main():
     # App（CloseCrab App，LiveKit 房间里的 `lk.chat` 文字 / `cc.voice` 按住说话）→ bot：
     # 一个独立的 LiveKit 通道，跟主通道平级，收下的消息交给 BotCore（不再借飞书）。
     # BotCore 把它同步给会话挂着的其他通道显示（飞书里那行「📱 CloseCrab：…」），再决定谁跑这一轮。
-    # 它不自己连房间：挂在 livekit_out 那条唯一的房间连接上，所以要在语音 client 连房间之前挂好。
+    # 它不自己连房间：挂在 `livekit/room.py` 那条唯一的房间连接上，所以要在语音 client 连房间之前挂好。
     try:
         from .channels.app import AppChannel
         _lk_channel = AppChannel(core, stt=stt, bot_name=bot_name)

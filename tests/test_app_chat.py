@@ -3,7 +3,7 @@
 
 2026-10-05 分工：文字交给 bot（bunny / jarvis），语音照旧走语音助手。
 app 的 `session.send(text:)`（聊天框和锁屏快捷回复都走它）发的是 `lk.chat` 文本流；
-bot 进程里以 `<bot>-speaker` 进房的那条连接收下（livekit_out），LiveKit 通道过滤后交给 BotCore。
+bot 进程里以 `<bot>-speaker` 进房的那条连接收下（`livekit/room.py`），LiveKit 通道过滤后交给 BotCore。
 2026-12-09 解耦第 2 步：不再经 main.py 的桥直接注入飞书；BotCore 先让飞书回显，再交给飞书
 照它自己的私聊流程跑（`inject_synthetic_text`，参数跟原来一字不差）。
 
@@ -14,7 +14,7 @@ bot 进程里以 `<bot>-speaker` 进房的那条连接收下（livekit_out），
   3. 按 stream id 去重（10 分钟），被拒的不占 id，投递失败把 id 还回去
   4. 注入参数：open_id / chat_id 原样、content 四行格式、source="closecrab-app"、voice=False
   5. 主通道没就绪 ⇒ 丢弃并 warning；飞书接不了（主人没私聊过）⇒ BotCore 自己跑、回复回 App
-  6. 处理器注册在 `lk.chat` 上（挂在 livekit_out 那条连接上，跟播放 RPC 同一处）；main.py 挂了通道；
+  6. 处理器注册在 `lk.chat` 上（挂在 `livekit/room.py` 那条连接上，跟播放 RPC 同一处）；main.py 挂了通道；
      inject_synthetic_text 带 source 参数，默认空串（Zello 2027-01-02 归档）
 
 跑法：`python3 -m pytest -q test_app_chat.py` 或 `python3 test_app_chat.py`。
@@ -29,7 +29,8 @@ import time
 
 sys.path.insert(0, ".")
 from closecrab.channels.app import protocol as LP, publish as LPub  # noqa: E402
-from closecrab.voice import livekit_out as M  # noqa: E402
+from closecrab.livekit import identity as lk_identity  # noqa: E402
+from closecrab.livekit import room as lk_room  # noqa: E402
 from _livekit_harness import GOOD, Env, FakeFeishu, TextReader  # noqa: E402
 
 
@@ -42,8 +43,8 @@ def deliver(env, text, sender=GOOD, sid=None):
 # ── 1. 发送方 ──────────────────────────────────────────────────────────
 
 def test_sender_identity_exact_match():
-    assert M._app_sender_ok(GOOD)
-    assert LPub._app_sender_ok is M._app_sender_ok          # 同一条规则（回复音频挑接收方也用它）
+    assert lk_identity.is_app_identity(GOOD)
+    assert LPub.is_app_identity is lk_identity.is_app_identity          # 同一条规则（回复音频挑接收方也用它）
     for bad in [
         "bunny-speaker", "jarvis-speaker",                     # bot 自己的嘴
         "agent-AJ_x8Kd2", "agent-" + GOOD,                     # 语音助手
@@ -53,7 +54,7 @@ def test_sender_identity_exact_match():
         "voice_assistant_user_0f8fad5b-d9cb-469f-a165-70867728950",  # 少一位
         "", None, 123,
     ]:
-        assert not M._app_sender_ok(bad), bad
+        assert not lk_identity.is_app_identity(bad), bad
 
 
 def test_identity_rule_matches_token_service():
@@ -140,7 +141,7 @@ def test_delivery_failure_returns_stream_id():
         env2.close()
 
 
-# ── 4. 注入参数（飞书接这一轮：跟原来 livekit_out 注入的一字不差） ───────────
+# ── 4. 注入参数（飞书接这一轮：跟原来 voice/livekit_out.py 注入的一字不差） ───────────
 
 def test_inject_arguments_and_content():
     env = Env(feishu=FakeFeishu(open_id="ou_owner_1", chat_id="oc_dm_2"))
@@ -221,27 +222,27 @@ class _FakeRoom:
         self.byte[topic] = fn
 
 
-def test_registered_on_lk_chat_via_livekit_out():
+def test_registered_on_lk_chat_via_livekit_room():
     env = Env()
     try:
-        saved = list(M._room_handlers)
-        M._room_handlers.clear()
+        saved = list(lk_room._room_handlers)
+        lk_room._room_handlers.clear()
         env.lk.attach()
         env.lk.attach()                                  # 挂两次也只算一个
-        assert M._room_handlers == [env.lk._register]
+        assert lk_room._room_handlers == [env.lk._register]
         room = _FakeRoom()
-        M._run_room_handlers(room)
+        lk_room._run_room_handlers(room)
         assert room.text == {"lk.chat": env.lk._on_chat_stream}
-        M._run_room_handlers(room)                       # 重连到同一个 room：重复注册不抛出来
+        lk_room._run_room_handlers(room)                       # 重连到同一个 room：重复注册不抛出来
         asyncio.run(env.lk.stop())
-        assert M._room_handlers == []
-        M._room_handlers[:] = saved
+        assert lk_room._room_handlers == []
+        lk_room._room_handlers[:] = saved
     finally:
         env.close()
-    src = source_of("closecrab.voice.livekit_out")
+    src = source_of("closecrab.livekit.room")
     assert "    _register_playback_rpc(room)\n" in src and "    _run_room_handlers(room)\n" in src
     assert src.index("_register_playback_rpc(room)\n    #") < src.index("    _run_room_handlers(room)\n")
-    # 房间连接只有 livekit_out 一条：通道里不许自己 connect
+    # 房间连接只有 livekit.room 一条：通道里不许自己 connect
     lsrc = source_of("closecrab.channels.app")
     assert "rtc.Room(" not in lsrc and ".connect(" not in lsrc
 

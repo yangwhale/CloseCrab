@@ -25,7 +25,7 @@
    - 读（get / list / message_resource.get / GET 的 `request`）→ 返回失败响应（`code=-1`），
      调用方走各自已有的「没取到」分支。读成功但没数据反而会在 `resp.data.items[0]` 这类地方炸。
 
-App 那一路（livekit_out、app_chat 影子行、cc.ui 卡片）不经过 lark client，不受影响。
+App 那一路（`livekit/` 房间连接、app_chat 影子行、cc.ui 卡片）不经过 lark client，不受影响。
 
 Firestore `bots/{name}.feishu_link`：`"on"` / `"off"`，**字段缺省 ＝ on**（老 bot 行为不变）。
 """
