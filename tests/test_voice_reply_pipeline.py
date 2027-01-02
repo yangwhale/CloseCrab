@@ -393,7 +393,6 @@ def lk(monkeypatch):
     room = types.SimpleNamespace(remote_participants=parts)
     monkeypatch.setattr(M, "_connected", True)
     monkeypatch.setattr(M, "_room", room)
-    monkeypatch.setattr(M, "_sink", None)
     M.forget_reply_acks()
     yield types.SimpleNamespace(M=M, parts=parts, room=room)
     M.forget_reply_acks()
@@ -421,9 +420,7 @@ def test_local_ready_rules(lk):
     _join(lk, "jarvis-speaker")                # 机器参与者不算 App
     _join(lk, "agent-AJ_x")
     assert M.local_ready("f")
-    M._sink = object()                          # 挂着数字人：音频得走直播流给它对口型
-    assert not M.local_ready("f")
-    M._sink = None
+    # （原来这里还测「挂着数字人 ⇒ 推流」，数字人 2027-01-02 归档，`choose_mode(avatar=)` 本身仍在 test_voice_playback_state 里测）
     M._connected = False
     assert not M.local_ready("f")
 

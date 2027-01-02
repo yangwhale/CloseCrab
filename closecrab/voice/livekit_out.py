@@ -47,7 +47,6 @@ import time
 from datetime import timedelta
 
 from ..app import attention as app_attention, history_audio as app_audio, chat_shadow as app_chat_shadow, profile as bot_profile
-from . import avatar_link
 from ..livekit import registry as livekit_registry
 from ..playback import playstate
 
@@ -91,7 +90,6 @@ _loop: asyncio.AbstractEventLoop | None = None
 _room = None          # rtc.Room
 _source = None        # rtc.AudioSource
 _track = None         # rtc.LocalAudioTrack —— 没在说话时 mute 掉，见 `_gate`
-_sink = None          # 非 None 时音频改道给它（数字人），否则直接发布
 
 _connected = False
 _stopping = False
@@ -251,7 +249,8 @@ def _build_token(cfg: dict, identity: str) -> str:
                 # 「只说不听」那条原则没破：`can_subscribe=False` 还在，
                 # 我们仍然订阅不到房间里任何音视频轨。放开的只是**控制字**这一格。
                 can_publish_data=True,
-                # ⚠️ **不给这个权限，回报数字人状态会静默失效。**
+                # ⚠️ **不给这个权限，运行时写参与者属性（`cc.bot.state`、`cc.status` 等）会静默失效。**
+                # （最早是给数字人状态 `cc.avatar.state` 开的，数字人 2027-01-02 归档，权限还得留着。）
                 #
                 # `set_attributes()` 需要 `canUpdateOwnMetadata`，而它在
                 # `VideoGrants` 里默认是 `None` —— 序列化时整个键都不进 JWT，
@@ -480,45 +479,13 @@ def clear() -> None:
     三个地方会调：barge-in（用户开口了）、重播（从头讲，旧的那段作废）、
     拖动进度条。共同点是**队列里那些话已经不作数了**，再播出来就是自说自话。
 
-    ⚠️ **挂了数字人的话，这里必须连它一起清。**
-    只清本地缓冲的话，已经发给数字人的那几百毫秒还在它手里 ——
-    它会接着对完口型再停。现象是「我已经在讲新的了，屏幕上那张脸还在念
-    上一句」，而且嘴型跟声音完全对不上。这正是数字人最掉价的那种失效。
-
-    ## ⭐⭐ 清完必须 `flush()` 换一条流，只 `clear_buffer()` 是不够的
-
-    `DataStreamAudioOutput` 有两个方法，干的**不是一件事**：
-
-        clear_buffer()  只发一条 `lk.clear_buffer` RPC 通知对端把缓冲丢掉，
-                        **`_stream_writer` 一个字都不碰**
-        flush()         关掉当前这条字节流、置空，下一次 `capture_frame`
-                        才会 `stream_bytes()` 重开一条
-
-    对端收到 clear_buffer 就把那条流当作作废了。我们这边流还开着，于是
-    **之后写进去的每一帧都掉进黑洞** —— 不报错、不抛异常、不断线。
-
-    Chris 2026-09-18 测出来的四条现象，全是这一个因：
-
-        1. 第一次播放好使（流是新的）
-        2. 开着 Avatar 点重播 → 卡住（走 clear()，流被判死还继续写）
-        3. 把 Avatar 关掉 → 语音模式接着播（出口切回本地音轨，绕开那条死流）
-        4. 再打开 Avatar → 又好了（重建会话 ＝ 新的 sink ＝ 新的流）
-
-    所以顺序是**先通知对端丢、再把流关掉**：反过来的话 clear_buffer 发出去时
-    流已经没了，`_started` 那道门会让它直接 return，对端手里那几百毫秒就留下了。
+    （2027-01-02 前这里还要连数字人那条字节流一起清、并换一条新流 —— 一整段踩坑记录随数字人归档，
+    在 tag `archive/avatar-20270102` 的这个函数里。）
     """
     if _loop is None or _loop.is_closed():
         return
     def _do():
         _pending.clear()
-        # 顺序无所谓，两个各清各的：本地音轨的队列、数字人那边的在途缓冲。
-        if _sink is not None:
-            try:
-                # ⭐ 先通知对端丢缓冲、再换一条流。**两步的顺序和理由都在
-                #    `AvatarAudioSink` 里**，这边只说「被打断了」。
-                _sink.interrupt()
-            except Exception:
-                log.debug("打断数字人失败", exc_info=True)
         if _source is not None:
             try:
                 _source.clear_queue()
@@ -541,24 +508,6 @@ def _reason_name(reason) -> str:  # noqa: ANN001
     except Exception:
         log.debug("DisconnectReason 解析失败，按原值打印", exc_info=True)
         return str(reason)
-
-
-def _set_sink(sink) -> None:  # noqa: ANN001
-    """换音频出口。`None` = 改回直接发布自己的音轨。
-
-    给 `avatar_link` 用。**只换出口、不动 `_pending`** —— 切换那一刻
-    缓冲里可能还有半句话，丢掉的话听起来是「说到一半被掐了」。
-
-    ⚠️ **摘掉旧出口前先把它那条字节流关上。** 不关的话流一直开着，对端
-    （已经在收摊的 worker）那条 reader 也就一直等着结束标记。表现是
-    「数字人走了，但网关那边的会话要等空闲回收才还槽位」——
-    而槽位一共就一路。
-    """
-    global _sink
-    if _sink is not None and _sink is not sink:
-        _sink.aclose()
-    _sink = sink
-    log.info("音频出口切到 %s", "数字人" if sink is not None else "本地音轨")
 
 
 # 打开之后先垫多少静音再放真声音。**给客户端的抖动缓冲一点时间攒起来** ——
@@ -605,8 +554,6 @@ def _gate(open_: bool, why: str) -> bool:
     所以 bot **上行一直在发**约 4.75 包/秒（每 420 ms 一大一小两个舒适噪声包，音频电平扩展 = -127 dBov），
     只是 SFU 不再转发给 App（App 下行 0 包）。真要停上行只能 unpublish；7 个 bot 合计只省约 47 包/秒、
     约 4 KB/s，且每次重新发布有重协商成本，12-19 评估后未做。
-
-    数字人接管出口时（`_sink` 非 None）本地轨根本不用，一直关着。
     """
     trk = _track
     if trk is None:
@@ -656,8 +603,7 @@ async def _pump(dead: asyncio.Event) -> None:
                 # 而「第一句总是好使」是已经反复验证过的路径。
                 #
                 # 代价只有一次 `stream_bytes()`，比一次静默失效便宜太多。
-                if _sink is not None:
-                    _sink.end_utterance()
+                # （上面说的「流」是数字人那条字节流，2027-01-02 随数字人归档；本地音轨没有流要关。）
                 # 说完了就不发包。见 `_gate`。
                 #
                 # ⚠️ 「一秒没新数据」**不等于**「说完了」。2026-09-24 实测：一段 36 秒的
@@ -673,12 +619,11 @@ async def _pump(dead: asyncio.Event) -> None:
             continue
         chunk = bytes(_pending[:_FRAME_BYTES])
         del _pending[:_FRAME_BYTES]
-        # 挂了数字人就改道给它，由它对口型再发布；否则直接发自己的音轨。
-        # **两者只能走一个** —— 同时走房间里会有两路声音，听着像回声。
-        out = _sink if _sink is not None else _source
+        # 直接发自己的音轨（2027-01-02 前挂了数字人会改道给它）。
+        out = _source
         if out is None:
             continue
-        if out is _source and _gate(True, "有音频要播"):
+        if _gate(True, "有音频要播"):
             # 刚打开：先垫一小段静音，让对端缓冲攒起来再放真声音，不削第一个字。
             silence = bytes(_FRAME_BYTES)
             for _ in range(_WARMUP_MS // _FRAME_MS):
@@ -1358,8 +1303,7 @@ def local_ready(fid: str) -> bool:
     with _ack_lock:
         got = set(_got.get(fid, ()))
         sync = set(_sync_apps)
-    return playstate.choose_mode(complete=True, apps=apps, got=got, sync=sync,
-                                 avatar=_sink is not None) == playstate.LOCAL
+    return playstate.choose_mode(complete=True, apps=apps, got=got, sync=sync) == playstate.LOCAL
 
 
 async def wait_local_done(fid: str, timeout: float, *, poll: float = 0.1,
@@ -1613,7 +1557,6 @@ async def _session(cfg: dict, identity: str) -> None:
     def _on_disconnected(reason):  # noqa: ANN001
         global _connected
         _connected = False
-        _set_sink(None)      # 连接没了，出口必须回到本地，否则重连后哑巴
         dead.set()
         log.warning("LiveKit 输出连接断开: %s", _reason_name(reason))
 
@@ -1649,29 +1592,8 @@ async def _session(cfg: dict, identity: str) -> None:
             publish_play_state(playstate.STATE.touch())
     # App → bot 那一半（`lk.chat` / `cc.voice`）由 LiveKit 通道挂进来，见 `add_room_handler`。
     _run_room_handlers(room)
-    # 数字人：读客户端开关 → 要开就派一个进来，并把 TTS 音频改道给它。
-    #
-    # 2026-09-18 定的归属：数字人挂**这一路**，不挂语音助手。理由是日常
-    # 绝大多数声音是 bot 在念结果 —— 挂语音助手那版实测数字人一言不发，
-    # worker 出块数停在预热不动。详见 `avatar_link` 里那段。
-    avatar_link.attach(room, set_sink=_set_sink,
-                       livekit_url=cfg.get("url", ""),
-                       lk_key=cfg.get("api_key", ""),
-                       lk_secret=cfg.get("api_secret", ""),
-                       sink_rate=_OUT_RATE)
-    # 下面这段留着是历史：
-    #
-    # `cc.avatar.state` 现在由房间里那个会说话的 agent（`lk-gemini-agent`）
-    # 负责写 —— 判定和「把音频改道给数字人」必须同进程，只有它能改自己的
-    # 音频出口。这张嘴改不了，报出来的状态只能是猜的。
-    #
-    # 更要紧的是**客户端收状态不认发送者**（`CCAvatarDelegate` 里没有
-    # identity 过滤，谁写都收）。两个参与者各写各的，后到的那个赢 ——
-    # 实测过：agent 报 `on`、这张嘴报 `unavailable`，手机上显示「服务不可用」，
-    # 而数字人其实好好地在房间里。**一个属性只能有一个写入方。**
-    #
-    # 「谁写 cc.avatar.state」这个问题的答案就是这一路 —— 全房间只有一个
-    # 写入方，客户端收状态不认发送者，两个人写后到的赢。
+    # 数字人（`avatar_link.attach`，读客户端开关派数字人进来、把 TTS 改道给它）2027-01-02 归档，
+    # 见 docs/ARCHIVED.md。`cc.avatar.state` 由房间里的语音助手（`lk-gemini-agent`）写，这张嘴不写。
 
     _room, _source, _track, _connected = room, source, track, True
     # 底部状态行补发一次：参与者属性跟着参与者走，重连后是新的参与者，旧值没了；
@@ -1690,9 +1612,6 @@ async def _session(cfg: dict, identity: str) -> None:
     finally:
         watchdog.cancel()
         _connected = False
-        # 重连后房间对象是新的，状态缓存必须跟着清 —— 否则 `_apply` 的
-        # 「没变就不写」会认为还是上次那个值，永远不再回报。
-        avatar_link.reset()
         try:
             await room.disconnect()
         except Exception:
@@ -1722,7 +1641,6 @@ async def _watch_stuck(room, dead: asyncio.Event) -> None:  # noqa: ANN001
             log.warning("LiveKit 输出连接已 %.0fs 不在 CONNECTED（SDK 重连已放弃），强制重连",
                         now - down_since)
             _connected = False
-            _set_sink(None)
             dead.set()
             return
 

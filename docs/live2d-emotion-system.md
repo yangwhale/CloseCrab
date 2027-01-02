@@ -5,6 +5,7 @@
 > 依赖的 LiveKit 网页前端已停用，所以 §6（前端接入）没有落点。
 > §1-5 的情绪分类与表情映射设计本身与前端无关，仍可参考。
 > 仓库里只有 `scripts/download-live2d-models.sh`，没有运行时代码。
+> 2027-01-02：下表里 `closecrab/voice/web/` 那两个前端文件随数字人归档移出主树，从 tag `archive/avatar-20270102` 取回（见 `docs/ARCHIVED.md`）。
 
 
 > AI 角色通过 Live2D 实时展示 Gemini TTS 情绪标签对应的面部表情。本文档是完整的设计和实现参考，为集成到 LiveKit 语音助手前端做准备。

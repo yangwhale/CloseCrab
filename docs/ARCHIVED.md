@@ -17,8 +17,17 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 # 再按该项「恢复时还要做」一节把调用点接回去、补配置，跑它自带的测试
 ```
 
-整块接回（文件 ＋ 全部调用点）最省事的是在 main 上 `git revert` 该项的移除提交（提交标题见各项）；
-冲突多了再退回上面按文件取、手工接调用点的做法。
+整块接回（文件 ＋ 全部调用点）最省事的是在 main 上 `git revert` 该项的移除提交（提交标题见各项，
+`git log --grep 'archive(zello)'` 这样找）；冲突多了再退回上面按文件取、手工接调用点的做法。
+
+长期分支怎么用：
+- 分支建的时候就是移除前的 main，**是 main 的祖先**，所以直接 `git merge archive/<功能>` 什么都不会发生 ——
+  要整块接回用上面的 revert。
+- 以后要在归档功能上继续开发：在分支上提交，回到 main 时 revert 移除提交、再 `git cherry-pick` 分支上的新提交
+  （或者把分支 rebase 到 revert 之后的 main 上再合）。
+- 2027-01-02 这批的分支和 tag 先只在本地建，审完再推：
+  `git push origin archive/zello archive/discord-voice`，
+  `git push origin archive/zello-20270102 archive/discord-voice-20270102 archive/web-voice-call-20270102 archive/avatar-20270102`。
 
 ---
 
@@ -30,7 +39,7 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 | 为什么归档 | 2026-12-09 语音架构收拾后 Gemini 语音助手整体归档；所有 bot 的 Discord 语音开关（`channels.discord.voice_sidecar`）都是关的；它发 inbox 用的 `<bot>-voice` 发件人 2027-01-01 起已不再被信任 |
 | 最后可用的提交 / tag | `ca6a304` → `archive/gemini-live-bridge-20270102` |
 | 移除的文件 | `closecrab/voice/gemini_live_bridge.py`、`closecrab/voice/personas/`、`scripts/live-bridge-toolcheck.py`、`scripts/voice-latency-report.py`；测试 `test_gemini_live_config_reload.py`、`test_voice_silent_completion.py`（这两个需在合并时删除） |
-| 恢复时还要做 | 接回三处调用：`discord_voice_sidecar` 的 STT sink `write()` 里 `feed_discord_pcm(mono)`、`maybe_start_discord_voice_sidecar` 里预热 `get_bridge()`；`livekit_io.CloseCrabLLM` 里三处 `_log_delivery`（可选，只是交付日志） |
+| 恢复时还要做 | **先恢复下面的「Discord 语音通道」和「浏览器 `/voice` 语音通话」**（2027-01-02 起这三处调用点本身也归档了）。然后接回三处调用：`discord_voice_sidecar` 的 STT sink `write()` 里 `feed_discord_pcm(mono)`、`maybe_start_discord_voice_sidecar` 里预热 `get_bridge()`；`livekit_io.CloseCrabLLM` 里三处 `_log_delivery`（可选，只是交付日志） |
 | 依赖的配置 | 环境变量 `GEMINI_API_KEY`（或 `GOOGLE_GENAI_API_KEY` / `GOOGLE_API_KEY`，必须是 `AIza` 开头的 API key）；运行时热切换文件 `/tmp/gemini-live-{model,thinking,vocab,voice}.txt`；人格文件 `~/.closecrab/voice-persona/<bot>.md`（没有则用仓库里的 `personas/`）；前提是 Discord 语音 sidecar 已开（`/discordon`） |
 
 > 跟 `infra/livekit/agent/`（LiveKit 房间里的 Gemini 语音助手）不是一个东西，那个不在本次移除范围。
@@ -76,7 +85,7 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 | 项 | 内容 |
 |---|---|
 | 是什么 | `closecrab/voice/livekit_io.py`（1452 行）：`LiveKitVoiceIO`，主通道在顶层 `livekit.enabled` 开着时起一个 LiveKit agents worker，飞书里发 `/voice` 拿一条链接、浏览器打开就是双向实时对话（Silero VAD → Chirp / Gemini STT → `CloseCrabLLM` 转给飞书 worker → Gemini TTS）；还有「broadcast page」收音机（文字 voice mode 的回复推一份到浏览器念）。`closecrab/voice/instant_ack.py`（114 行）：模型还在想时先应一声的词库。`closecrab/voice/web/index.html`（247 行）：自带的网页语音端 |
-| 为什么归档 | 所有 bot 的顶层 `livekit.enabled` 都没开（jarvis / hulk / jarvis-lab 的顶层 `livekit` 里只有一个 `stt_provider`）；本机近 7 天日志没有 `livekit_io` 的记录。2026-09 起房间 ＋ 网页前端那套就停了，`livekit_io` 当时留着只因为 Discord 语音的 AgentSession 复用 `CloseCrabLLM`，Discord 语音同日归档后再无调用方 |
+| 为什么归档 | 所有 bot 的顶层 `livekit.enabled` 都没开（有三个 bot 的顶层 `livekit` 里只剩一个 `stt_provider`）；本机近 7 天日志没有 `livekit_io` 的记录。2026-09 起房间 ＋ 网页前端那套就停了，`livekit_io` 当时留着只因为 Discord 语音的 AgentSession 复用 `CloseCrabLLM`，Discord 语音同日归档后再无调用方 |
 | tag | `archive/web-voice-call-20270102` → `a64b940`（只打 tag，不留长期分支） |
 | 移除提交 | main 上标题为 `archive(web-voice-call): ...` 的那个提交 |
 | 移除的文件 | `closecrab/voice/livekit_io.py`、`closecrab/voice/instant_ack.py`、`closecrab/voice/web/index.html` |
@@ -85,6 +94,22 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 | 没动的 | `speech/chirp_stt.py`、`gemini_stt.py`、`gemini_tts.py`（agents SDK 的 STT / TTS 插件，脚本 `voice-corpus-push.py`、`local-stack-voicecheck.py` 还在用）；`bot/tool_voice_phrases.py`（BotCore 的工具提示在用）；`infra/livekit/`（SFU / Next.js 前端 / Gemini Live agent 的安装模板，SFU 还是 App 的传输）；`scripts/config-manage.py set-livekit`、`scripts/install-livekit.sh`、`scripts/voice-healthcheck.sh`、`docs/voice-deploy-quickstart.md`（写的是这套的部署，现在装出来没人用，要不要一起归档见 architecture.md 第八节）；依赖 `livekit-agents`、`livekit-plugins-silero`（`speech/stt.py` 用 Silero 判人声、上面几个插件和数字人还在用） |
 | 恢复时还要做 | 取回三个文件；`HostChannel` 接回 `livekit_config` 参数、启动 / 退出两段和 `_voice_io`，`main.py` 传回去；`on_bot_speech` 接回 broadcast page 两处和 `set_broadcast_reply` 举旗（**必须 try/finally**，漏落旗会把中间播报永久静音）；`/voice` 接回 `_handle_voice_command`；`livekit_io` 里 `strip_voice_summary_and_file` 改成从 `ui.tags` 导入。浏览器端还要把 `infra/livekit/` 的 SFU ＋ 前端装起来并 `config-manage.py set-livekit <bot> --enable` |
 | 依赖的配置 | Firestore `bots/{name}.livekit`（`enabled`、`url`、`api_key`、`frontend_url`、`hmac_secret`、`vertex_*`、`stt_provider`、`stt_phrase_boost`，**都没删**）；Secret Manager `livekit-api-secret` |
+
+---
+
+## 数字人（本人播报那一路）＋ Live2D 网页文件
+
+| 项 | 内容 |
+|---|---|
+| 是什么 | `closecrab/voice/avatar_link.py`（662 行）：读 App 的数字人开关属性 → 探数字人网关 → 派 `cc-avatar-principal` 进房，并把 bot 的 TTS 音频改道给它（`livekit_out._set_sink`）；`closecrab/voice/avatar_policy.py`（83 行）：转发外部契约包 `closecrab_avatar` 的判定和 `AvatarAudioSink`。`closecrab/voice/web/live2d-demo.html`、`live2d-emotion.js`（466 行）：Live2D 表情模块和 Demo |
+| 为什么归档 | 数字人整条线 2026-12-09 停了（网关、GPU worker 都没在跑）。但 `avatar_link` **没有开关**：每次连房间都 attach，装了契约包的机器每次房间属性变化都去探网关。本机近 7 天日志没有任何 `avatar_link` 记录 |
+| tag | `archive/avatar-20270102` → `a64b940`（只打 tag，不留长期分支） |
+| 移除提交 | main 上标题为 `archive(avatar): ...` 的那个提交 |
+| 移除的文件 | 上面三组文件；测试 `test_avatar_link`、`test_avatar_policy`、`test_avatar_ready_gate`、`test_avatar_sink_rotation` |
+| 改掉的调用点 | `voice/livekit_out.py`（LiveKit 出声热路径）：`_sink` 全局和 `_set_sink`、`clear()` 里的 `_sink.interrupt()`、`_pump` 里说完一句的 `_sink.end_utterance()` 和「有 sink 就改道」（现在恒发本地音轨，跟原来 `_sink is None` 时逐行等价）、断线 / 卡死时的 `_set_sink(None)`、`local_ready` 里 `choose_mode(avatar=_sink is not None)`（不传 ＝ 默认 False，跟原来一样）、`_session` 里的 `avatar_link.attach(...)` 和收尾的 `avatar_link.reset()`；`scripts/app-livekit-e2e.py` 里桩掉 `attach` 那行；`run.sh` 里 source `~/.closecrab-liveavatar` 那段（只导出数字人网关的环境变量）；`tests/test_livekit_out_gate.py` 的数字人用例 |
+| 没动的 | `playback/playstate.choose_mode` 的 `avatar` 参数（共用播放状态接口，动得越少越好；没人传了，恒 False）；token 里的 `can_update_own_metadata`（最早为 `cc.avatar.state` 开，现在 `cc.bot.state` / `cc.status` 也靠它）；外部契约包 `closecrab_avatar`、网关 / 模型仓库（另外的仓库，stack-overview 里已标归档）；`assets/live2d/`（模型资源）、`scripts/download-live2d-models.sh`、`docs/live2d-emotion-system.md`（设计文档，注明了文件去向）——这三样要不要一起归档见 architecture.md 第八节第 6 条 |
+| 恢复时还要做 | 取回 `avatar_link.py`、`avatar_policy.py` 和四个测试；`livekit_out` 接回 `from . import avatar_link`、`_sink` / `_set_sink`、`clear` / `_pump` / 断线三处、`local_ready` 的 `avatar=`、`_session` 里的 `attach` / `reset`（照 tag 里的 `livekit_out.py` 对着改，改动都在这几个函数里）；`run.sh` 接回 source 那段；机器上装契约包 `closecrab_avatar`、配 `~/.closecrab-liveavatar`（`LIVEAVATAR_GATEWAY_URL` / `LIVEAVATAR_KEY_ID` / `LIVEAVATAR_SECRET`）；网关和 GPU worker 起起来。Live2D 文件直接取回即可，没有调用方 |
+| 依赖的配置 | 环境变量 `LIVEAVATAR_*`（`~/.closecrab-liveavatar`）；App 写的房间属性（数字人开关）；`config/livekit` 的 url / api_key 和 Secret Manager `livekit-api-secret`（给数字人签 token） |
 
 ---
 

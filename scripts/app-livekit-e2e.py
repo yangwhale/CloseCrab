@@ -75,13 +75,12 @@ def setup_bot(room: str, tmp: str):
     """装好 bot 一侧并连上测试房间。返回 (core, channel, livekit_out 模块)。"""
     from closecrab.channels.app import channel as LC, voice_in as LV
     from closecrab.app import history_audio as app_audio, chat_shadow as app_chat_shadow
-    from closecrab.voice import avatar_link, livekit_out
+    from closecrab.voice import livekit_out
     from closecrab.livekit import registry as livekit_registry
 
     # 旁路都换成本地的
     livekit_registry.register = lambda *a, **k: None
     livekit_registry.stop_heartbeat = lambda *a, **k: None
-    avatar_link.attach = lambda *a, **k: None
     _real_cfg = app_chat_shadow.configure
     app_chat_shadow.configure = lambda bot, rm, **kw: _real_cfg(
         bot, rm, db_factory=lambda: (_ for _ in ()).throw(RuntimeError("e2e: 不写 Firestore")),

@@ -4,13 +4,13 @@
 队列空了会自己产零帧 —— 这一路没人说话时满速发静音，整天不停。
 修法是说完就 mute、有音频要播再 unmute，打开时先垫一小段静音预热。
 
-五条断言：
+断言：
   1. 刚连上 → 轨是静音的
   2. 来了音频 → 先打开，再放
   3. 打开后**先垫 _WARMUP_MS 的静音**再放真声音（不垫会削第一个字）
   4. 一秒没新音频、且播放器说这段播完了 → 关掉（不然跟没做一样）
   6/7. TTS 句间停顿、播放器还在播 → 不许关；播完才关（09-24 的事故）
-  5. 数字人接管出口时 → 本地轨**不许**被打开（打开了就是两路声音 + 白发包）
+  （原来还有 5：数字人接管出口时本地轨不许打开 —— 数字人 2027-01-02 归档，那条随之删掉。）
 
 跑法：`python3 -m pytest tests/test_livekit_out_gate.py`（或 `python3 tests/test_livekit_out_gate.py`）（不起 LiveKit、不发网络）。
 """
@@ -69,15 +69,12 @@ class FakeSource:
         self.frames.append((not any(data), self.track.muted))
 
 
-class FakeSink(FakeSource):
-    def end_utterance(self):
-        pass
-
-
-def _reset(sink=None):
+def _reset():
     trk = FakeTrack()
     src = FakeSource(trk)
-    M._track, M._source, M._sink = trk, src, sink
+    M._track, M._source = trk, src
+    assert not hasattr(M, "_sink"), "数字人出口已归档"
+
     M._pending = bytearray()
     M._has_data = asyncio.Event()
     M._stopping = False
@@ -114,22 +111,6 @@ async def scenario_main():
     await asyncio.wait_for(pump, 3)
 
 
-async def scenario_avatar():
-    sink = FakeSink(FakeTrack())
-    trk, src = _reset(sink=sink)
-    M._gate(False, "刚连上")
-    dead = asyncio.Event()
-    pump = asyncio.create_task(M._pump(dead))
-    await asyncio.sleep(0.05)
-    await _feed(100)
-    await asyncio.sleep(0.3)
-    check("5. 数字人接管时本地轨不许打开", trk.muted and "unmute" not in trk.log, trk.log)
-    check("5b. 音频确实走了数字人", len(sink.frames) > 0 and len(src.frames) == 0,
-          (len(sink.frames), len(src.frames)))
-    dead.set()
-    await asyncio.wait_for(pump, 3)
-
-
 async def scenario_tts_gap():
     """6. 2026-09-24 的真实事故：TTS 句间停了好几秒，播放器仍在播这一段 → **不许关**。
        7. 播放器说播完了（或暂停了）→ 才关。"""
@@ -157,7 +138,7 @@ async def scenario_tts_gap():
 @pytest.fixture(autouse=True)
 def _restore_livekit_out():
     """_reset() 直接改 livekit_out 的模块全局；用完放回去，别漏给同进程后面的测试。"""
-    names = ("_track", "_source", "_sink", "_pending", "_has_data", "_stopping")
+    names = ("_track", "_source", "_pending", "_has_data", "_stopping")
     saved = {n: getattr(M, n) for n in names if hasattr(M, n)}
     from closecrab.playback import output as playback
     had_player = playback._player is not None
@@ -181,12 +162,6 @@ def test_gate_main():
 def test_gate_tts_gap():
     _failed.clear()
     asyncio.run(scenario_tts_gap())
-    _done()
-
-
-def test_gate_avatar():
-    _failed.clear()
-    asyncio.run(scenario_avatar())
     _done()
 
 

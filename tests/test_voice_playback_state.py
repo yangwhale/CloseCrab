@@ -183,7 +183,6 @@ def rig(monkeypatch, tmp_path):
                         lambda fid, pcm, seq, **kw: ev.append(("push", fid)) or True)
     monkeypatch.setattr(M, "is_connected", lambda: True)
     monkeypatch.setattr(M, "_connected", True)
-    monkeypatch.setattr(M, "_sink", None)
     apps = ["mac", "phone"]
     monkeypatch.setattr(M, "_current_apps", lambda: list(apps))
     M.forget_reply_acks()
