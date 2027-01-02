@@ -130,6 +130,30 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 
 ---
 
+## 配套仓库与服务（整仓 / 整个服务归档）
+
+上面几项是 CloseCrab 主树里移出去的代码；这一节是**本仓库之外**、随语音架构收拾一起停掉的配套仓库和服务。
+仓库本身都原样保留，没删。归档前 `docs/stack-overview.md` / `docs/stack-deploy.md` 里的完整说明（依赖图、部署步骤、测试方法、性能基线）
+可以从历史里取：`git show 7bc8d2c:docs/stack-overview.md`、`git show 7bc8d2c:docs/stack-deploy.md`。
+
+| 组件 | 是什么 | 归档时状态 | 何时 |
+|---|---|---|---|
+| [livekit-gemini-agent](https://github.com/yangwhale/livekit-gemini-agent)（private） | 跑在 LiveKit 房间里的 Gemini Live 实时语音助手，App 里「语音通话」接听的就是它 | systemd 服务和房间定时器已停并 disable；最后一版是「点语音通话才派、30 秒无人开麦离房」（该仓库 `7b375bd`） | 2026-12-09 |
+| [liveavatar-gateway](https://github.com/yangwhale/liveavatar-gateway)（public） | 把数字人包成 `livekit-agents` 眼里的标准 avatar 供应商：CPU 控制面 ＋ N 台 GPU worker | 控制面 P0 完成（HTTP 契约、鉴权、调度、铸票，有单测和冒烟）；**worker 还是静帧假实现**，没接进 LiveKit | 2026-12-09 |
+| [LiveAvatar](https://github.com/yangwhale/LiveAvatar/tree/b200-realtime)（fork，分支 `b200-realtime`） | 数字人模型，fork 自 `Alibaba-Quark/LiveAvatar`，加了性能补丁 | 单卡实时倍数约 1.36×（384×256）实测跑通，但**只能文件进文件出**；流式音频输入没做 | 2026-12-09 |
+| 网页版语音界面（livekit-frontend，Next.js） | 浏览器里的语音对话页 | 服务已停并 disable，反代上网页相关路径回 410；App 取票改由本仓库 `infra/native-token/` 的签票服务提供 | 2026-12-09 |
+
+恢复时要知道的几件事：
+
+- **顺序**：数字人要先有语音链路。CloseCrab 侧先恢复上面的「数字人」一项（`voice/avatar_link.py` 等），再起 gateway 控制面、再起 GPU worker。
+- **gateway 两个超时不能省**：`LA_IDLE_TIMEOUT_S`（客户端跑掉不调 terminate 时回收槽位，不设就永久泄漏）、`LA_MAX_SESSION_S`（不设一路会话能一直占着卡）。
+- **LiveAvatar 环境**：装完依赖要 `uv pip uninstall deepspeed`，否则与 transformers 循环 import。详见该仓库 `PERF-B200.md`。
+- **测试跑法各不相同**：livekit-gemini-agent 用 `./run-tests.sh`，**不要用 pytest**（测试函数叫 `t_*`，pytest 会「0 items 然后退出码 0」）；liveavatar-gateway 用 `pytest tests/ -q` 加 `python smoke.py`。
+- **网页版**：重新 enable `livekit-frontend` 服务，并在反代机器上还原归档前备份的 Caddyfile（备份文件名带 `pre-web-archive-20261209`）。
+- `scripts/stack-check.sh` 目前仍会检查这几个仓库和语音助手服务，归档期间那几项报缺是预期的。
+
+---
+
 ## 直接删除（确定不用，不打 tag）
 
 | 删了什么 | 为什么 |

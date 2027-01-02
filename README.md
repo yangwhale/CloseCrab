@@ -142,6 +142,8 @@ scripts/launcher.sh start mybot
 | 从零起一个 bot | [Quick Start](docs/quick-start.md) |
 | 看它都能干什么 | [功能展示](docs/features.md) |
 | 在 Mac 上一键跑一整套（不连云端 Firestore） | [本地一键版](docs/local-mac-stack.md) |
+| 在用的几个仓库怎么拼在一起、各自怎么跑测试 | [全栈总览](docs/stack-overview.md) |
+| 全套部署（bot ＋ LiveKit SFU ＋ 签票服务 ＋ App） | [全栈部署](docs/stack-deploy.md) |
 | 配置项、平台细节、故障排查 | [完整参考](docs/full-reference.md) |
 | 代码结构与分层 | [架构](docs/architecture.md) |
 | App 和服务端之间的接口 | [LiveKit 跨端契约](docs/livekit-cross-end-contract.md)（正本 [`contracts/app-livekit.v1.json`](contracts/app-livekit.v1.json)） |

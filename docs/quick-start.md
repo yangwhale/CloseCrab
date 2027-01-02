@@ -252,7 +252,7 @@ App 通过 LiveKit 房间和 bot 说话：**一个 bot 一个房间，房间名�
 
 **（待核）** 上面这套在「一台全新的 GCP 项目」上从零装起的完整步骤还没有写成通用教程 ——
 仓库 `infra/` 目录下有作者自己那套生产环境的部署脚本和实录（负载均衡、TURN/TLS、按设备签发），可以参考，但不是照抄就能用的通用步骤。
-接口细节见 [LiveKit 跨端契约](livekit-cross-end-contract.md)。
+各组件放哪、怎么装、怎么验见 [全栈部署](stack-deploy.md)；接口细节见 [LiveKit 跨端契约](livekit-cross-end-contract.md)。
 
 **最省事的体验方式**是 [本地一键版](local-mac-stack.md)：在 Mac 上一条命令起 SFU、Firestore 模拟器、签票服务和一个 bot，Mac 版 App 自动发现本机 bot。
 

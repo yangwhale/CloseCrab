@@ -1,8 +1,10 @@
 # 本地一键版 CloseCrab（MacBook）· 使用文档
 
-> **状态（2027-01-01）**：脚本和代码已实现，在 Linux VM 上端到端实测通过
-> （发现 → 取票 → 进房 → 文字问答 → 按住说话的语音进、语音出 → `down` 再 `up` 数据还在）。
-> Mac 上整套跑一遍、以及 App 端的本机发现，等 Mac 版 App 接好后实测，结果回填到本文「已知限制」。
+> **状态（2027-01-01）**：已实测通过。
+> - **Mac**：整套在 MacBook 上跑通，Mac 版 App 本机发现到本地 bot，对话正常。
+> - **Linux VM**：端到端实测通过（发现 → 取票 → 进房 → 文字问答 → 按住说话的语音进、语音出 → `down` 再 `up` 数据还在）。
+>
+> 个别细节还没单独验证过，在正文里就地标了「待实测」（App 沙箱读密钥文件、ATS 是否需要放开本地网络、非 ASCII 的 `--name`）。
 
 ## 一句话
 
@@ -13,7 +15,7 @@ Mac 版 CloseCrab App 探测到本机签票服务，聊天列表里就多出一�
 ## 快速上手：自己从命令行端到端跑一遍
 
 前提：这台 Mac 上已经有 `~/CloseCrab`、Java 21、livekit-server（装法见下一节「第一次准备」）。
-**同一时间只能跑一套**，端口是固定的。如果别人（比如 tommy 在测）已经起了一套，先 `scripts/local-stack.sh status` 看一眼，
+**同一时间只能跑一套**，端口是固定的。如果别人已经在这台机器上起了一套，先 `scripts/local-stack.sh status` 看一眼，
 要么直接用那套，要么 `scripts/local-stack.sh down` 停掉再起自己的。
 
 ```bash
@@ -157,9 +159,9 @@ CloseCrab App（Mac 版）探测 http://127.0.0.1:17880/api/local/info → 通�
 
 同理，SFU 的 ICE-TCP 端口（7881）关掉了：它的监听器不认绑定地址、一开就是全部网卡。回环上 UDP 不会被挡，不需要 TCP 兜底。
 
-### 为什么 bot 的主通道是 `livekit` 而不是 `web`
+### 为什么 bot 的主通道是 host（`feishu_link: off`）而不是 `web`
 
-线上只开 LiveKit 的 bot（jarvis-lab）借 `web` 当主通道，代价是多开一个**不鉴权**的 HTTP 端口。
+早先有只开 LiveKit 的线上 bot 借 `web` 当主通道，代价是多开一个 HTTP 端口（监听回环时默认不要求令牌）。
 放在无浏览器的 VM 上无所谓，放到笔记本上，任何网页都能往 `127.0.0.1:<端口>/api/chat` POST 指令。
 **2027-01-01 17:50 起改回跟其他 bot 一样**：主通道用共用处理流程（host，原名 feishu，2027-01-01 改名；`active_channel: feishu` 仍兼容），`feishu_link: off` 不连飞书也不发飞书；App 的消息经 `host_turn` 走同一条路，所以打字也按语音模式名单回语音，跟老 bot 行为一致。当初另造的 headless 主通道（`active_channel: livekit`）已删除，`main.py` 遇到它会报错退出并提示迁移。
 
@@ -254,7 +256,7 @@ CloseCrab App（Mac 版）探测 http://127.0.0.1:17880/api/local/info → 通�
    <array><string>/.closecrab-local/</string></array>
    ```
    沙箱里 `NSHomeDirectory()` 返回的是容器目录，展开 `~` 要用真实主目录（`getpwuid(getuid())->pw_dir`）。
-   entitlement 一变签名就变，受管控 Mac 上可能要重新放行。**这条待 tommy 在 Mac 上实测。**
+   entitlement 一变签名就变，受管控 Mac 上可能要重新放行。**这条待实测。**
 2. 兜底：设置页里让用户粘贴 —— 终端跑 `scripts/local-stack.sh secret`（macOS 可以 `| pbcopy`）。
 
 ### 3. 房间列表：`GET {tokenBaseUrl}/api/rooms`

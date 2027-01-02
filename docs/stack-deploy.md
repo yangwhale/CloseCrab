@@ -1,9 +1,10 @@
 # 全栈部署
 
-六个仓库怎么装、装在哪、装完怎么验。仓库职责与依赖关系见
-[`stack-overview.md`](stack-overview.md)。
+在用的组件怎么装、装在哪、装完怎么验。仓库职责与依赖关系见 [`stack-overview.md`](stack-overview.md)。
+只起一个聊天 bot 的最短路径见 [`quick-start.md`](quick-start.md)；想在一台 Mac 上一次起全套，见 [`local-mac-stack.md`](local-mac-stack.md)。
 
-配套脚本：`scripts/stack-check.sh`（一条命令看全栈状态）。
+> 语音助手（livekit-gemini-agent）、数字人控制面和 GPU worker 的部署步骤随组件一起归档了，
+> 需要恢复时见 [`ARCHIVED.md`](ARCHIVED.md) 的「配套仓库与服务」一节。
 
 ---
 
@@ -11,27 +12,32 @@
 
 | 组件 | 机器 | 为什么 |
 |---|---|---|
-| CloseCrab bot | 一机一 bot（VM / Pod / gLinux） | 现状，见 `deploy.sh` |
-| livekit-gemini-agent | 跟某台 bot 机共用即可（CPU） | 常驻 systemd；不吃 GPU |
-| LiveKit SFU | 自建，独立小机器 | 媒体转发，**所有客户端都连它** |
-| **数字人控制面** | **常驻 CPU 小机器（2 vCPU 够）** | GPU 机器（尤其 Spot）会消失，控制面不能跟着消失；它**不在媒体路径上**，放哪儿都不影响帧率 |
-| **数字人 GPU worker** | **GPU 机器，一卡一进程** | 模型常驻显存，每路会话不付启动成本 |
-
-**网络只需要一个方向**：worker → 控制面的**出向** HTTP。
-GPU 机器**不用开任何入向端口**，可以待在 NAT / 别的 VPC 后面。
+| CloseCrab bot | 一机一 bot（VM / Pod / 工作站） | 每个 bot 独立进程、独立 Claude Code 环境 |
+| LiveKit SFU ＋ 签票服务 | 独立的小机器 | 媒体转发，**所有 App 和 bot 都连它**；跟 bot 分开，bot 机器重启不影响别的 bot 的房间 |
+| App | 用户自己的 iPhone / Mac | Xcode 编译签名，没有上架 |
 
 ---
 
 ## 二、装：按依赖顺序
 
-### 1. LiveKit SFU
-已有，跑在 LiveKit 专机上（SFU ＋ App 签票服务）。凭据放配置中心（url / api_key 在 Firestore `config/livekit`，
-api_secret 在 Secret Manager `livekit-api-secret`），**三处都要读到**：
-CloseCrab 的 livekit 通道、livekit-gemini-agent、数字人控制面。
+### 1. LiveKit SFU ＋ 签票服务
 
-专机本身**自给自足**（2026-12-30 起）：启动时用本机服务账号从 Secret Manager 拉
-`livekit-api-secret` / `livekit-native-secret`，渲染到 `/run`（tmpfs），`/etc` 下没有明文密钥；
-不敏感项（API key、secret 名、信令地址）是本机静态文件。换机器/重建只需：
+凭据分两处放：
+
+- **不敏感的**（SFU 地址、API key、允许的房间）放 Firestore 主库的 `config/livekit`；
+- **两把密钥**放 Secret Manager：`livekit-api-secret`（签进房 JWT，bot 和 SFU 都要读）、`livekit-native-secret`（App 取票的共享密钥，只有签票服务读）。
+  统一经 `closecrab/infra/secrets.py` 读，读不到不回退 Firestore。
+
+**自建环境（通用）**：按组件装 SFU 和反代，见 [`voice-deploy-quickstart.md`](voice-deploy-quickstart.md)。
+
+```bash
+./deploy.sh --voice --voice-component sfu,caddy --voice-frontend-domain <你的域名>
+scripts/install-livekit.sh --check                              # 体检，不碰二进制
+scripts/install-livekit.sh --component sfu --refresh-templates  # 只重渲染配置
+```
+
+**作者生产环境的做法**（供参考）：SFU 和签票服务装在一台专机上，机器启动时用本机服务账号从 Secret Manager 现拉密钥到 `/run`（tmpfs），
+`/etc` 下没有明文密钥。换机器只需：
 
 ```bash
 # 1. 给新机器的服务账号开两个 secret 的读权限
@@ -39,131 +45,64 @@ for s in livekit-api-secret livekit-native-secret; do
   gcloud secrets add-iam-policy-binding $s --project <项目> \
     --member serviceAccount:<服务账号> --role roles/secretmanager.secretAccessor
 done
-# 2. 在新机器本机跑安装脚本（幂等）
-sudo CloseCrab/infra/lk-hk/install.sh --api-key <LiveKit API key> --node-ip <NLB IP>
+# 2. 在新机器本机跑安装脚本（幂等；首次安装 --api-key 和 --project 必填）
+sudo infra/lk-hk/install.sh --api-key <LiveKit API key> --project <项目> --node-ip <负载均衡 IP>
 ```
 
-安装脚本同时写 SFU 的 `turn:` 段（内置 TURN，`external_tls`，本机明文 5349）。
-
-网络层（负载均衡、NLB、iptables SNAT/DNAT、Caddy）另配，见 [`infra/lk-hk/README.md`](../infra/lk-hk/README.md)。
-其中 **TURN/TLS 443**（2026-12-31 起，给只放 TCP 443 的网络兜底）走单独一条：`turn.<域名>` → 全局外部代理型 NLB
-（Certificate Manager 托管证书 ＋ Cloud DNS 授权，自动续期，TLS 在负载均衡终结，本机无证书文件）→ lk-hk:5349；
-外加本机一条 iptables OUTPUT DNAT 让中继包回到 SFU。客户端不用配 —— 进房时 LiveKit 自动下发 TURN 地址和临时凭据。
+负载均衡、TURN/TLS 443、按设备签发等网络和鉴权细节见 `infra/lk-hk/README.md`。那份是具体环境的实录，照搬前要换成你自己的域名和网段。
 
 ### 2. CloseCrab bot
 
 ```bash
 git clone https://github.com/yangwhale/CloseCrab.git && cd CloseCrab
-./deploy.sh                       # 完整安装
-./run.sh <bot_name>               # 带自动重启的 wrapper
+cp .env.example .env              # FIRESTORE_PROJECT / FIRESTORE_DATABASE
+./deploy.sh                       # 完整安装；要让 bot 进 LiveKit 房间加 --voice（--voice 必须配 --voice-component，见 ./deploy.sh --help）
+scripts/launcher.sh start <bot>   # 后台起 run.sh（带自动重启）
 ```
 
-退出码约定见根 `CLAUDE.md`（`0` 算异常是故意的）。
+要让某个 bot 出现在 App 里：在飞书里对它发 `/lkon`，或者 `python3 scripts/config-manage.py set <bot> channels.livekit.enabled true` 再重启。
+bot 进房后会把自己登记进 Firestore 的 `livekit` 库，签票服务据此把它列进 App 的房间列表。
 
-### 3. 语音助手
+退出码约定见 [`quick-start.md`](quick-start.md#退出码)（`0` 算异常是故意的）。
 
-```bash
-git clone https://github.com/yangwhale/livekit-gemini-agent.git
-cd livekit-gemini-agent
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env              # 填 GEMINI_API_KEY / LIVEKIT_*
-./run-tests.sh                    # ⚠️ 不要用 pytest，见 overview
-.venv/bin/python agent.py start
-```
-
-生产用 systemd 常驻。**unit 里路径是写死的** —— 换目录要同步改
-`WorkingDirectory` / `ExecStart` / `ExecStartPost` 三处。
-
-### 4. iOS / macOS 客户端
+### 3. iOS / macOS 客户端
 
 ```bash
 git clone https://github.com/yangwhale/agent-starter-swift.git
-# Xcode 打开；macOS 目标必须保留 entitlements 里那两条
+# Xcode 打开，Signing 里选自己的 Team；macOS 目标必须保留 entitlements 里这两条：
 #   com.apple.security.network.client
 #   com.apple.security.device.audio-input
-# 缺了能编译能签名，但跑起来是个连不上也听不见的空壳，且不会有像样的报错
+# 缺了能编译能签名，但跑起来连不上也听不见，而且不会有像样的报错
 ```
-
-### 5. 数字人控制面（CPU 机器）
-
-```bash
-git clone https://github.com/yangwhale/liveavatar-gateway.git
-cd liveavatar-gateway && pip install -r requirements.txt
-
-export LIVEKIT_API_KEY=... LIVEKIT_API_SECRET=...   # 控制面要自己铸房间 token
-export LA_GATEWAY_DB=/var/lib/liveavatar-gateway/state.db
-export LA_IDLE_TIMEOUT_S=120 LA_MAX_SESSION_S=3600  # ⛔ 两个都别省，见下
-
-uvicorn --factory myapp:build --host 0.0.0.0 --port 8080
-```
-
-`myapp.build()` 里从你的密钥库注入 API key，见仓库 `docs/deployment.md`。
-
-### 6. 数字人 GPU worker（每张卡一个）
-
-```bash
-git clone -b b200-realtime https://github.com/yangwhale/LiveAvatar.git
-cd LiveAvatar
-# 环境搭建（实测 4 分 17 秒，46 GB 基座下载 45 秒）见仓库 PERF-B200.md
-uv venv --python 3.10 .venv && uv pip install -r requirements.txt
-uv pip uninstall deepspeed        # ⛔ 必须，否则与 transformers 循环 import
-
-# worker 进程（来自 liveavatar-gateway）
-CUDA_VISIBLE_DEVICES=0 LA_GATEWAY_URL=http://<控制面>:8080 \
-  python -m worker.runner --worker-id box-gpu0
-```
-
-systemd 每卡一个 unit，`Restart=always`。
 
 ---
 
-## 三、三个不能省的配置
+## 三、不能省的配置
 
 | 配置 | 省了会怎样 |
 |---|---|
-| `LA_IDLE_TIMEOUT_S` | 客户端跑掉不调 terminate → **槽位永久泄漏**，8 张卡漏一张就少一路 |
-| `LA_MAX_SESSION_S` | 一直有音频就能永远占着卡 |
-| macOS entitlements 那两条 | app 跑起来连不上、听不见，**而且没有像样的报错** |
+| Secret Manager 上的读权限 | bot 读不到 `livekit-api-secret` 就不进房，App 里看不到它（`bot.log` 里有「api_secret 读不到」） |
+| macOS entitlements 那两条 | App 跑起来连不上、听不见，**而且没有像样的报错** |
+| bot 的 TTS 音色 | 没配就直接报错、不出声（不做静默兜底）。按 bot 配在 `bots/{name}.tts.voice`，全局默认在 `config/global.tts` |
 
 ---
 
 ## 四、验
 
 ```bash
-scripts/stack-check.sh                    # 全栈一把过
-scripts/stack-check.sh --gateway http://<控制面>:8080
+scripts/closecrab-smoke-test.sh <bot> --json --actions   # bot 体检
+scripts/install-livekit.sh --check                       # SFU 那台（自建环境）
+python3 scripts/app-livekit-e2e.py                       # App ⇄ bot 端到端冒烟：真 SFU、独立测试房间，不进任何 bot 的房间（场景见 --help）
 ```
-
-单项：
-
-```bash
-# bot
-scripts/closecrab-smoke-test.sh <bot> --json --actions
-# 语音助手
-systemctl status lk-gemini-agent && (cd <repo> && ./run-tests.sh)
-# 控制面
-curl -s http://<控制面>:8080/healthz | jq
-# → {"status":"ok","slots_total":8,"slots_used":0,"slots_free":8,"keys":N}
-```
-
-**槽位长期占满不掉** → 多半是 idle 回收没生效或会话泄漏，
-查控制面日志里「回收超时会话」和「worker 心跳丢失」两条。
 
 ---
 
 ## 五、跟上游
 
-两个 fork 都要定期 rebase，别让它漂太远：
-
 ```bash
-# LiveAvatar
-git fetch upstream && git rebase upstream/main      # 分支 b200-realtime
-# 补丁刻意保持「默认不改变上游行为」，所以冲突面很小
-
 # agent-starter-swift
 git fetch upstream && git log --oneline upstream/main..HEAD   # 看漂了多少
 ```
 
-`livekit-agents` 是**纯依赖不 fork** —— 直接升版本号即可。
-升级前跑一遍 gateway 的 `pytest tests/` 和 `smoke.py`：
-契约字段名若变了，那两个会第一时间报。
+`livekit-agents` 是**纯依赖不 fork** —— 直接升版本号；升级流程和锁文件见 [`requirements/README.md`](../requirements/README.md)。
+App 用的 LiveKit Swift SDK 是单独的 fork，升级步骤在 App 仓库的 `docs/livekit-sdk-upgrade.md`。

@@ -141,6 +141,8 @@ Please read before deploying:
 | Set up a bot from scratch | [Quick Start](docs/quick-start.md) |
 | Feature tour | [Features](docs/features.md) |
 | Whole stack on one Mac, no cloud Firestore | [Local stack](docs/local-mac-stack.md) |
+| How the repos fit together, how each runs its tests | [Stack overview](docs/stack-overview.md) |
+| Full-stack deployment (bot + LiveKit SFU + token service + app) | [Stack deployment](docs/stack-deploy.md) |
 | Config reference, platforms, troubleshooting | [Full reference](docs/full-reference.md) |
 | Code structure and layering | [Architecture](docs/architecture.md) |
 | App ↔ server interface | [LiveKit contract](docs/livekit-cross-end-contract.md) (source of truth: [`contracts/app-livekit.v1.json`](contracts/app-livekit.v1.json)) |
