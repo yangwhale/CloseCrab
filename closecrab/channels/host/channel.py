@@ -322,8 +322,8 @@ class HostChannel(
         loop.run_until_complete(self._core.on_channel_ready(self))
         self._ready = True
 
-        # 注册飞书大脑桥 → Discord 语音 sidecar 可全双工复用 CloseCrabLLM
-        # (Discord 麦克风进 → STT → CloseCrabLLM 飞书 worker → GeminiTTS → Discord 喇叭)
+        # 把主通道登记给语音线程：播正式回复时它拿这个发飞书语音进度卡
+        # （2027-01-02 前也给 Discord 语音全双工当「大脑」入口，随 Discord 语音归档）
         try:
             from ...voice.discord_voice_sidecar import set_feishu_bridge
             # open_id 优先 allowed_open_ids; 为空时回落最近活跃的 user_chats (持久化加载)
@@ -333,7 +333,7 @@ class HostChannel(
             _voice_chat_id = self._user_chats.get(_voice_open_id, "") if _voice_open_id else ""
             set_feishu_bridge(self, loop, _voice_open_id, chat_id=_voice_chat_id)
         except Exception as e:
-            log.debug(f"注册 Discord 语音大脑桥失败 (不影响飞书/Discord TTS): {e}")
+            log.debug(f"登记主通道给语音线程失败 (只影响飞书语音进度卡): {e}")
 
         # 上线通知
         if self._log_chat_id:

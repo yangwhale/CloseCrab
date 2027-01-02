@@ -358,7 +358,7 @@ class _VC:
         return True, ""
 
     def live_listeners(self):
-        return {"discord": False, "livekit": False}
+        return {"livekit": False}
 
     def interrupt(self, *a, **k):
         pass

@@ -48,7 +48,6 @@ def sidecar(monkeypatch):
     monkeypatch.setattr(D, "_sidecar_loop", loop)
     monkeypatch.setattr(D, "_speak_queue", q)
     monkeypatch.setattr(D, "_feishu_ref", None)
-    monkeypatch.setattr(D, "is_voice_connected", lambda: False)
     monkeypatch.setattr(M, "is_connected", lambda: True)
     got = []
     monkeypatch.setattr(M, "publish_reply_text", lambda text, fid, **kw: got.append((text, fid, kw)))

@@ -174,7 +174,6 @@ def sidecar(monkeypatch):
     monkeypatch.setattr(D, "_sidecar_loop", loop)
     monkeypatch.setattr(D, "_speak_queue", q)
     monkeypatch.setattr(D, "_feishu_ref", None)
-    monkeypatch.setattr(D, "is_voice_connected", lambda: False)
     monkeypatch.setattr(M, "is_connected", lambda: True)
 
     async def _enqueue(text, fid, backend=""):   # 只看文字推给谁，不真去合成

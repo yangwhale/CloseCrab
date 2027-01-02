@@ -68,7 +68,7 @@ class FakeVoiceClient:
 
     def __init__(self, route="player", hint_ok=True, listeners=None):
         self.route, self.hint_ok = route, hint_ok
-        self.listeners = listeners or {"discord": False, "livekit": False}
+        self.listeners = listeners or {"livekit": False}
         self.said = []        # say_route 的 (text, fid)
         self.turn_logs = []   # say_route 的 turn_log（跟 said 一一对应）
         self.displays = []    # say_route 的 display（推 App 显示的那份；跟 said 一一对应）

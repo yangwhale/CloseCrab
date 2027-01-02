@@ -179,7 +179,7 @@ def side(monkeypatch, tmp_path):
     from closecrab.voice import livekit_out as M
     from closecrab.playback import output as P
     ev = []
-    outs = {"discord": False, "livekit": True}
+    outs = {"livekit": True}
 
     def outlets():
         o = dict(outs)
@@ -190,7 +190,6 @@ def side(monkeypatch, tmp_path):
     monkeypatch.setattr(D, "_BUF_DIR", str(tmp_path))
     from closecrab.app import history_audio as _AA
     monkeypatch.setattr(_AA, "UNSYNTH_DIR", str(tmp_path / "unsynth"))   # 「没合成」的记录别写进真目录
-    monkeypatch.setattr(D, "_get_persistent_source", lambda: None)
     monkeypatch.setattr(D, "_maybe_gc_buf_dir", lambda: None)
     monkeypatch.setattr(D, "_maybe_gc_tts_cache", lambda: None)
     monkeypatch.setattr(P, "outlets", outlets)
@@ -248,20 +247,6 @@ def test_play_job_local_when_every_app_has_the_file(side):
     assert (side.tmp / "f1.pcm").read_bytes() == b"\x02" * SEC, "重播 / 历史取回要的落盘文件补上"
     assert side.P._livekit_suppressed is False, "播完把 LiveKit 这一路还回去"
     assert lk_seen == [True]
-
-
-def test_play_job_local_still_plays_discord(side):
-    """Discord 在线：照旧实时播 Discord，只有 LiveKit 让出来。"""
-    side.ready.add("f1")
-    side.outs["discord"] = True
-    seen = []
-    side.P.begin = lambda fid: seen.append(side.P.outlets()) or True
-
-    async def go():
-        await side.D._play_job(await _done_job("f1")())
-    run(go())
-    assert seen == [{"discord": True, "livekit": False}]
-    assert ("wait_playout", 11.0) in side.ev and ("wait_local", "f1", 16.0) in side.ev
 
 
 def test_play_job_live_when_not_all_apps_ready(side):

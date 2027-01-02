@@ -1507,11 +1507,8 @@ install_bot() {
             fastapi
             uvicorn
             python-dotenv
-            # Discord (py-cord 2.8.0+ 才有 DAVE E2EE; PyNaCl=RTP 传输层加密,
-            # davey=原生 DAVE E2EE 实现; 三者缺任一语音连不上/被 4017 拒)
+            # Discord 文字通道（语音 2027-01-02 归档，PyNaCl / davey 不再装）
             py-cord
-            PyNaCl
-            davey
             # 飞书 / Lark
             lark-oapi
             # 钉钉

@@ -85,9 +85,8 @@ python3 -m pytest -q tests/test_stop_commands.py   # 单个文件
 
 | 功能 | 文件 |
 |---|---|
-| Discord 语音通道（收音 / DAVE / RTP / 语料） | `test_voice_dave_rejoin.py` `test_voice_zero_frames.py` `test_ssrc_rotation.py` `test_rtcp_ledger.py` `test_opus_toc.py` `test_voice_boot_verify.py` `test_voice_ghost_state.py` `test_voice_watchdog_survives.py` `test_voice_loss_position.py` `test_voice_corpus.py` `test_voice_corpus_push.py` |
 | Gemini Live 语音桥 | `test_gemini_live_config_reload.py`（另有 `test_voice_silent_completion.py`、`test_gemini_worker.py`，后者挂 `integration`；三者测的模块在 night 分支已删，合并时一起删） |
 
-只是顺带覆盖到 Zello / Discord 出口、主体是统一播放器或 LiveKit 的文件（`test_voice_fanout.py`、
-`test_bot_voice_client.py`、`test_voice_playback_wiring.py`、`test_voice_player.py` 等）没挂标记，
-归档那几路出口时要改里面对应的分支。
+Discord 语音通道那 10 个（收音 / DAVE / RTP / 语料）2027-01-02 随功能归档删掉，在分支 `archive/discord-voice` 里；
+`test_voice_corpus_push.py` 去掉了标记留下（脚本还推飞书 / App 的语料）。Zello / Discord 出口的分支在
+`test_voice_fanout.py`、`test_bot_voice_client.py`、`test_voice_playback_wiring.py` 等文件里已一并改掉。

@@ -83,24 +83,8 @@ class CommandsMixin:
             from ...constants import G
             await self._async_send_text(chat_id, f"{G.CC_PAGES_URL}/pages/index.html")
 
-        elif cmd == "/discordon":
-            # 运行时连进 Discord General 语音频道 + 持久化 voice_sidecar=true。
-            # to_thread: 连接要等 ~数秒，别阻塞飞书 event loop。多 bot 通用 (各用各 token)。
-            from ...bot.voice_client import get_client
-            await self._async_send_text(chat_id, "正在连 Discord 语音频道…")
-            ok, msg = await asyncio.to_thread(get_client().enable, "discord")
-            await self._async_send_text(chat_id, msg)
-
-        elif cmd == "/discordoff":
-            # 断开 Discord 语音 + 持久化 voice_sidecar=false (重启后也不连)。
-            from ...bot.voice_client import get_client
-            ok, msg = await asyncio.to_thread(get_client().disable, "discord")
-            await self._async_send_text(chat_id, msg)
-
-
         elif cmd == "/lkon":
-            # 给 LiveKit 房间**额外加**一路音频输出。跟 /discordon 不是二选一 ——
-            # 两边都开就两边都出声，Discord 关了就只往 LiveKit 灌。
+            # 连进 LiveKit 房间，TTS 往里推一路（App 听的就是它）。
             from ...bot.voice_client import get_client
             await self._async_send_text(chat_id, "正在接进 LiveKit 房间…")
             ok, msg = await asyncio.to_thread(get_client().enable, "livekit")

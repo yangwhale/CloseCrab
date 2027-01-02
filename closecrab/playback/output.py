@@ -1,42 +1,19 @@
 """把 `UnifiedPlayer` 接到真的出口上 —— 这里是「接线」，播放逻辑在 player.py。
 
 分两个文件是因为它们会坏在完全不同的地方：`player.py` 是纯逻辑（一个时钟、一个
-位置、若干哑出口），能拿假出口离线测透；这个文件全是**跟外部打交道的脏活** ——
-py-cord 的 source 会 idle 自停、LiveKit 随时可能在重连。
-（Zello 出口 2027-01-02 归档，见 docs/ARCHIVED.md。）
+位置、若干哑出口），能拿假出口离线测透；这个文件是**跟外部打交道的脏活** ——
+LiveKit 随时可能在重连。
 
-## 各出口的规则不一样，不要照着 Discord 想当然
+## 现在只剩一个出口：LiveKit
 
 | 出口 | 什么时候算在线 | 欠载/暂停时 |
 |---|---|---|
-| Discord | 语音连着且持久 source 建起来了 | 补静音（见下） |
-| LiveKit | 连着就算，**独立一路**（`/lkon`），不跟 Discord 抢 | 真安静 |
+| LiveKit | 连着就算（`/lkon`），App 本地播的段除外（`suppress_livekit`） | 真安静 |
 
-## 为什么 Discord 也补静音
-
-py-cord 的持久 source 有个 idle 自停：连续 100 帧（2s）拿不到真音频就返回 `b""`，
-让 `vc.play()` 结束、释放 speaking 状态。这在旧架构下是对的 —— 那时候「暂停」是
-`vc.pause()`，播放器自己知道在暂停。
-
-现在暂停是**播放器不往下发帧**，Discord 那边看起来就跟「饿死了」一模一样，2 秒后
-自停，用户按继续时 source 已经不在播了，写进去的音频没人来取。补静音把这个歧义
-消掉：只要播放器还咬着一段音频，Discord 就一直收到帧，不会误判成 idle。
-代价是暂停期间绿圈还亮着 —— 比「按继续没反应」这个坏法轻得多。
-
-## 追帧垫（`_LEAD_FRAMES`）
-
-**这是接线带来的、离线测不出来的新问题：现在有两个 20ms 时钟。**
-播放器每 20ms 推一帧，py-cord 的 AudioPlayer 每 20ms 拉一帧。两边都对着
-`time.monotonic()` 走，长期不漂，但每一帧都有抖动 —— buffer 空着的时候，
-只要我们晚到 1ms，py-cord 就已经拿不到帧、插了一帧自己的静音进去。
-一次插入把整段音频拉长 20ms，抖动频繁时就是持续的细碎卡顿。
-
-解法是让 source 的 buffer **常年维持一个非零水位**：发现它空了就先垫几帧静音再写
-真音频。只在「空了」这一刻垫 —— 本来就要断，垫它不多损失什么；不空的时候一帧都
-不加，免得往正在说的话中间塞静音。
-
-代价诚实说：Discord 那一路比播放器报的位置晚约 100ms。听不出来，但进度条严格讲
-是超前的。
+Zello（2027-01-02）和 Discord 语音频道（2027-01-02）两个出口已归档，见 docs/ARCHIVED.md。
+播放器的多出口抽象（`Sink` 列表、`fill_silence`、`clear`）**没动**：只剩一个出口时
+`UnifiedPlayer` 照样靠自己的时钟走；抽象要不要简化，等归档跑稳以后再议（architecture.md 4.1）。
+Discord 那一路的「追帧垫」「暂停也补静音防 idle 自停」两条说明随出口一起进了归档分支。
 """
 
 from __future__ import annotations
@@ -50,18 +27,13 @@ from .playstate import IDLE as _ST_IDLE, LIVE as _MODE_LIVE, PAUSED as _ST_PAUSE
 
 log = logging.getLogger("closecrab.voice.playback")
 
-_FRAME_BYTES = 3840
 _BYTES_PER_SEC = 48000 * 2 * 2
-_SILENCE_FRAME = b"\x00" * _FRAME_BYTES
-
-# 5 帧 = 100ms。够吸收进程调度抖动，又不至于让口型对不上。
-_LEAD_FRAMES = 5
 
 _player: UnifiedPlayer | None = None
 _player_lock = threading.Lock()
 
 
-# ── 外部模块都懒加载：一个装不上/没配，另一路照常工作 ────────────
+# ── 外部模块都懒加载 ──────────────────────────────────────────────────
 
 def _dvs():
     from ..voice import discord_voice_sidecar as m
@@ -77,62 +49,10 @@ def _lko():
         return None
 
 
-# ── Discord ────────────────────────────────────────────────────────────
-
-def _discord_online() -> bool:
-    d = _dvs()
-    return bool(d.is_voice_connected() and d._persistent_source is not None)
-
-
-def _discord_write(pcm: bytes) -> None:
-    src = _dvs()._persistent_source
-    if src is None:
-        return
-    if src.buffered() == 0:
-        # 见模块头「追帧垫」。只在真空了的时候垫。
-        src.write(_SILENCE_FRAME * _LEAD_FRAMES)
-    src.write(pcm)
-
-
-def _discord_clear() -> None:
-    src = _dvs()._persistent_source
-    if src is not None:
-        src.clear()
-
-
-def ensure_discord_playing(blocking: bool = True) -> None:
-    """确保 py-cord 那边 `vc.play()` 还在跑（idle 自停之后要重新拉起来）。
-
-    `vc.play()` 不是协程，但它动的是 voice client 的内部状态，仍旧放回 sidecar
-    的 loop 里做 —— 播放线程和 loop 同时改那份状态是自找麻烦。
-    """
-    d = _dvs()
-    loop = getattr(d, "_sidecar_loop", None)
-    if loop is None or getattr(d, "_sidecar_bot", None) is None:
-        return
-    try:
-        running = asyncio.get_running_loop()
-    except RuntimeError:
-        running = None
-    if running is loop:
-        d._get_persistent_source()      # 已经在 sidecar loop 里，直接调
-        return
-    try:
-        fut = asyncio.run_coroutine_threadsafe(_async_get_source(), loop)
-        if blocking:
-            fut.result(timeout=1.0)
-    except Exception:
-        log.debug("唤醒 Discord 持久 source 失败", exc_info=True)
-
-
-async def _async_get_source():
-    _dvs()._get_persistent_source()
-
-
 # ── LiveKit ────────────────────────────────────────────────────────────
 
 #: 这一段交给 App 本地播（`cc.reply.turn mode=local`）：LiveKit 这一路不推流，否则 App 会听到两遍。
-#: 由 `discord_voice_sidecar._play_job` 在这一段开始时置上、结束时放下。Discord 不受影响。
+#: 由 `discord_voice_sidecar._play_job` 在这一段开始时置上、结束时放下。
 _livekit_suppressed = False
 
 
@@ -199,9 +119,6 @@ def get_player() -> UnifiedPlayer:
         if _player is None:
             _player = UnifiedPlayer(
                 [
-                    Sink(name="discord", write=_discord_write,
-                         online=_discord_online, fill_silence=True,
-                         clear=_discord_clear),
                     Sink(name="livekit", write=_livekit_write,
                          online=_livekit_online, fill_silence=False,
                          clear=_livekit_clear),
@@ -209,13 +126,13 @@ def get_player() -> UnifiedPlayer:
                 on_progress=_on_progress,
             )
             _player.start()
-            log.info("统一播放器已启动 (discord / livekit)")
+            log.info("统一播放器已启动 (livekit)")
         return _player
 
 
 def outlets() -> dict:
     """当前各出口在不在线。只用来打日志和判「一个出口都没有就别生成了」。"""
-    return {"discord": _discord_online(), "livekit": _livekit_online()}
+    return {"livekit": _livekit_online()}
 
 
 def any_online() -> bool:
@@ -230,7 +147,6 @@ def begin(fid: str) -> bool:
     路由放在播放器里而不是这儿，是为了别再多一个「当前是哪种模式」的模块级
     状态 —— 那种状态一旦跟真实轨道对不上，坏法是无声的（见 player.begin_live）。
     """
-    ensure_discord_playing()
     return get_player().begin_live(fid)
 
 
@@ -377,7 +293,6 @@ def resume() -> bool:
         _hold_next = False
         log.info("继续：取消「下一段先停住」")
     STATE.set_hold(False)
-    ensure_discord_playing()
     ok = get_player().resume()
     fid, st, _mode = STATE.current()
     if st == _ST_PAUSED and STATE.resume(pos=_player_pos(fid)):
@@ -411,8 +326,6 @@ def clear_hold_next() -> None:
 
 
 def replay(fid: str) -> bool:
-    ensure_discord_playing()
-    _discord_clear()        # 丢掉上一段残留的追帧垫，别让它先响 100ms
     _livekit_clear()
     return get_player().replay(fid)
 
@@ -420,7 +333,6 @@ def replay(fid: str) -> bool:
 def seek(delta_frac: float) -> bool:
     ok = get_player().seek(delta_frac)
     if ok:
-        _discord_clear()
         _livekit_clear()
     fid, st, _mode = STATE.current()
     if st != _ST_IDLE:
@@ -434,7 +346,7 @@ def seek(delta_frac: float) -> bool:
 
 
 def seek_seconds(seconds: float) -> bool:
-    """按秒前后跳（新 App 的 `cc.playback.seek {sec}`，2026-12-15）。播放器咬着当前段就让它跳（三路一起），
+    """按秒前后跳（新 App 的 `cc.playback.seek {sec}`，2026-12-15）。播放器咬着当前段就让它跳，
     否则（App 本地播的段）只动服务端状态。"""
     fid, st, _mode = STATE.current()
     pr = get_player().progress()
@@ -453,7 +365,7 @@ def seek_seconds(seconds: float) -> bool:
 
 
 def stop() -> bool:
-    """barge-in：用户开口了，三路一起闭嘴。「下一段先停住」也一并作废（人回来了）。
+    """barge-in：用户开口了，闭嘴。「下一段先停住」也一并作废（人回来了）。
     服务端状态回到空闲（App 本地播的段由状态广播停掉）。"""
     clear_hold_next()
     ok = get_player().stop_playback()

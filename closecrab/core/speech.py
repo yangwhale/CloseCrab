@@ -206,8 +206,7 @@ def is_inbox_turn(msg) -> bool:  # noqa: ANN001
     return "[from: inbox" in head.lower()
 
 
-def heard_live(*, streaming: bool,
-               discord_connected: bool, livekit_listener: bool) -> bool:
+def heard_live(*, streaming: bool, livekit_listener: bool) -> bool:
     """这条回复有没有**真人正在流式听**。决定要不要让通道发播放控制卡片。
 
     （原来是飞书的 `_heard_live`，决定要不要跳过那条 ogg 兜底；ogg 兜底 12-09 删了，
@@ -217,16 +216,13 @@ def heard_live(*, streaming: bool,
       2026-09-14 放宽到也认 LiveKit 之后，`streaming` 会因为 `<bot>-speaker`
       那条**常驻**音轨在线而恒为 True —— 那条轨不管房间里有没有人都连着（空房
       被 SFU 关掉，看门狗还会连回来）。
-    - **反过来，只看房间里有没有人。** 没跑 Discord sidecar 的 bot
-      （只挂飞书的那几个就是）`stream_speak_text` 在第一道门就返回 False，
+    - **反过来，只看房间里有没有人。** `stream_speak_text` 在第一道门就返回 False 时
       一个字节都没进队列 —— 这时候房间里有人也没人听得见。
 
     所以是两级：先问**有没有人收下**（`streaming`），
-    再问**收下的那头有没有人在听**。两个出口的「有人听」判据不一样：
+    再问**收下的那头有没有人在听**：LiveKit 必须真去数房间里有没有非 agent 的参与者（`has_listener()`）。
 
-    - Discord —— 连着就算。人先在频道里，bot 才进去。
-    - LiveKit —— 必须真去数房间里有没有非 agent 的参与者（`has_listener()`）。
-
-    （2027-01-02 前还有 `zello_took`：Zello 独立路径自己认账。随 Zello 归档删掉。）
+    （2027-01-02 前还有 `zello_took`（Zello 独立路径自己认账）和 `discord_connected`
+    （Discord 语音频道连着就算），随两个出口归档删掉。）
     """
-    return bool(streaming and (discord_connected or livekit_listener))
+    return bool(streaming and livekit_listener)

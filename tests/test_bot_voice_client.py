@@ -84,14 +84,13 @@ class FakePlayback:
         return self.paused
 
     def outlets(self):
-        return {"discord": False, "livekit": True}
+        return {"livekit": True}
 
 
 @pytest.fixture
 def mods(monkeypatch):
     m = types.SimpleNamespace(
-        dvs=Rec("dvs", stream_speak_text=True, hint_allowed=(False, "正式输出正在播"),
-                start_sidecar=(True, "d-on"), stop_sidecar=(True, "d-off")),
+        dvs=Rec("dvs", stream_speak_text=True, hint_allowed=(False, "正式输出正在播")),
         lko=Rec("lko", start_sidecar=(True, "lk-on"), stop_sidecar=(True, "lk-off")),
     )
     monkeypatch.setattr(bvc, "_dvs", lambda: m.dvs)
@@ -113,17 +112,15 @@ def test_start_order_and_bot_name(mods, monkeypatch):
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: applied.append(b))
     client_with(FakePlayback()).start()
     assert applied == ["jarvis"]
-    # 语音线程先起、不看 Discord 开关；Discord 出口在它之后按开关起（12-09 拆开）。
-    assert mods.dvs.calls == [("start_voice_loop", ("jarvis",), {}),
-                              ("maybe_start_discord_voice_sidecar", ("jarvis",), {})]
+    # 语音线程先起，再起 LiveKit 输出。Discord 语音 2027-01-02 归档：主 channel 是什么都一样。
+    assert mods.dvs.calls == [("start_voice_loop", ("jarvis",), {})]
     assert mods.lko.calls == [("start", ("jarvis",), {})]
 
 
-def test_start_skips_discord_sidecar_when_main_channel_is_discord(mods, monkeypatch):
+def test_start_same_when_main_channel_is_discord(mods, monkeypatch):
     import closecrab.speech.tts_config as tc
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: None)
     client_with(FakePlayback(), channel_type="discord").start()
-    # 主 channel 是 discord 时不另起 Discord sidecar，但语音线程照起（LiveKit 也要用它）。
     assert mods.dvs.calls == [("start_voice_loop", ("jarvis",), {})]
     assert mods.lko.names() == ["start"]
 
@@ -131,12 +128,12 @@ def test_start_skips_discord_sidecar_when_main_channel_is_discord(mods, monkeypa
 def test_start_one_outlet_failing_does_not_stop_others(mods, monkeypatch):
     import closecrab.speech.tts_config as tc
     monkeypatch.setattr(tc, "apply_tts_voice", lambda b: (_ for _ in ()).throw(RuntimeError("x")))
-    mods.dvs._rets["maybe_start_discord_voice_sidecar"] = RuntimeError("boom")
+    mods.dvs._rets["start_voice_loop"] = RuntimeError("boom")
     client_with(FakePlayback()).start()
     assert mods.lko.names() == ["start"]
 
 
-def test_stop_does_not_touch_discord_persistence(mods):
+def test_stop_only_stops_livekit(mods):
     client_with(FakePlayback()).stop()
     assert mods.lko.names() == ["stop"]
     assert not hasattr(bvc, "_zsv")     # Zello 2027-01-02 归档
@@ -144,7 +141,6 @@ def test_stop_does_not_touch_discord_persistence(mods):
 
 
 @pytest.mark.parametrize("outlet,mod,fn,ret", [
-    ("discord", "dvs", "start_sidecar", (True, "d-on")),
     ("livekit", "lko", "start_sidecar", (True, "lk-on")),
 ])
 def test_enable_per_outlet(mods, outlet, mod, fn, ret):
@@ -153,7 +149,6 @@ def test_enable_per_outlet(mods, outlet, mod, fn, ret):
 
 
 @pytest.mark.parametrize("outlet,mod,fn,ret", [
-    ("discord", "dvs", "stop_sidecar", (True, "d-off")),
     ("livekit", "lko", "stop_sidecar", (True, "lk-off")),
 ])
 def test_disable_per_outlet(mods, outlet, mod, fn, ret):
@@ -161,9 +156,9 @@ def test_disable_per_outlet(mods, outlet, mod, fn, ret):
     assert getattr(mods, mod).calls == [(fn, ("jarvis",), {})]
 
 
-@pytest.mark.parametrize("outlet", ["zello", "hls"])
+@pytest.mark.parametrize("outlet", ["zello", "hls", "discord"])
 def test_archived_outlets_raise(mods, outlet):
-    """Zello / HLS 2027-01-02 归档：开关当未知出口处理。"""
+    """Zello / HLS / Discord 语音 2027-01-02 归档：开关当未知出口处理。"""
     with pytest.raises(ValueError):
         client_with(FakePlayback()).enable(outlet)
     with pytest.raises(ValueError):
@@ -385,7 +380,7 @@ def test_publish_state_respects_monkeypatched_livekit_out(monkeypatch):
 
 
 def test_online():
-    assert client_with(FakePlayback()).online() == {"discord": False, "livekit": True}
+    assert client_with(FakePlayback()).online() == {"livekit": True}
 
 
 # ── 单例 ───────────────────────────────────────────────────────────────

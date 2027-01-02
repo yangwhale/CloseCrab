@@ -124,7 +124,7 @@ class TestHasListener(unittest.TestCase):
 
 
 class TestStreamSpeakGate(unittest.TestCase):
-    """`stream_speak_text` 的闸门：Discord **或** LiveKit，不是只认 Discord。"""
+    """`stream_speak_text` 的闸门：看 LiveKit（Discord 语音 2027-01-02 归档前是 Discord 或 LiveKit）。"""
 
     def setUp(self):
         self._patch = _install_fake_livekit()
@@ -133,27 +133,24 @@ class TestStreamSpeakGate(unittest.TestCase):
         from closecrab.voice import discord_voice_sidecar as dvs
         self.dvs = dvs
         # 语音线程那两个前置条件先满足，免得测出来的 False 其实来自别处。
-        # 12-09 起闸门只看语音线程的循环，不看 Discord 客户端：_sidecar_bot 故意给 None。
         loop = mock.Mock()
         loop.is_closed.return_value = False
         for name, val in (("_sidecar_loop", loop),
-                          ("_sidecar_bot", None),
                           ("_speak_queue", mock.Mock())):
             self.addCleanup(setattr, dvs, name, getattr(dvs, name))
             setattr(dvs, name, val)
 
-    def _run(self, *, discord, livekit):
+    def _run(self, *, livekit):
         from closecrab.voice import livekit_out
-        with mock.patch.object(self.dvs, "is_voice_connected", return_value=discord), \
-             mock.patch.object(livekit_out, "is_connected", return_value=livekit), \
+        with mock.patch.object(livekit_out, "is_connected", return_value=livekit), \
              mock.patch.object(self.dvs.asyncio, "run_coroutine_threadsafe") as sched, \
              mock.patch.object(self.dvs, "_notify_feishu_voice_card"):
             ok = self.dvs.stream_speak_text("念一句", fid="abc")
         return ok, sched.call_count
 
     def test_no_outlet_is_rejected(self):
-        """反例。两个出口都没有还排队，等于凭空生成一段没人听的 TTS。"""
-        ok, scheduled = self._run(discord=False, livekit=False)
+        """反例。出口都没有还排队，等于凭空生成一段没人听的 TTS。"""
+        ok, scheduled = self._run(livekit=False)
         self.assertFalse(ok)
         self.assertEqual(scheduled, 0, "被拒的这条不该进队列")
 
@@ -162,18 +159,18 @@ class TestStreamSpeakGate(unittest.TestCase):
 
         于是 iOS 房间里派出去的活，本体答完一个字也回不来。
         """
-        ok, scheduled = self._run(discord=False, livekit=True)
+        ok, scheduled = self._run(livekit=True)
         self.assertTrue(ok)
         self.assertEqual(scheduled, 1)
 
-    def test_discord_only_still_works(self):
-        """老路径不能因为这次放宽而变窄。"""
-        ok, scheduled = self._run(discord=True, livekit=False)
-        self.assertTrue(ok)
-        self.assertEqual(scheduled, 1)
+    def test_no_discord_client_needed(self):
+        """Discord 语音归档：模块里不该再有 Discord 客户端 / 连接判断。"""
+        self.assertFalse(hasattr(self.dvs, "is_voice_connected"))
+        self.assertFalse(hasattr(self.dvs, "_sidecar_bot"))
 
     def test_empty_text_is_rejected(self):
-        with mock.patch.object(self.dvs, "is_voice_connected", return_value=True), \
+        from closecrab.voice import livekit_out
+        with mock.patch.object(livekit_out, "is_connected", return_value=True), \
              mock.patch.object(self.dvs.asyncio, "run_coroutine_threadsafe") as sched:
             self.assertFalse(self.dvs.stream_speak_text("   "))
             self.assertEqual(sched.call_count, 0)
@@ -186,8 +183,7 @@ class TestHeardLive(unittest.TestCase):
     def _f(**kw):
         # 2026-12-09 说话挪到 BotCore：判据从飞书搬到 core/speech.py（一个字没改）
         from closecrab.core.speech import heard_live as _heard_live
-        args = dict(streaming=False,
-                    discord_connected=False, livekit_listener=False)
+        args = dict(streaming=False, livekit_listener=False)
         args.update(kw)
         return _heard_live(**args)
 
@@ -205,25 +201,22 @@ class TestHeardLive(unittest.TestCase):
         self.assertFalse(self._f(streaming=True, livekit_listener=False))
 
     def test_listener_but_nothing_queued(self):
-        """房间里有人，但这个 bot 压根没把音频交出去（没跑 Discord sidecar）。
+        """房间里有人，但这个 bot 压根没把音频交出去。
 
         只看「有没有人」会把 ogg 也跳掉，于是两头都不出声。
         """
         self.assertFalse(self._f(streaming=False, livekit_listener=True))
-        self.assertFalse(self._f(streaming=False, discord_connected=True))
 
     # -- 这些跳过 ogg ------------------------------------------------
-
-    def test_discord_listening(self):
-        self.assertTrue(self._f(streaming=True, discord_connected=True))
 
     def test_livekit_has_human(self):
         self.assertTrue(self._f(streaming=True, livekit_listener=True))
 
-    def test_zello_took_removed(self):
-        """Zello 2027-01-02 归档：`heard_live` 不再收 `zello_took`。"""
-        with self.assertRaises(TypeError):
-            self._f(zello_took=True)
+    def test_archived_outlet_params_removed(self):
+        """Zello / Discord 语音 2027-01-02 归档：`heard_live` 不再收 `zello_took` / `discord_connected`。"""
+        for kw in ({"zello_took": True}, {"discord_connected": True}):
+            with self.assertRaises(TypeError):
+                self._f(**kw)
 
 
 if __name__ == "__main__":

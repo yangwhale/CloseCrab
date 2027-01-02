@@ -40,7 +40,7 @@ CloseCrab 把 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实�
 |---|---|
 | 💬 **平台（3+1，飞书为主）** | 飞书 / Lark（一等公民）· Discord · 钉钉 · `web`（自建 HTTP 入口，给只有网页没有 IM 的对外 bot） |
 | 🔄 **Runtime（5 个，热切换）** | Claude Code · OpenClaw · Kilo Code · Gemini CLI · DeepSeek Harness——任意 bot 15 秒切换 |
-| 🎙️ **语音（3 条通道）** | 语音消息 STT+TTS · Discord 常驻语音频道**实时直播流** · LiveKit 浏览器通话 / 房间输出 |
+| 🎙️ **语音（2 条通道）** | 语音消息 STT+TTS · LiveKit 浏览器通话 / 房间输出（App） |
 | 🧠 **共享记忆** | MEMORY.md + 100+ topic 文件 + GCS 同步 + OpenClaw sqlite 向量索引 |
 | ⏰ **Timeline（定时 + 盯梢）** | `cron-tool` 到点叫醒 · `watch-task` 起小 agent 自己判断进度，SKIP/REPORT/DONE 三态 |
 | 🤝 **Bot 团队** | 多 bot 跨机器协作 · `#team-ops` 频道派活 · Firestore inbox 实时推送 |
@@ -64,7 +64,7 @@ CloseCrab 把 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实�
 | **核心** | `closecrab/bot/` | BotCore（`botcore.py` ＋ 按职责拆开的 mixin）：消息路由、per-user worker、Firestore 日志、急刹车 |
 | **Channels (4)** | `closecrab/channels/` | `host/`（主通道，所有 bot 共用的主处理流程，按职责拆成几个 mixin 文件；原名 `feishu.py`，旧名留了兼容壳）· `discord.py` · `dingtalk.py` · `web.py`（**不是平台适配器**，自建 aiohttp 请求–响应入口，出站文本走 `sanitize_outbound()`） |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
-| **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、若干哑出口）· `discord_voice_sidecar.py`（直播流 + DAVE E2EE）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `instant_ack.py` / `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/`（自带网页语音端 + Live2D） |
+| **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、若干哑出口）· `discord_voice_sidecar.py`（语音线程：TTS 分批合成、说话队列、重播；文件名是历史遗留，Discord 语音本身已归档）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `instant_ack.py` / `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/`（自带网页语音端 + Live2D） |
 | **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback 链 |
 | **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot 间实时消息（Firestore `on_snapshot`） |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | 单例 daemon 30s tick，定时任务与长跑盯梢共用一条时间线 |
@@ -140,13 +140,12 @@ python3 scripts/inbox-send.py bunny "在 B200 上跑 Llama 4 benchmark，写到 
 
 ## 语音 I/O
 
-几条独立的语音通道，可以同时开（Zello PTT 对讲 2027-01-02 归档，见 [`docs/ARCHIVED.md`](docs/ARCHIVED.md)）：
+几条独立的语音通道，可以同时开（Zello PTT 对讲、Discord 常驻语音频道 2027-01-02 归档，见 [`docs/ARCHIVED.md`](docs/ARCHIVED.md)）：
 
 | 通道 | 触发 | 链路 |
 |---|---|---|
 | **语音消息** | 用户在飞书 / Discord 发语音 | Channel 层 STT（Gemini→Chirp2→Whisper）→ BotCore → 回复 + TTS ogg 语音摘要 |
-| **Discord 常驻语音频道** | `/discordon` | bot 常驻语音频道，回复**边生成边推流**（首帧 ~0.9s），支持 DAVE E2EE、暂停/继续/重播 |
-| **LiveKit 房间输出** | `/lkon` | 往同名 LiveKit 房间**额外加一路**音频（只发不收）。跟上面那个并联，不是二选一 |
+| **LiveKit 房间输出** | `/lkon` | 往同名 LiveKit 房间推一路音频（只发不收），App 听的就是它 |
 | **LiveKit 浏览器通话** | `/voice` | bot 回一条链接，浏览器打开就是双向实时对话（Gemini Live + 每 bot 独立人格与音色） |
 
 ### 统一播放器 —— 一个时钟，一个位置，若干哑出口
@@ -167,12 +166,10 @@ python3 scripts/inbox-send.py bunny "在 B200 上跑 Llama 4 benchmark，写到 
 
 **音色是 bot 级配置**，存 Firestore `bots/{name}.channels.discord.tts_voice`（Gemini TTS 的 15 个 voice 任选）。流式直播和 ogg 语音消息**共用同一个来源**，没配就直接报错——不做静默兜底，避免"改了配置不生效"这类问题。
 
-**开关都会落盘**：`/discordon` `/discordoff` `/lkon` `/lkoff` 写回 Firestore，跨重启保持。
-
-**出口各自判断**：**LiveKit 是并联的一路** —— 两边都开就两边出声，Discord 关了就只往 LiveKit 灌。
+**开关会落盘**：`/lkon` `/lkoff` 写回 Firestore，跨重启保持。
 
 > `/lkon` 是一条**常驻车道**，不是「说话时连、说完就断」。连 SFU 是重量级操作，
-> 跟 `/discordon` 一样由斜杠命令控制生死，跟 Discord 那一路各开各的。
+> 由斜杠命令控制生死。
 > 房间里的本体是**单向的**：只发不收，也不是完整的 LiveKit agent，就是一根推流管道。
 > **bot 与 bot 之间完全禁止说话。**
 
@@ -339,7 +336,7 @@ scripts/publish-cc-page.sh <本地html> [--to pages|assets|both]
 | **GCS 桶** | CC Pages（Web 报告）+ 跨机器共享 memory（gcsfuse 挂载） |
 | **MCP API keys** | GitHub · Context7 · Jina——各解锁一个 MCP server |
 
-> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，Discord 语音 sidecar 在新系统上需要先装 `audioop-lts`。音色配置模块 `speech/tts_config.py` 已刻意做成零重依赖，不受影响。
+> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，语音线程（`voice/discord_voice_sidecar.py`，TTS 重采样）在新系统上需要先装 `audioop-lts`。音色配置模块 `speech/tts_config.py` 已刻意做成零重依赖，不受影响。
 
 ---
 
@@ -434,7 +431,7 @@ scripts/boot-autostart.sh [--check]
 
 #### Step 4 — 机器人菜单配置
 
-进 **机器人能力 → 自定义菜单**，`event_key` 填命令名（带不带 `/` 都行，bot 会自动规范化）。推荐配这 8 个：
+进 **机器人能力 → 自定义菜单**，`event_key` 填命令名（带不带 `/` 都行，bot 会自动规范化）。推荐配这 7 个：
 
 | 显示名 | event_key | 作用 |
 |---|---|---|
@@ -445,7 +442,6 @@ scripts/boot-autostart.sh [--check]
 | 📋 Session 列表 | `sessions` | 用卡片+下拉切换历史 session |
 | 📈 Context | `context` | 展示当前 context window 使用率 |
 | 📚 文档 | `docs` | 飞书内显示 CloseCrab 文档链接 |
-| 🎙️ Discord 语音 | `discordon` | 让 bot 连进 Discord 常驻语音频道 |
 
 **完整命令集（25 个，直接发消息也能用）**：
 
@@ -454,7 +450,7 @@ scripts/boot-autostart.sh [--check]
 | 会话 | `/status` `/end` `/restart` `/stop` `/context` `/sessions` `/docs` |
 | 模型与推理档位 | `/model` `/low` `/medium` `/high` `/xhigh` `/think` `/mode` `/mcp` |
 | 上下文压缩 | `/cmp`（透传 Claude Code 的 compact） |
-| 语音 | `/voice`（LiveKit 浏览器通话）· `/discordon` `/discordoff` · `/lkon` `/lkoff`（LiveKit 房间输出） |
+| 语音 | `/voice`（LiveKit 浏览器通话）· `/lkon` `/lkoff`（LiveKit 房间输出） |
 
 #### Step 5 — Reaction 快捷指令（点赞语义）
 
@@ -518,9 +514,7 @@ python3 scripts/config-manage.py create mybot --channel discord --token "DISCORD
 python3 scripts/config-manage.py set mybot allowed_user_ids '[123,456]'
 ```
 
-Discord 自带 9 个 slash command（`/status` `/end` `/restart` `/stop` `/docs` `/context` `/sessions` `/say` `/leave`），bot 启动时自动注册到 Server。
-
-**常驻语音频道**（可选）：active channel 是飞书时，也能让 bot 额外连一条只做语音输出的 Discord 连接。配 `channels.discord.voice_sidecar=true` + `voice_channel_id` + `tts_voice`，或运行时发 `/discordon`（会落盘，跨重启保持）。
+Discord 自带 7 个 slash command（`/status` `/end` `/restart` `/stop` `/docs` `/context` `/sessions`），bot 启动时自动注册到 Server。
 
 ---
 
@@ -566,13 +560,12 @@ python3 scripts/config-manage.py create mybot --channel web --web-port 8080
 | 功能 | 飞书 / Lark | Discord | 钉钉 |
 |---|---|---|---|
 | 文字消息 | ✅ | ✅ | ✅ |
-| 语音输入 STT | ✅ 语音消息 | ✅ 语音频道 | — |
+| 语音输入 STT | ✅ 语音消息 | ✅ 语音消息 | — |
 | 语音摘要 TTS（ogg） | ✅ | ✅ | — |
-| 常驻语音频道实时推流 | — | ✅ `/discordon`（DAVE E2EE） | — |
 | LiveKit 浏览器通话 | ✅ `/voice` | — | — |
 | 交互卡片 | ✅ animated card · streaming card · 卡片按钮回调 | edit + emoji | — |
 | 点赞 → 快捷指令 | ✅ 7 种 emoji 语义 | — | — |
-| 命令 | ✅ 25 个 | ✅ 9 个 slash command | — |
+| 命令 | ✅ 25 个 | ✅ 7 个 slash command | — |
 | 消息引用 | ✅ | ✅ | — |
 | 连接方式 | WebSocket (lark_ws 长连接) | Discord Gateway | Stream |
 

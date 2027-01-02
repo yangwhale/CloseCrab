@@ -202,8 +202,7 @@ class SpeakingMixin:
         try:
             from ..core.speech import heard_live
             ls = vc.live_listeners()
-            live = heard_live(streaming=True, discord_connected=bool(ls.get("discord")),
-                              livekit_listener=bool(ls.get("livekit")))
+            live = heard_live(streaming=True, livekit_listener=bool(ls.get("livekit")))
         except Exception:  # noqa: BLE001
             log.debug("判断语音听众失败，按没人听处理", exc_info=True)
         spoken = "\n\n".join(x[1] for x in segs)
@@ -247,15 +246,13 @@ class SpeakingMixin:
             log.debug("say_route 失败", exc_info=True)
         streaming = route == "player"
         # 「播放器收下了」≠「有人听见了」—— 判据在 `speech.heard_live()` 里。
-        discord_on = livekit_listener = False
+        livekit_listener = False
         if streaming and vc is not None:
             try:
-                ls = vc.live_listeners()
-                discord_on, livekit_listener = bool(ls.get("discord")), bool(ls.get("livekit"))
+                livekit_listener = bool(vc.live_listeners().get("livekit"))
             except Exception:
                 log.debug("判断语音听众失败，按没人听处理", exc_info=True)
-        live = heard_live(streaming=streaming,
-                          discord_connected=discord_on, livekit_listener=livekit_listener)
+        live = heard_live(streaming=streaming, livekit_listener=livekit_listener)
         for ch in list(self._channels):
             try:
                 await ch.on_bot_speech(user_key, text, fid=fid, heard_live=live, msg=msg)

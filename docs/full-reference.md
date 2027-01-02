@@ -173,7 +173,7 @@ gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
 
 | 平台 | 推荐度 | 优势 | 限制 |
 |------|--------|------|------|
-| **Discord** | ⭐⭐⭐ | 无 API 调用限制、Slash 命令、语音频道、功能最全 | 中国大陆无法直接访问，需要代理 |
+| **Discord** | ⭐⭐⭐ | 无 API 调用限制、Slash 命令、功能最全 | 中国大陆无法直接访问，需要代理 |
 | **飞书** | ⭐⭐⭐ | 国内直连、企业级集成（文档/表格/邮箱）、语音消息 | 免费版每月 **10,000 次** API 调用限额，高频使用需购买付费套餐 |
 | **Lark** | ⭐⭐ | 飞书海外版，API 相同 | 同飞书限制 |
 | **钉钉** | ⭐ | 国内企业常用 | 功能支持最少，无语音、无消息引用 |
@@ -336,8 +336,6 @@ Discord User ID 获取方式：开启开发者模式（设置 → 高级 → 开
 | `/stop` | 中断正在执行的任务 |
 | `/restart` | 重启 bot（exit code 42 触发自动重启） |
 | `/docs` | 打开 CC Pages 知识库 |
-| `/say` | 让 bot 进语音频道用 TTS 念一段话 |
-| `/leave` | 让 bot 离开语音频道 |
 
 ### 飞书命令（23 个，发消息或点 bot 菜单都行）
 
@@ -346,7 +344,7 @@ Discord User ID 获取方式：开启开发者模式（设置 → 高级 → 开
 | 会话 | `/status` `/end` `/restart` `/stop` `/context` `/sessions` `/docs` |
 | 模型与推理档位 | `/model` `/low` `/medium` `/high` `/xhigh` `/think` `/mode` `/mcp` |
 | 上下文压缩 | `/cmp`（透传 Claude Code 的 compact） |
-| 语音 | `/voice` · `/discordon` `/discordoff` · `/lkon` `/lkoff` |
+| 语音 | `/voice` · `/lkon` `/lkoff` |
 
 > bot 菜单项的 `event_key` 填命令名即可（带不带 `/` 都行）。
 
@@ -433,8 +431,6 @@ FIRESTORE_DATABASE=closecrab
       "log_channel_id": "333333",
       "allowed_user_ids": [444444],
 
-      "voice_sidecar": true,
-      "voice_channel_id": "555555",
       "tts_voice": "Orus"
     },
     "feishu": {
@@ -485,8 +481,6 @@ FIRESTORE_DATABASE=closecrab
 | `stt_engine` | — | 语音引擎：`gemini` / `chirp2` / `whisper:medium` |
 | `allowed_user_ids` | — | 白名单用户 ID（空 = 允许所有） |
 | `channels` | ✅ | 至少配置一个平台 |
-| `channels.discord.voice_sidecar` | — | active channel 非 discord 时，是否额外连一条只做语音输出的 Discord 连接。`/discordon` `/discordoff` 会改写它 |
-| `channels.discord.voice_channel_id` | — | 常驻的语音频道 ID。**必填**（没有就报错，不做「随便找一个频道」的静默兜底） |
 | `channels.discord.tts_voice` | — | **bot 级音色**，Gemini TTS 的 15 个 voice 之一（如 `Orus` / `Leda` / `Puck`）。流式直播和 ogg 语音消息共用它；**没配则任何 TTS 调用直接抛错** |
 | `channels.feishu.log_chat_id` | — | 专门转发日志的群 |
 | `channels.feishu.voice_mode_users` | — | 这些 open_id 发来的消息按 voice 模式处理 |
@@ -868,42 +862,33 @@ python3 scripts/watch-task.py list|stop <name>
 
 ## 语音通道
 
-三条独立通道，可同时开：
+两条独立通道，可同时开（Zello PTT 对讲 ＋ HLS 直播、Discord 常驻语音频道 2027-01-02 归档，见 [`ARCHIVED.md`](ARCHIVED.md)）：
 
 | 通道 | 触发 | 链路 |
 |---|---|---|
 | 语音消息 | 用户发语音 | Channel 层 STT（Gemini→Chirp2→Whisper）→ BotCore → 回复 + TTS ogg |
-| Discord 常驻语音频道 | `/discordon` | 边生成边推流（首帧 ~0.9s），DAVE E2EE，暂停/继续/重播 |
-| LiveKit 房间输出 | `/lkon` | 常驻连进同名房间，把 TTS **额外**推一路进去。`can_subscribe=False` + `kind=agent` 两道锁保证只发不收。断线自动退避重连（最长 30s）—— **房里只剩 bot 一个人时 SFU 会把房间当空房关掉**（实测 120s），没有重连就会悄无声息地哑掉：日志一切正常，分流打着 `livekit=False`，人在房间里怎么等都没声 |
+| LiveKit 房间输出 | `/lkon` | 常驻连进同名房间，把 TTS 推一路进去（App 听的就是它）。`can_subscribe=False` + `kind=agent` 两道锁保证只发不收。断线自动退避重连（最长 30s）—— **房里只剩 bot 一个人时 SFU 会把房间当空房关掉**（实测 120s），没有重连就会悄无声息地哑掉：日志一切正常，分流打着 `livekit=False`，人在房间里怎么等都没声 |
 
 **音色是 bot 级配置**，存 `bots/{name}.channels.discord.tts_voice`（Gemini TTS 15 个 voice）。
 流式与 ogg 两条路**共用同一个来源** `closecrab/speech/tts_config.py`，没配就直接抛错 ——
 不做静默兜底，否则「改了配置不生效」这类问题查起来极其费劲。
 
-**开关落盘**：`/discordon` `/discordoff` `/lkon` `/lkoff` 都写回 Firestore，跨重启保持。
-（Zello PTT 对讲 ＋ HLS 直播 2027-01-02 归档，见 [`ARCHIVED.md`](ARCHIVED.md)。）
+**开关落盘**：`/lkon` `/lkoff` 写回 Firestore，跨重启保持。
 
-**LiveKit 跟 Discord 并联**，各自判在线，谁也不压着谁（统一播放器的 sink 各问各的 `online()`）。
-
-### 接收方向怎么工作的（三条通道各不相同）
+### 接收方向怎么工作的
 
 发送方向都是 TTS，接收方向差别很大，排查时别串了：
 
 | 通道 | 音频从哪来 | 断句 | STT |
 |---|---|---|---|
 | 语音消息 | 平台给一个完整音频文件 | 不需要 | `speech/stt.py` |
-| Discord 语音频道 | `vc.start_recording` 连续 PCM，DAVE/MLS 逐人解密 | **silero VAD** | Gemini STT |
+| App 按住说话 | LiveKit 字节流 `cc.voice` 传一整段 | 不需要（Silero 只判有没有人声） | `speech/stt.py` |
 
-Discord 那条最复杂：解密后的 PCM 进 sink → 连续流 → silero VAD 断句 → STT →
-**复用飞书的 `CloseCrabLLM`**（Discord 只当麦克风和喇叭）→ Gemini TTS 推回。
 `instant_ack.py` 在模型还在想的时候先出一声，避免对话空着 ——
 它单独成一个模块、不依赖 livekit，避免 import livekit_io 触发 silero 的主线程注册限制。
 
-> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，`discord_voice_sidecar` 在新系统上
+> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，`discord_voice_sidecar`（语音线程，文件名是历史遗留）在新系统上
 > import 不了，需要先装 `audioop-lts`。`tts_config.py` 刻意做成零重依赖，不受影响。
->
-> LiveKit 浏览器通话的房间与网页前端已停用，但 `voice/livekit_io.py` 仍然承重 ——
-> Discord 语音**接收**方向依赖它的 agents SDK，别按文件名误删。
 
 ## 实时日志
 
@@ -1516,7 +1501,7 @@ CloseCrab/
 │   │   └── types.py            # UnifiedMessage 定义
 │   ├── channels/
 │   │   ├── base.py             # Channel 抽象基类
-│   │   ├── discord.py          # Discord（slash 命令 / 语音 / 进度 / reply 引用 / 语音总结）
+│   │   ├── discord.py          # Discord（slash 命令 / 进度 / reply 引用 / 语音总结）
 │   │   ├── feishu.py           # 飞书（卡片消息 / 长连接 / 螃蟹动画 / 语音总结 / TTS）
 │   │   └── dingtalk.py         # 钉钉（Stream 模式）
 │   ├── workers/
@@ -1526,11 +1511,11 @@ CloseCrab/
 │   │   ├── openclaw_acp.py     # OpenClawWorker: ACP JSON-RPC + Gateway + context compaction
 │   │   └── kilo.py             # KiloWorker: HTTP SSE + part.delta 流式
 │   ├── voice/
-│   │   ├── discord_voice_sidecar.py  # Discord 常驻语音频道推流 + DAVE E2EE
+│   │   ├── discord_voice_sidecar.py  # 语音线程：TTS 分批合成、说话队列、重播（文件名是历史遗留）
 │   │   ├── tts_config.py             # TTS 音色单一来源（零重依赖，3.13+ 也能 import）
 │   │   ├── gemini_tts.py             # Gemini TTS
 │   │   ├── gemini_stt.py / chirp_stt.py / funasr_stt.py
-│   │   └── livekit_io.py             # agents SDK（Discord 语音接收方向仍依赖）
+│   │   └── livekit_io.py             # 浏览器 /voice 通话（agents SDK）
 │   └── utils/
 │       ├── config_store.py     # Firestore 配置加载
 │       ├── firestore_inbox.py  # Bot 间实时通信（on_snapshot）

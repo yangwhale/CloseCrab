@@ -16,6 +16,7 @@
 > （`livekit_io.py:580`）和 `livekit.plugins.silero` 仍然承重
 > **Discord 全双工语音**（`discord_voice_sidecar.py` 复用它拼
 > STT → CloseCrabLLM → GeminiTTS 三阶段）。文件名在误导，边界在这儿。
+> （2027-01-02 更新：Discord 语音已归档，这条理由不再成立，见 [`ARCHIVED.md`](ARCHIVED.md)。）
 >
 > 那现在的语音怎么跑的？飞书/Discord 的语音消息在 Channel 层做 STT
 > （`closecrab/speech/stt.py`），TTS 走 `closecrab/speech/tts_config.py`，

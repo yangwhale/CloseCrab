@@ -54,24 +54,20 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 
 ---
 
-## 待归档（还没动，原因见下）
+## Discord 语音通道
 
-下面这项按方向应当归档，但它们跟统一播放器 / LiveKit 共用的代码缠在一起，**这次没移除**。
-要做需要改共用代码，建议白天单独做、带着实机 LiveKit 语音回归。
-完整改法（含网页 `/voice` 通话、数字人两项）、风险和跟搬家的先后顺序见 [`architecture.md`](architecture.md) 第四节。
-
-### Discord 语音通道专用代码
-
-- 是什么：`discord_voice_sidecar.py` 里只为 Discord 语音服务的部分：py-cord 连接与心跳、
-  DAVE/MLS 解密与自愈、SSRC 推断、RTCP / Opus 丢包账本、STT sink 与 AgentSession、
-  FunASR A/B、语音语料落盘、`/discordon` `/discordoff`。大致是文件后半（「语音接收」以后）。
-- 现状：所有 bot `channels.discord.voice_sidecar` 为 false / 未设。
-- 为什么这次没移除：文件名有误导——前半是**所有出口共用**的 TTS 分批、回复合成流水线、
-  说话队列、重播 / 暂停 / 跳过、播放进度，LiveKit 和 App 全靠它。要归档得先把共用部分拆到
-  独立模块（例如 `voice/speak_pipeline.py`），再把 Discord 专用的后半整体移走；`playback.py`
-  的 discord sink、`bot_voice_client` 的 `_dvs()` 调用、`livekit_io`（`CloseCrabLLM` 只被
-  Discord 语音用）也要跟着处理。约 20 个测试直接 import 这个模块，拆分时要一起改。
-  这是一次重构，不适合在「行为零变化」的清理里顺手做。
+| 项 | 内容 |
+|---|---|
+| 是什么 | Bot 常驻 Discord 语音频道：py-cord 连接与心跳、DAVE/MLS 端到端加密（davey / dave.py 两套后端）、SSRC 推断与换号、RTCP / Opus 丢包账本、收音 STT sink ＋ AgentSession（复用 `livekit_io.CloseCrabLLM` 全双工）、FunASR A/B、逐句语料落盘、`/discordon` `/discordoff`；统一播放器里的 discord 出口（持久 source、追帧垫、暂停补静音防 idle 自停）；Discord 文字通道里进语音频道念一段的 `/say` 和 `/leave` |
+| 为什么归档 | 所有 bot 的 `channels.discord.voice_sidecar` 都是 false 或没设；归档前（2027-01-02）查本机各 bot 最近 7 天日志，没有任何 DAVE / SSRC / 收音 / 连语音频道的记录，「TTS 出口」日志一直是 `discord=False`。语音只走 LiveKit（App） |
+| 长期分支 / tag | 分支 **`archive/discord-voice`**（优先）；tag `archive/discord-voice-20270102`（冗余）。两者都指向 `a64b940`（移除前的 main，Zello 也还在） |
+| 移除提交 | main 上标题为 `archive(discord-voice): ...` 的那个提交 |
+| 移除的代码 | `closecrab/voice/discord_voice_sidecar.py` 的 Discord 部分（约 3490 行：上面「是什么」列的全部，外加已经没人调用的 `_vc` / `pause_stream` / `resume_stream` / `replay_file` / `rewind_file` / `forward_file`）。**文件本身没删**：前半是所有出口共用的语音线程（TTS 分批与合成、说话队列、重播 / 暂停 / 跳过、进度），LiveKit / App 全靠它，文件名和 logger 名 `closecrab.discord_voice_sidecar` 暂时照旧，拆分改名是 architecture.md 第 8 批的事；`channels/discord.py` 的 `/say` `/leave`；脚本 `scripts/voice-watchdog-check.sh`、`scripts/.seg-probe.sh`（只 grep Discord 收音日志）；测试 `test_opus_toc`、`test_rtcp_ledger`、`test_ssrc_rotation`、`test_voice_loss_position`、`test_voice_zero_frames`、`test_voice_dave_rejoin`、`test_voice_watchdog_survives`、`test_voice_corpus`、`test_voice_boot_verify`、`test_voice_ghost_state` |
+| 删掉的依赖 | `requirements/base.in` 的 `PyNaCl`、`davey`、`dave.py`，`base.lock` 同步去掉 `pynacl` / `davey` / `dave.py`（`cffi` / `pycparser` 还被 `cryptography` 用，留着）；`deploy.sh` 无锁兜底清单里的 `PyNaCl` `davey`。`py-cord` 留着（Discord 文字通道） |
+| 改掉的调用点 | `playback/output.py`：discord sink、`_discord_online` / `_discord_write` / `_discord_clear`、`ensure_discord_playing`（`begin` / `resume` / `replay` 里各一次）、追帧垫，`outlets()` 只剩 `"livekit"`；sidecar 共用部分：`_get_persistent_source()` 的 6 处唤醒删掉，`stream_speak_text` 和 IPC 入口的闸门从「Discord 或 LiveKit」变成只看 LiveKit，「TTS 出口」日志变成 `livekit=`；`bot/voice_client.py`：`start` 里的 `maybe_start_discord_voice_sidecar`、`enable` / `disable("discord")`，`live_listeners()` 去掉 `"discord"` 键；`core/speech.heard_live` 去掉 `discord_connected`；`channels/host/`：`/discordon` `/discordoff`（`core/text_commands.py` 一并删）；`voice/livekit_io.py` 里往 Discord 语音房文字频道的回显 |
+| 没动的 | `set_feishu_bridge`：名字像 Discord 的，其实共用部分拿它发飞书语音进度卡，留着（注释改了）；`channels.discord.tts_voice`：TTS 音色的旧字段，`speech/tts_config.py` 还兼容读；`scripts/voice-corpus-push.py` 和它的测试：飞书语音消息 / App 按住说话的语料（`speech/stt.archive_voice_corpus`）还靠它推，去掉了 `archived_feature` 标记；`BotVoiceClient` 的 `VoiceConfig.channel_type` 字段没人读了，留着免得改 main.py |
+| 恢复时还要做 | 最省事是 revert 移除提交（依赖、测试、调用点一起回来）。按文件恢复的话：从分支取回 sidecar 的 Discord 部分要跟现在的共用部分合并（这次只删不搬，共用部分只摘了对 Discord 的调用，`git diff a64b940 -- closecrab/voice/discord_voice_sidecar.py` 就是全部改动），再接回上一格的调用点、装回 `PyNaCl` / `davey` / `dave.py` 并重新生成 base.lock。**Python 3.13+** 还要 `audioop-lts`。开机自启读 `channels.discord.voice_sidecar`，`voice_channel_id` 必填 |
+| 依赖的配置 | Firestore `bots/{name}.channels.discord.{token, guild_id, voice_sidecar, voice_channel_id}`（**字段都没删**，`voice_sidecar` 留在 Firestore 里无人读）；环境变量 `DAVE_*`（`DAVE_PY_BACKEND` 等）、`VOICE_RX_DEBUG`、`VOICE_BOOT_VERIFY_*`、`VOICE_DEAF_GRACE_S`、语料 `VOICE_CORPUS*`（`DISCORD_TTS_BACKEND` 名字像但管的是共用 TTS 后端，还在）；本机 libopus |
 
 ---
 

@@ -614,7 +614,7 @@ def main():
     except Exception as e:
         log.warning(f"LiveKit 通道（App）挂接失败 (non-fatal): {e}")
 
-    # bot 说话那一整段（TTS 音色、Discord 语音 sidecar、LiveKit 输出）交给
+    # bot 说话那一整段（TTS 音色、语音线程、LiveKit 输出）交给
     # BotVoiceClient 起。顺序和各路的开关判断照旧，见 BotVoiceClient.start。
     # 上面那个 LiveKit 通道是反方向（App → bot），不归它管。
     try:

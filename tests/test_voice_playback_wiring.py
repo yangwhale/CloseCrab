@@ -4,13 +4,13 @@
 播放逻辑本身在 `test_voice_player.py` 里测过了（假出口、离线、10 倍速）。这份测的
 是**只有接上真东西才会坏的那些地方**：
 
-- Discord 和 LiveKit 并联
-- 追帧垫：py-cord 那边空了就先垫静音，不空一帧都不加
-- 暂停时 Discord 仍要收到帧，否则 py-cord 的 idle 自停会把播放掐了
+- 出口只剩 LiveKit（Zello、Discord 语音 2027-01-02 归档；Discord 的追帧垫 / 暂停补静音用例随之删掉）
+- 暂停时 LiveKit 真安静、位置不动
 - 直播段边合成边播，LiveKit 一字不差收到全部实音
 - 位置写回 sidecar 那份 `_progress`，飞书进度条照旧读得到
+- 打断：一帧不再写、排队的音频清掉
 
-两个外部模块用假的，塞进 `sys.modules` —— 连 `from . import xxx` 那条导入路径
+外部模块用假的，塞进 `sys.modules` —— 连 `from . import xxx` 那条导入路径
 一起测到，不是 monkeypatch 掉函数了事。
 """
 import os
@@ -27,41 +27,12 @@ FRAME = 3840
 SILENCE = b"\x00" * FRAME
 
 
-# ── 假的 py-cord 持久 source：只记账，不真发包 ──────────────────────────
-class FakeSource:
-    def __init__(self):
-        self.buf = bytearray()
-        self.frames = []          # 每次 write 的内容，顺序保留
-        self.cleared = 0
-
-    def write(self, pcm):
-        self.buf.extend(pcm)
-        self.frames.append(pcm)
-
-    def buffered(self):
-        return len(self.buf)
-
-    def clear(self):
-        self.buf.clear()
-        self.cleared += 1
-
-    def drain_one(self):
-        """模拟 py-cord 播放线程每 20ms 取走一帧。"""
-        if len(self.buf) >= FRAME:
-            del self.buf[:FRAME]
-
-
 def fake_modules():
     """造两个假模块并注册进 sys.modules，让 playback 的懒加载真的能 import 到。"""
     import closecrab.voice as pkg
 
     dvs = types.ModuleType("closecrab.voice.discord_voice_sidecar")
     dvs.progress = {"fid": "", "played": 0, "total": 0, "active": False}
-    dvs._persistent_source = None
-    dvs._dc_connected = False
-    dvs._sidecar_loop = None
-    dvs._sidecar_bot = None
-    dvs.is_voice_connected = lambda: dvs._dc_connected
 
     def _set_progress(fid=None, *, played=None, total=None, active=None):
         if fid is not None:
@@ -73,7 +44,6 @@ def fake_modules():
         if active is not None:
             dvs.progress["active"] = active
     dvs._set_progress = _set_progress
-    dvs._get_persistent_source = lambda: dvs._persistent_source
 
     lko = types.ModuleType("closecrab.voice.livekit_out")
     lko._online = False
@@ -153,29 +123,16 @@ def write_buf(fid, data):
     return p
 
 
-def reset(*, discord=False, livekit=False):
+def reset(*, livekit=False):
     """每个用例开始前把出口和播放器都归零。"""
     p = playback.get_player()
     p.stop_playback()
     p.buf_dir = BUF
-    DVS._dc_connected = discord
-    DVS._persistent_source = FakeSource() if discord else None
     DVS.progress.update(fid="", played=0, total=0, active=False)
     LKO._online = livekit
     LKO.frames.clear()
     LKO.cleared = 0
     return p
-
-
-def drain_discord(seconds):
-    """一边等一边模拟 py-cord 每 20ms 取一帧 —— 不取的话 buffer 只涨不落，
-    追帧垫那条用例会看不出区别。"""
-    t0 = time.time()
-    while time.time() - t0 < seconds:
-        src = DVS._persistent_source
-        if src is not None:
-            src.drain_one()
-        time.sleep(0.02)
 
 
 results = []
@@ -186,58 +143,28 @@ def check(name, cond, detail=""):
     print(f"{'✅' if cond else '❌'} {name}" + (f"  — {detail}" if detail else ""))
 
 
-# ── 1. 出口：Discord 和 LiveKit 并联 ──────────────────────────────────
+# ── 1. 出口：只剩 LiveKit ──────────────────────────────────────────────
 def t_outlets():
-    reset(discord=True, livekit=True)
+    reset(livekit=True)
     outs = playback.outlets()
-    check("两路都在线", outs == {"discord": True, "livekit": True}, str(outs))
-
-    reset(discord=False, livekit=True)
-    outs = playback.outlets()
-    check("只有 LiveKit", outs == {"discord": False, "livekit": True}, str(outs))
+    check("只有 LiveKit 一个出口", outs == {"livekit": True}, str(outs))
 
     reset()
     check("全离线时 any_online() 为 False", not playback.any_online())
 
 
-# ── 2. 追帧垫：空了才垫，不空一帧都不加 ────────────────────────────────
-def t_lead():
-    reset(discord=True)
-    src = DVS._persistent_source
-    write_buf("lead", ramp(20))
-    playback.replay("lead")
-    time.sleep(0.06)                       # 让它写进头两三帧，先不取走
-    first = src.frames[0] if src.frames else b""
-    check("第一次写之前先垫了静音（py-cord 那边本来是空的）",
-          first == SILENCE * 5, f"首次写入 {len(first)}B，期望 {5 * FRAME}B 静音")
-    n_before = len(src.frames)
-    time.sleep(0.06)
-    # buffer 里还压着垫的 5 帧，不该再垫
-    padded = sum(1 for f in src.frames[n_before:] if f == SILENCE * 5)
-    check("buffer 没空就一帧都不再垫", padded == 0,
-          f"又垫了 {padded} 次")
-    playback.stop()
-
-
-# ── 3. 暂停：Discord 仍收帧（防 idle 自停），LiveKit 真安静 ────────────
-def t_pause_keeps_discord_alive():
-    reset(discord=True, livekit=True)
-    src = DVS._persistent_source
+# ── 3. 暂停：LiveKit 真安静，位置不动 ──────────────────────────────────
+def t_pause_keeps_livekit_quiet():
+    reset(livekit=True)
     write_buf("pz", ramp(100))
     playback.replay("pz")
-    drain_discord(0.2)
+    time.sleep(0.2)
     playback.pause()
-    n_dc, n_lk = len(src.frames), len(LKO.frames)
+    time.sleep(0.05)                        # 让已经在路上的那一帧落地
+    n_lk = len(LKO.frames)
     pos = playback.progress()[0]
-    drain_discord(0.4)                      # 暂停期间持续 20 帧左右
-    got_dc = len(src.frames) - n_dc
+    time.sleep(0.4)
     got_lk = len(LKO.frames) - n_lk
-    check("暂停时 Discord 仍在收帧（否则 py-cord 2 秒后自停）", got_dc >= 10,
-          f"暂停 0.4s 收到 {got_dc} 帧")
-    # 只验「全是静音」不验「恰好一帧」—— buffer 万一被取空，追帧垫会合法地
-    # 一次写 5 帧，那也还是静音。
-    check("暂停时给 Discord 的是静音，不是往下播",
-          all(not f.strip(b"\x00") for f in src.frames[n_dc:]), f"{got_dc} 帧")
     check("暂停时 LiveKit 真安静", got_lk == 0, f"LiveKit 多收了 {got_lk} 帧")
     check("暂停期间位置不动", abs(playback.progress()[0] - pos) < 1e-9,
           f"{pos:.3f} → {playback.progress()[0]:.3f}")
@@ -275,22 +202,19 @@ def t_live_playout():
           f"实音 {sum(1 for f in LKO.frames if f.strip(bytes(1)))} 帧")
 
 
-# ── 6. barge-in：三路一起闭嘴，队列一起清 ──────────────────────────────
+# ── 6. barge-in：闭嘴，队列一起清 ──────────────────────────────────────
 def t_interrupt():
-    reset(discord=True, livekit=True)
-    src = DVS._persistent_source
+    reset(livekit=True)
     write_buf("bi", ramp(200))
     playback.replay("bi")
-    drain_discord(0.2)
-    playback.stop()
-    n_dc, n_lk = len(src.frames), len(LKO.frames)
     time.sleep(0.2)
-    check("打断后 Discord 一帧不再写", len(src.frames) == n_dc,
-          f"又写了 {len(src.frames) - n_dc} 帧")
+    playback.stop()
+    time.sleep(0.05)
+    n_lk = len(LKO.frames)
+    time.sleep(0.2)
     check("打断后 LiveKit 一帧不再写", len(LKO.frames) == n_lk,
           f"又写了 {len(LKO.frames) - n_lk} 帧")
-    check("打断时两路排队的音频都清了", src.cleared >= 1 and LKO.cleared >= 1,
-          f"discord={src.cleared} livekit={LKO.cleared}")
+    check("打断时排队的音频清了", LKO.cleared >= 1, f"livekit={LKO.cleared}")
 
 
 # ── pytest 入口：每个 t_ 一个用例（`python3 <本文件>` 的脚本跑法照旧走 main()）──
@@ -306,12 +230,8 @@ def test_outlets():
     _run(t_outlets)
 
 
-def test_lead():
-    _run(t_lead)
-
-
-def test_pause_keeps_discord_alive():
-    _run(t_pause_keeps_discord_alive)
+def test_pause_keeps_livekit_quiet():
+    _run(t_pause_keeps_livekit_quiet)
 
 
 def test_progress_bridge():
@@ -329,7 +249,7 @@ def test_interrupt():
 def main():
     saved = _install()
     try:
-        for fn in (t_outlets, t_lead, t_pause_keeps_discord_alive,
+        for fn in (t_outlets, t_pause_keeps_livekit_quiet,
                    t_progress_bridge, t_live_playout, t_interrupt):
             print(f"\n── {fn.__name__} ──")
             fn()

@@ -26,7 +26,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 |---|---|
 | 💬 **Platforms (3+1, Lark-first)** | Lark / Feishu (primary) · Discord · DingTalk · `web` (self-hosted HTTP entrance, for outward-facing bots that have a web page but no IM) |
 | 🔄 **Runtimes (5, hot-swap)** | Claude Code · OpenClaw · Kilo Code · Gemini CLI · DeepSeek Harness — switch any bot in 15 seconds |
-| 🎙️ **Voice (3 lanes)** | Voice-message STT + TTS reply · **live stream** into a Discord voice channel · LiveKit browser call / room output |
+| 🎙️ **Voice (2 lanes)** | Voice-message STT + TTS reply · LiveKit browser call / room output (App) |
 | 🧠 **Shared memory** | MEMORY.md + 100+ topic files + GCS sync + OpenClaw sqlite vector index |
 | ⏰ **Timeline (schedule + watch)** | `cron-tool` wakes a bot at a set time · `watch-task` spawns a small agent that judges progress itself, three-state SKIP / REPORT / DONE |
 | 🤝 **Bot teams** | Cross-machine collaboration via `#team-ops` channel + real-time Firestore inbox |
@@ -51,7 +51,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 | **Core** | `closecrab/bot/` | BotCore (`botcore.py` plus one mixin per concern): message routing, per-user worker, Firestore logs, emergency stop |
 | **Channels (4)** | `closecrab/channels/` | `host/` (the host channel — the main pipeline every bot shares, split into one mixin file per concern; formerly `feishu.py`, which remains as a compatibility shim) · `discord.py` · `dingtalk.py` · `web.py` (**not a platform adapter** — a self-hosted aiohttp request/response entrance; outbound text goes through `sanitize_outbound()`) |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
-| **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, dumb sinks) · `discord_voice_sidecar.py` (live stream + DAVE E2EE) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `instant_ack.py` / `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/` (built-in web voice client + Live2D) |
+| **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, dumb sinks) · `discord_voice_sidecar.py` (the voice thread: TTS batching and synthesis, speak queue, replay; the filename is historical — Discord voice itself is archived) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `instant_ack.py` / `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/` (built-in web voice client + Live2D) |
 | **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback chain |
 | **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot-to-bot real-time messaging (Firestore `on_snapshot`) |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | Single-instance daemon on a 30 s tick; scheduled jobs and long-run watchers share one timeline |
@@ -125,13 +125,12 @@ python3 scripts/inbox-send.py bunny "Run Llama 4 benchmark on B200, write the re
 
 ## Voice I/O
 
-Independent voice lanes; they can all be on at once (Zello PTT was archived on 2027-01-02, see [`docs/ARCHIVED.md`](docs/ARCHIVED.md)):
+Independent voice lanes; they can all be on at once (Zello PTT and the Discord voice channel were archived on 2027-01-02, see [`docs/ARCHIVED.md`](docs/ARCHIVED.md)):
 
 | Lane | Trigger | Pipeline |
 |---|---|---|
 | **Voice message** | User sends a voice message in Lark / Discord | Channel-layer STT (Gemini→Chirp2→Whisper) → BotCore → bot reply + TTS ogg voice summary |
-| **Discord voice channel** | `/discordon` | Bot sits in a voice channel and **streams the reply while it is still being generated** (~0.9 s to first frame); DAVE E2EE, pause / resume / replay |
-| **LiveKit room output** | `/lkon` | Adds **one more** audio lane into the same-named LiveKit room (publish-only, receives nothing). It runs *alongside* the lane above, not instead of it |
+| **LiveKit room output** | `/lkon` | Pushes one audio lane into the same-named LiveKit room (publish-only, receives nothing); this is what the App listens to |
 | **LiveKit browser call** | `/voice` | Bot replies with a link; opening it in a browser is a bidirectional real-time conversation (Gemini Live + a per-bot persona and voice) |
 
 ### The unified player — one clock, one position, dumb sinks
@@ -146,11 +145,9 @@ Live and replay collapsed into the same path too: while TTS is still generating,
 
 **The voice is per-bot config**, stored in Firestore at `bots/{name}.channels.discord.tts_voice` (any of Gemini TTS's 15 voices). Live streaming and ogg voice messages **read the same source**; if it is unset the code errors out rather than silently falling back — that is how "I changed the config and nothing happened" bugs get avoided.
 
-**The switches persist**: `/discordon` `/discordoff` `/lkon` `/lkoff` write back to Firestore and survive restarts.
+**The switch persists**: `/lkon` `/lkoff` write back to Firestore and survive restarts.
 
-**Each outlet decides on its own**: **LiveKit is a parallel lane**: with both on, sound comes out of both; turn Discord off and everything goes to LiveKit only.
-
-> `/lkon` is a **persistent lane**, not "connect when speaking, disconnect when done". Connecting to an SFU is a heavyweight operation, so like `/discordon` its lifetime is controlled by slash commands, independently of the Discord lane.
+> `/lkon` is a **persistent lane**, not "connect when speaking, disconnect when done". Connecting to an SFU is a heavyweight operation, so its lifetime is controlled by slash commands.
 > The bot's own presence in the room is **one-way**: it publishes and receives nothing, and it is not a full LiveKit agent — just a pipe that pushes a stream.
 > **Bot-to-bot speech is completely forbidden.**
 
@@ -489,7 +486,7 @@ python3 scripts/config-manage.py create mybot --channel discord --token "DISCORD
 python3 scripts/config-manage.py set-discord mybot --allowed-user-ids "123,456"
 ```
 
-Discord ships with 9 slash commands (`/status` `/end` `/restart` `/stop` `/docs` `/context` `/sessions` `/say` `/leave`), auto-registered to the server on bot startup.
+Discord ships with 7 slash commands (`/status` `/end` `/restart` `/stop` `/docs` `/context` `/sessions`), auto-registered to the server on bot startup.
 
 ---
 
@@ -536,7 +533,7 @@ Three differences to remember before changing it:
 | **GCS bucket** | CC Pages (web reports) + cross-machine shared memory (gcsfuse mount) |
 | **MCP API keys** | GitHub · Context7 · Jina — each unlocks an MCP server |
 
-> **Python 3.13+ note**: `audioop` was removed by PEP 594, so the Discord voice sidecar needs `audioop-lts` installed first on newer systems. The voice-config module `speech/tts_config.py` was deliberately kept dependency-free and is unaffected.
+> **Python 3.13+ note**: `audioop` was removed by PEP 594, so the voice thread (`voice/discord_voice_sidecar.py`, TTS resampling) needs `audioop-lts` installed first on newer systems. The voice-config module `speech/tts_config.py` was deliberately kept dependency-free and is unaffected.
 
 ---
 
@@ -545,13 +542,12 @@ Three differences to remember before changing it:
 | Feature | Lark / Feishu | Discord | DingTalk |
 |---|---|---|---|
 | Text messaging | ✅ | ✅ | ✅ |
-| Voice input (STT) | ✅ voice message | ✅ voice channel | — |
+| Voice input (STT) | ✅ voice message | ✅ voice message | — |
 | Voice summary (TTS) | ✅ | ✅ | — |
-| Live push into a voice channel | — | ✅ `/discordon` (DAVE E2EE) | — |
 | LiveKit browser call | ✅ `/voice` | — | — |
 | Interactive cards | ✅ animated card · streaming card · button callbacks | edit + emoji | — |
 | Reaction → shortcut | ✅ 7 emoji semantics | — | — |
-| Commands | ✅ 25 | ✅ 9 slash commands | — |
+| Commands | ✅ 25 | ✅ 7 slash commands | — |
 | Bot menu | ✅ 8 menu items | — | — |
 | Message quoting | ✅ | ✅ | — |
 | Connection type | WebSocket (lark_ws long connection) | Discord Gateway | Stream |

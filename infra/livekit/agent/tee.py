@@ -15,7 +15,7 @@
 # 句子边界：抄 Discord 那套，但有一处必须改
 
 `closecrab/voice/discord_voice_sidecar.py` 的 `_utterance_feed` /
-`_utterance_flush_loop` 早就在做这件事，做得很好，这边照搬了它的形状：
+`_utterance_flush_loop`（2027-01-02 随 Discord 语音归档，在分支 `archive/discord-voice`）早就在做这件事，做得很好，这边照搬了它的形状：
 一句一个 wav、旁边配一个同名 json 记时间戳、太短的判杂音扔掉、后台线程冲刷
 不挡收音。那份代码在 bot 进程、用的是另一个 venv，**import 不到**，
 所以是抄不是复用。

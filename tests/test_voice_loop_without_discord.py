@@ -5,19 +5,18 @@
 日志一条都没有 —— 说话队列和它的事件循环挂在 Discord sidecar 线程上，Discord
 一关它们就不存在，`stream_speak_text` 第一道门就返回 False，LiveKit（App）跟着哑了。
 
-这里测三件事：
+2027-01-02 Discord 语音整条归档后，语音线程是唯一的一条。这里测三件事：
 
-1. Discord 关着时，`stream_speak_text` 照样收下，**LiveKit 那一路真的收到 PCM**
+1. `stream_speak_text` 收下，**LiveKit 那一路真的收到 PCM**
    （走真的 `_do_speak` + 真的统一播放器；只 mock 掉 TTS 后端和 livekit_out 的出网部分）。
-2. Discord 开 / 关切换，语音线程是同一条、一直活着；关掉之后 LiveKit 照样能说话。
+2. 语音线程幂等（原来还测 Discord 开 / 关不影响语音线程，随 Discord 语音归档删掉）。
 3. 打断三档（all / hints / keep）在新线程上照旧。
 
-不连真 Discord、不连真 LiveKit 房间。
+不连真 LiveKit 房间。
 """
 import asyncio
 import os
 import sys
-import threading
 import time
 import uuid
 
@@ -66,8 +65,8 @@ def _queue_items():
 
 @pytest.fixture(scope="module")
 def voice_loop():
-    """起一次真的语音线程（不带 IPC，免得在 /tmp 留 socket）。Discord 一直是关的。"""
-    assert dvs._sidecar_bot is None
+    """起一次真的语音线程（不带 IPC，免得在 /tmp 留 socket）。"""
+    assert not hasattr(dvs, "_sidecar_bot"), "Discord 语音已归档"
     th = dvs.start_voice_loop("")
     assert th is not None and th.is_alive()
     assert dvs.is_voice_loop_running()
@@ -76,23 +75,22 @@ def voice_loop():
 
 @pytest.fixture
 def lk(monkeypatch, voice_loop):
-    """LiveKit 假出口：在线，收到的 PCM 记下来。Discord 保持关着。"""
+    """LiveKit 假出口：在线，收到的 PCM 记下来。"""
     got = []
     monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
     monkeypatch.setattr(livekit_out, "write_threadsafe", lambda pcm: got.append(bytes(pcm)))
     monkeypatch.setattr(livekit_out, "clear", lambda: None)
     monkeypatch.setattr(livekit_out, "publish_reply_text", lambda text, fid: None)
     monkeypatch.setattr(livekit_out, "publish_reply_audio", lambda fid, path: None)
-    monkeypatch.setattr(dvs, "_sidecar_bot", None)
     yield got
     # 收尾：清队列、停播，别把状态留给下一条
     dvs.barge_in("test-teardown")
     _wait(lambda: _qsize() == 0 and dvs._current_speak_task is None, timeout=5)
 
 
-# ── 1. Discord 关着，LiveKit 照样出声 ─────────────────────────────────────
+# ── 1. LiveKit 出声 ───────────────────────────────────────────────────────
 
-def test_discord_off_livekit_receives_pcm(lk, monkeypatch):
+def test_livekit_receives_pcm(lk, monkeypatch):
     nframes = 10
     tone = (b"\x10\x00" * (FRAME // 2))
 
@@ -102,13 +100,11 @@ def test_discord_off_livekit_receives_pcm(lk, monkeypatch):
             yield tone
 
     monkeypatch.setattr(dvs, "_gemini_tts_stream", fake_tts)
-    assert not dvs.is_voice_connected(), "前提：Discord 关着"
-    assert dvs.is_sidecar_running() is False
 
     fid = "t" + uuid.uuid4().hex[:12]
     try:
-        ok = dvs.stream_speak_text("[calm] Discord 关着也要出声", fid=fid, backend="gemini")
-        assert ok is True, "Discord 关着、LiveKit 在线时 stream_speak_text 必须收下"
+        ok = dvs.stream_speak_text("[calm] LiveKit 要出声", fid=fid, backend="gemini")
+        assert ok is True, "LiveKit 在线时 stream_speak_text 必须收下"
         # 播放器按 20ms 一帧往外推，等 LiveKit 收齐
         assert _wait(lambda: sum(len(b) for b in lk) >= nframes * FRAME, timeout=10), \
             f"LiveKit 只收到 {sum(len(b) for b in lk)}B，应有 {nframes * FRAME}B"
@@ -126,94 +122,17 @@ def test_discord_off_livekit_receives_pcm(lk, monkeypatch):
 def test_no_outlet_still_rejected(voice_loop, monkeypatch):
     """反例：语音线程活着，但一个出口都没有 —— 照旧不收（闸门没被放成恒真）。"""
     monkeypatch.setattr(livekit_out, "is_connected", lambda: False)
-    monkeypatch.setattr(dvs, "_sidecar_bot", None)
     assert dvs.stream_speak_text("没人听", fid="x1") is False
 
 
-def test_gate_does_not_need_discord_client(voice_loop, monkeypatch):
-    """闸门看的是循环，不是 `_sidecar_bot`。循环没了才拒。"""
+def test_gate_rejects_without_loop(voice_loop, monkeypatch):
+    """闸门看的是语音线程的循环。循环没了就拒。"""
     monkeypatch.setattr(livekit_out, "is_connected", lambda: True)
-    monkeypatch.setattr(dvs, "_sidecar_bot", None)
     monkeypatch.setattr(dvs, "_sidecar_loop", None)
     assert dvs.stream_speak_text("循环都没了", fid="x2") is False
 
 
-# ── 2. Discord 开 / 关不影响语音线程 ──────────────────────────────────────
-
-class _FakeBot:
-    """够 `_spawn_sidecar_thread` / `stop_sidecar` 用的假 discord.Bot。"""
-
-    def __init__(self):
-        self.guilds = []
-        self.started = threading.Event()
-        self._closed = None
-        self.close_calls = 0
-
-    async def start(self, token):
-        self._closed = asyncio.Event()
-        self.started.set()
-        await self._closed.wait()
-
-    async def close(self):
-        self.close_calls += 1
-        if self._closed is not None:
-            self._closed.set()
-
-
-def test_discord_toggle_keeps_voice_loop(lk, monkeypatch):
-    pytest.importorskip("discord")
-    bots = []
-
-    def fake_build(bot_name, guild_id="", voice_channel_id=""):
-        b = _FakeBot()
-        bots.append(b)
-        return b
-
-    monkeypatch.setattr(dvs, "_build_bot", fake_build)
-    for name in ("_install_receive_probe", "_install_ssrc_rotation_patch",
-                 "_install_dave_py_backend"):
-        monkeypatch.setattr(dvs, name, lambda: None)
-    monkeypatch.setattr(dvs, "apply_tts_voice", lambda b: None)
-    persisted = []
-    monkeypatch.setattr(dvs, "_persist_sidecar_enabled", lambda b, v: persisted.append(v))
-
-    loop_before = dvs._sidecar_loop
-    thread_before = dvs._sidecar_thread
-
-    # /discordon 那条路：挂到同一条语音线程上，不另开线程
-    th = dvs._spawn_sidecar_thread("testbot", "tok", "", "")
-    assert th is thread_before
-    assert _wait(lambda: bots and bots[0].started.is_set())
-    assert dvs._sidecar_bot is bots[0] and dvs.is_sidecar_running()
-
-    # /discordoff：只撤 Discord
-    ok, _ = BotVoiceClient("testbot").disable("discord")
-    assert ok and persisted[-1] is False
-    assert bots[0].close_calls >= 1
-    assert dvs._sidecar_bot is None and not dvs.is_sidecar_running()
-    assert dvs._sidecar_loop is loop_before, "关 Discord 不许换掉 / 关掉语音线程的循环"
-    assert dvs._sidecar_thread is thread_before and thread_before.is_alive()
-    assert dvs.is_voice_loop_running()
-
-    # 关掉之后 LiveKit 照样能说话（真的走到 consumer）
-    spoken = []
-
-    async def fake_do_speak(text, fid="", backend=""):
-        spoken.append(text)
-
-    monkeypatch.setattr(dvs, "_do_speak", fake_do_speak)
-    assert dvs.stream_speak_text("关了 Discord 还能说", fid="r-after-off") is True
-    assert _wait(lambda: spoken == ["关了 Discord 还能说"])
-
-    # 再开：还是同一条线程，新的 Discord 客户端挂回去
-    th2 = dvs._spawn_sidecar_thread("testbot", "tok", "", "")
-    assert th2 is thread_before
-    assert _wait(lambda: len(bots) == 2 and bots[1].started.is_set())
-    assert dvs._sidecar_bot is bots[1]
-
-    ok, _ = dvs.stop_sidecar("testbot")
-    assert ok and dvs._sidecar_bot is None and dvs.is_voice_loop_running()
-
+# ── 2. 语音线程幂等 ──────────────────────────────────────────────────────
 
 def test_start_voice_loop_is_idempotent(voice_loop):
     assert dvs.start_voice_loop("") is voice_loop

@@ -9,8 +9,8 @@ import os
 import pathlib
 import pytest
 
-# 测的是已停用、待归档的功能（discord-voice），归档时随功能一起处理；见 docs/testing.md「已归档功能的测试」
-pytestmark = pytest.mark.archived_feature("discord-voice")
+# 原来挂 archived_feature("discord-voice")。Discord 语音 2027-01-02 归档后脚本还在用：飞书语音消息 / App 按住说话
+# 的语料（`speech/stt.archive_voice_corpus`，STT_AB_DEBUG=1 时）落同构目录，由它推送。
 
 _spec = importlib.util.spec_from_file_location(
     "voice_corpus_push",

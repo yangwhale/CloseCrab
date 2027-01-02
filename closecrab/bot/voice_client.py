@@ -11,8 +11,8 @@
 
 ## 这一层**只转调，不改行为**（第 1 步）
 
-每个方法内部原样调现有函数 —— `discord_voice_sidecar`、`playback`、`livekit_out`
-里的那些（Zello 2027-01-02 归档，见 docs/ARCHIVED.md）。全局状态还在那几个模块里，这里一个都没搬
+每个方法内部原样调现有函数 —— `discord_voice_sidecar`（语音线程，文件名是历史遗留）、`playback`、`livekit_out`
+里的那些（Zello、Discord 语音 2027-01-02 归档，见 docs/ARCHIVED.md）。全局状态还在那几个模块里，这里一个都没搬
 （那是第 3 步）。所以「一个进程一个实例」现在是**约定**不是隔离：
 `init_client()` / `get_client()` 拿到的永远是同一个。
 
@@ -61,8 +61,8 @@ _SIDECAR_MOD = "closecrab.voice.discord_voice_sidecar"
 class VoiceConfig:
     """启动时要的那点配置。现在只有一项，第 3 步搬状态时再往里加。"""
 
-    #: bot 的主 channel。主 channel 是 discord 时不另起 Discord 语音 sidecar
-    #: （跟 main.py 原来的判断一致）。
+    #: bot 的主 channel。原来用来判「主 channel 是 discord 时不另起 Discord 语音 sidecar」；
+    #: Discord 语音 2027-01-02 归档后没人读，字段留着免得改 main.py 的调用。
     channel_type: str = ""
 
 
@@ -154,7 +154,7 @@ class BotVoiceClient:
     # ── 起停 ────────────────────────────────────────────────────────────
 
     def start(self) -> None:
-        """开机自启：TTS 音色 → 语音线程 → Discord 语音 sidecar → LiveKit 输出。
+        """开机自启：TTS 音色 → 语音线程 → LiveKit 输出。
 
         跟 main.py 原来那几段一模一样：顺序不变，每一路各自 try，一路失败不影响别的，
         各路照旧按 Firestore 里持久化的开关决定起不起。
@@ -165,33 +165,20 @@ class BotVoiceClient:
         """
         bot = self.bot_name
 
-        # TTS 音色: bot 级设置, 所有出口共用。必须在 sidecar 之前、
-        # 且不受 voice_sidecar 开关影响 —— 挂在 Discord 启动流程里的话,
-        # /discordoff 之后重启就没人读它了。
+        # TTS 音色: bot 级设置, 所有出口共用。必须在语音线程之前。
         try:
             from ..speech.tts_config import apply_tts_voice
             apply_tts_voice(bot)
         except Exception as e:
             log.warning(f"读取 TTS 音色失败 (non-fatal): {e}")
 
-        # 语音线程（说话队列 / TTS / 分批 / 喂播放器）: 所有出口共用, 总是起,
-        # 不看 Discord 开关。12-09 之前它挂在 Discord sidecar 里, Discord 一关
-        # LiveKit 也没声。/discordoff 只撤 Discord 那一路, 不停它。
+        # 语音线程（说话队列 / TTS / 分批 / 喂播放器）: 总是起。
         try:
             _dvs().start_voice_loop(bot)
         except Exception as e:
             log.warning(f"语音线程启动失败 (non-fatal): {e}")
 
-        # Discord 语音 sidecar (旁路): active channel 非 discord 时, 如配置
-        # channels.discord.voice_sidecar=true, 额外拉起一个只做语音输出的 Discord
-        # 连接 (后台 daemon 线程, 不收消息)。
-        if self.cfg.channel_type != "discord":
-            try:
-                _dvs().maybe_start_discord_voice_sidecar(bot)
-            except Exception as e:
-                log.warning(f"Discord 语音 sidecar 启动失败 (non-fatal): {e}")
-
-        # LiveKit 输出旁路 (发送方向: TTS → LiveKit 房间)。跟 Discord 并联,
+        # LiveKit 输出 (发送方向: TTS → LiveKit 房间)。
         # 由 /lkon /lkoff 控制, 开关状态在 channels.livekit.enabled, 这里按它自启。
         try:
             _lko().start(bot)
@@ -201,10 +188,7 @@ class BotVoiceClient:
     def stop(self) -> None:
         """停掉本进程里的出口，**不改持久化开关**（下次启动照旧按开关来）。
 
-        ⚠️ 只停 LiveKit。Discord sidecar 现在只有一个会把
-        `voice_sidecar=false` 写回 Firestore 的停法（`stop_sidecar`），
-        拿它当「进程退出时收尾」会让下次重启不再连 Discord —— 所以这里不碰它，
-        第 3 步把状态收进实例时再补一个不落盘的停法。要关 Discord 用 `disable("discord")`。
+        只有 LiveKit 一路要停（语音线程是 daemon，随进程退出）。
         """
         try:
             _lko().stop()
@@ -212,23 +196,17 @@ class BotVoiceClient:
             log.warning("停 LiveKit 输出失败", exc_info=True)
 
     def enable(self, outlet: str) -> tuple[bool, str]:
-        """按出口打开（飞书 /discordon /lkon），并持久化。返回 (ok, 给用户看的话)。
+        """按出口打开（飞书 /lkon），并持久化。返回 (ok, 给用户看的话)。
 
-        discord / livekit 会阻塞几秒等连上 —— 在事件循环里请包 `asyncio.to_thread`。
+        livekit 会阻塞几秒等连上 —— 在事件循环里请包 `asyncio.to_thread`。
+        （"zello" / "hls" / "discord" 2027-01-02 归档，当未知出口。）
         """
-        if outlet == "discord":
-            return _dvs().start_sidecar(self.bot_name)
         if outlet == "livekit":
             return _lko().start_sidecar(self.bot_name)
         raise ValueError(f"未知出口: {outlet}")
 
     def disable(self, outlet: str) -> tuple[bool, str]:
-        """按出口关闭（飞书 /discordoff /lkoff），并持久化。
-
-        discord 只断 Discord 连接，语音线程照跑，别的出口不受影响。
-        """
-        if outlet == "discord":
-            return _dvs().stop_sidecar(self.bot_name)
+        """按出口关闭（飞书 /lkoff），并持久化。语音线程照跑。"""
         if outlet == "livekit":
             return _lko().stop_sidecar(self.bot_name)
         raise ValueError(f"未知出口: {outlet}")
@@ -591,17 +569,16 @@ class BotVoiceClient:
     # ── 查询 ────────────────────────────────────────────────────────────
 
     def live_listeners(self) -> dict[str, bool]:
-        """有没有**真人**在流式听：{"discord", "livekit"}。
+        """有没有**真人**在流式听：{"livekit"}。
 
-        Discord 连着语音频道就算（人先在频道里，bot 才进去）；LiveKit 要真去数房间里
-        有没有非 agent 的参与者（`livekit_out.has_listener()`）。BotCore 判「要不要让通道发
-        播放控制卡片」用（`core/speech.heard_live`）。
+        LiveKit 要真去数房间里有没有非 agent 的参与者（`livekit_out.has_listener()`）。
+        BotCore 判「要不要让通道发播放控制卡片」用（`core/speech.heard_live`）。
+        （2027-01-02 前还有 "discord" 键，随 Discord 语音归档。）
         """
-        return {"discord": bool(_dvs().is_voice_connected()),
-                "livekit": bool(_lko().has_listener())}
+        return {"livekit": bool(_lko().has_listener())}
 
     def online(self) -> dict[str, bool]:
-        """各出口此刻在不在线：{"discord", "livekit"}。"""
+        """各出口此刻在不在线：{"livekit"}。"""
         return self._pb().outlets()
 
 

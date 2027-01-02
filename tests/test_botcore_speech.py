@@ -127,10 +127,9 @@ def test_pick_reply_speech_matches_old_three_branches():
 # ── 2. heard_live 由 BotCore 判，通道据此画控制卡片 ──────────────────────
 
 def test_heard_live_from_listeners_and_route():
-    cases = [("player", {"discord": False, "livekit": True}, True),
-             ("player", {"discord": True, "livekit": False}, True),
-             ("player", {"discord": False, "livekit": False}, False),
-             ("", {"discord": True, "livekit": True}, False)]
+    cases = [("player", {"livekit": True}, True),
+             ("player", {"livekit": False}, False),
+             ("", {"livekit": True}, False)]
     for route, ls, want in cases:
         async def go():
             core = _core()
@@ -397,9 +396,8 @@ def test_feishu_display_helpers_are_the_same_functions():
 
 def test_voice_client_live_listeners(monkeypatch):
     from closecrab.bot import voice_client as B
-    monkeypatch.setattr(B, "_dvs", lambda: type("D", (), {"is_voice_connected": staticmethod(lambda: True)}))
-    monkeypatch.setattr(B, "_lko", lambda: type("K", (), {"has_listener": staticmethod(lambda: False)}))
-    assert B.BotVoiceClient().live_listeners() == {"discord": True, "livekit": False}
+    monkeypatch.setattr(B, "_lko", lambda: type("K", (), {"has_listener": staticmethod(lambda: True)}))
+    assert B.BotVoiceClient().live_listeners() == {"livekit": True}
 
 
 if __name__ == "__main__":
