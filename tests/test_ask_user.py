@@ -82,7 +82,7 @@ def test_strip_helper():
 
 
 def test_voice_strip_uses_shared_helper():
-    from closecrab.voice.livekit_io import strip_voice_summary_and_file
+    from closecrab.ui.tags import strip_voice_summary_and_file
     out = strip_voice_summary_and_file(
         "要我继续吗？<voice-summary>[casually] 嗯</voice-summary><ask-user>继续吗</ask-user>")
     assert out == "要我继续吗？"

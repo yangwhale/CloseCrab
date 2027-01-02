@@ -344,7 +344,7 @@ Discord User ID 获取方式：开启开发者模式（设置 → 高级 → 开
 | 会话 | `/status` `/end` `/restart` `/stop` `/context` `/sessions` `/docs` |
 | 模型与推理档位 | `/model` `/low` `/medium` `/high` `/xhigh` `/think` `/mode` `/mcp` |
 | 上下文压缩 | `/cmp`（透传 Claude Code 的 compact） |
-| 语音 | `/voice` · `/lkon` `/lkoff` |
+| 语音 | `/lkon` `/lkoff` |
 
 > bot 菜单项的 `event_key` 填命令名即可（带不带 `/` 都行）。
 
@@ -862,7 +862,7 @@ python3 scripts/watch-task.py list|stop <name>
 
 ## 语音通道
 
-两条独立通道，可同时开（Zello PTT 对讲 ＋ HLS 直播、Discord 常驻语音频道 2027-01-02 归档，见 [`ARCHIVED.md`](ARCHIVED.md)）：
+两条独立通道，可同时开（Zello PTT 对讲 ＋ HLS 直播、Discord 常驻语音频道、LiveKit 浏览器 `/voice` 通话 2027-01-02 归档，见 [`ARCHIVED.md`](ARCHIVED.md)）：
 
 | 通道 | 触发 | 链路 |
 |---|---|---|
@@ -884,8 +884,6 @@ python3 scripts/watch-task.py list|stop <name>
 | 语音消息 | 平台给一个完整音频文件 | 不需要 | `speech/stt.py` |
 | App 按住说话 | LiveKit 字节流 `cc.voice` 传一整段 | 不需要（Silero 只判有没有人声） | `speech/stt.py` |
 
-`instant_ack.py` 在模型还在想的时候先出一声，避免对话空着 ——
-它单独成一个模块、不依赖 livekit，避免 import livekit_io 触发 silero 的主线程注册限制。
 
 > **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，`discord_voice_sidecar`（语音线程，文件名是历史遗留）在新系统上
 > import 不了，需要先装 `audioop-lts`。`tts_config.py` 刻意做成零重依赖，不受影响。
@@ -1515,7 +1513,6 @@ CloseCrab/
 │   │   ├── tts_config.py             # TTS 音色单一来源（零重依赖，3.13+ 也能 import）
 │   │   ├── gemini_tts.py             # Gemini TTS
 │   │   ├── gemini_stt.py / chirp_stt.py / funasr_stt.py
-│   │   └── livekit_io.py             # 浏览器 /voice 通话（agents SDK）
 │   └── utils/
 │       ├── config_store.py     # Firestore 配置加载
 │       ├── firestore_inbox.py  # Bot 间实时通信（on_snapshot）

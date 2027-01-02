@@ -83,7 +83,7 @@ def test_tag_extract_and_strip():
 
 
 def test_voice_strip_covers_ui_card():
-    from closecrab.voice.livekit_io import strip_voice_summary_and_file
+    from closecrab.ui.tags import strip_voice_summary_and_file
     assert strip_voice_summary_and_file("讲完了。<ui-card>{\"template\":\"lesson\"}</ui-card>") == "讲完了。"
 
 

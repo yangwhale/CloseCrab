@@ -709,6 +709,10 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 4. **`build_system_prompt(livekit_enabled=)` 作废参数**删不删：删就是改接口，调用方只有 main 和测试。
 5. **第 9 批（依赖倒置）要不要做、什么时候做**：不做的话，分层基线会长期留着约 20 对已知违规。
 6. **`voice/web/live2d-*`**：搬到 `assets/live2d/web/`，还是一起归档（Live2D 线上 Demo 在 CC Pages，不靠这两个文件）。
+7. **浏览器 `/voice` 的部署工具要不要跟着归档**（A3 之后，2027-01-02）：`scripts/config-manage.py set-livekit`、
+   `scripts/install-livekit.sh`（`frontend` / `agent` 组件）、`scripts/voice-healthcheck.sh`、`docs/voice-deploy-quickstart.md`、
+   `infra/livekit/frontend*`。代码那头已经没有读顶层 `livekit` 配置的了，装出来没人用；但 `install-livekit.sh` 的 `sfu` 组件
+   和 `infra/livekit/` 的 SFU 模板跟 App 的传输是同一套东西，要拆得分清哪些还要。这次没动。
 
 ---
 
@@ -725,7 +729,7 @@ python3 scripts/arch-deps.py check-imports tests scripts skills   # import 静�
 | 6 | 完成 | 95814b4（rename）、eca773c ＋ 分层基线 / CI 挡合并那个 commit | rename commit 后按 3.3.3 拆成 `channel` ＋ `protocol` / `publish`（模块级）＋ `voice_in` / `files_in` / `rpcs` / `diag`（mixin，`voice_in`、`diag` 也放各自的模块级常量和函数）；`LiveKitChannel` → `AppChannel`。mixin 体内只改了两个名字的写法：被多个文件用、又被测试打补丁的 `_publish_line`、`_app_sender_ok` 写成 `publish.X(...)`（一个补丁点）；其余方法体 AST 比对不变。测试按「补丁打在用这个名字的模块上」改：`voice_in` 用的 `_VOICE_ATTS_WAIT` / `_archive_app_voice` / `archive_voice_corpus` 等补在 `voice_in`。logger 仍是 `closecrab.channels.livekit`；Firestore 配置键 `channels.livekit` 不动 |
 | A1 Zello | 完成 | 本行所在提交（`archive(zello): ...`） | 删 `voice/zello_voice_sidecar.py`（1532 行）＋ 按 4.1 摘调用点。跟 4.1 的出入：`say` / `say_route` 的 `zello_fallback` 直接删参数（调用方全是传 False 或用默认）；`inject_synthetic_text` 默认 `""` 时合成 id 用 `injected-` 前缀（不留空前缀）；`tools/cc_api_live.py` 的 HLS 路由是另一个服务的，没动。sidecar 「TTS 出口」日志去掉 `zello=`。归档前核查：Firestore 全部 bot `channels.zello.enabled` 为 false / 没设、`hls_enabled` 无 true；本机 6 个 bot 近 7 天日志只有启动时「Zello sidecar 未配置」。长期分支 `archive/zello` ＋ tag `archive/zello-20270102` → `a64b940`（本地，待推） |
 | A2 Discord 语音 | 完成 | 本行所在提交（`archive(discord-voice): ...`） | sidecar **没拆**（第 8 批未做），就地删 Discord 部分约 3490 行（6026 → 2611），文件名和 logger 名照旧，模块 docstring 改成讲语音线程；共用部分只摘了 6 处 `_get_persistent_source()` 唤醒和两处入队闸门里的 `is_voice_connected()`（闸门只剩 `livekit_out.is_connected()`）。按 4.1 摘 playback 的 discord sink / `ensure_discord_playing`、`BotVoiceClient` 的 `maybe_start` / `enable`·`disable("discord")` / `live_listeners` 的 `"discord"`、`heard_live(discord_connected)`、host 的 `/discordon` `/discordoff`、`livekit_io` 的 Discord 回显。跟 4.1 的出入：`on_bot_speech` 里的 `set_broadcast_reply` 管的是浏览器 `/voice`（`_voice_io`）那条，不是 Discord，留给 A3；`set_feishu_bridge` 共用部分发飞书语音进度卡要用，留着；Discord 文字通道的 `/say` `/leave` 要 PyNaCl，一起归档；`voice-corpus-push.py` 还推飞书 / App 语料，留着。依赖：base.in / base.lock 去掉 PyNaCl、davey、dave.py（临时 venv ＋ `lock-deps.sh`；voice.lock / test.lock 重生成时只有日期和一处与本次无关的 pygments 漂移，没提交）。测试删 10 个 Discord 专用文件，其余按出口收缩改。归档前核查：Firestore 全部 bot `voice_sidecar` 为 false / 没设；本机近 7 天日志无 Discord 语音活动。长期分支 `archive/discord-voice` ＋ tag `archive/discord-voice-20270102` → `a64b940`（本地，待推） |
-| A3 网页通话 | 未开始 | | |
+| A3 网页通话 | 完成 | 本行所在提交（`archive(web-voice-call): ...`） | 删 `voice/livekit_io.py`（1452 行）、`voice/instant_ack.py`、`voice/web/index.html`；host 去掉 `livekit_config` / `_voice_io` 和起停两段，`on_bot_speech` 去掉 broadcast page，sidecar 去掉 `set_broadcast_reply`（它管的是这条路，不是 Discord）。跟 4.1 的出入：`strip_voice_summary_and_file` 挪到 `ui/tags.py` 而不是 `core/speech.py`（要调 `strip_ui_tags`，core → ui 是分层违规）；`/voice` 命令留一个只回提示的壳（删掉会落进「语音模式」开关）；部署脚本（`set-livekit`、`install-livekit.sh`、`voice-healthcheck.sh`）和 `infra/livekit/` 没动，记第八节。归档前核查：Firestore 没有一个 bot 开顶层 `livekit.enabled`；本机近 7 天日志无 `livekit_io`。tag `archive/web-voice-call-20270102` → `a64b940`（本地，待推） |
 | A4 数字人 | 未开始 | | |
 | 7 | 未开始 | | |
 | 8 | 未开始 | | |

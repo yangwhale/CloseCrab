@@ -71,6 +71,23 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 
 ---
 
+## 浏览器 `/voice` 语音通话（`livekit_io`）＋ 即时应答词库
+
+| 项 | 内容 |
+|---|---|
+| 是什么 | `closecrab/voice/livekit_io.py`（1452 行）：`LiveKitVoiceIO`，主通道在顶层 `livekit.enabled` 开着时起一个 LiveKit agents worker，飞书里发 `/voice` 拿一条链接、浏览器打开就是双向实时对话（Silero VAD → Chirp / Gemini STT → `CloseCrabLLM` 转给飞书 worker → Gemini TTS）；还有「broadcast page」收音机（文字 voice mode 的回复推一份到浏览器念）。`closecrab/voice/instant_ack.py`（114 行）：模型还在想时先应一声的词库。`closecrab/voice/web/index.html`（247 行）：自带的网页语音端 |
+| 为什么归档 | 所有 bot 的顶层 `livekit.enabled` 都没开（jarvis / hulk / jarvis-lab 的顶层 `livekit` 里只有一个 `stt_provider`）；本机近 7 天日志没有 `livekit_io` 的记录。2026-09 起房间 ＋ 网页前端那套就停了，`livekit_io` 当时留着只因为 Discord 语音的 AgentSession 复用 `CloseCrabLLM`，Discord 语音同日归档后再无调用方 |
+| tag | `archive/web-voice-call-20270102` → `a64b940`（只打 tag，不留长期分支） |
+| 移除提交 | main 上标题为 `archive(web-voice-call): ...` 的那个提交 |
+| 移除的文件 | `closecrab/voice/livekit_io.py`、`closecrab/voice/instant_ack.py`、`closecrab/voice/web/index.html` |
+| 改掉的调用点 | `channels/host/channel.py`：构造参数 `livekit_config`、`_voice_io`、启动时起 `LiveKitVoiceIO`（含 HMAC secret 回写 Firestore）和退出时收它；`main.py` 不再传 `livekit_config`（`livekit_enabled` 还算，只喂给 `build_system_prompt` 那个早作废的参数）；`channels/host/app_hooks.on_bot_speech` 里推 broadcast page 的两处；sidecar 的 `set_broadcast_reply` / `_broadcast_reply_in_flight`（`hint_allowed` 少一条「LiveKit broadcast 在播」）；`channels/host/commands.py` 的 `_handle_voice_command`。**`/voice` 命令保留，只回一句「浏览器语音通话已停用，语音请用 CloseCrab App」**：从命令表里删掉的话，`/voice` 会落进 `turn.py` 的「语音模式」开关判断、悄悄切语音模式 |
+| 挪走的 | `strip_voice_summary_and_file`（4 个 a2ui / ask_user / 表情测试在用）从 `livekit_io` 挪到 `closecrab/ui/tags.py`（没放 `core/speech.py`：它要调 `ui.tags.strip_ui_tags`，core 不能依赖 ui，分层检查会挡） |
+| 没动的 | `speech/chirp_stt.py`、`gemini_stt.py`、`gemini_tts.py`（agents SDK 的 STT / TTS 插件，脚本 `voice-corpus-push.py`、`local-stack-voicecheck.py` 还在用）；`bot/tool_voice_phrases.py`（BotCore 的工具提示在用）；`infra/livekit/`（SFU / Next.js 前端 / Gemini Live agent 的安装模板，SFU 还是 App 的传输）；`scripts/config-manage.py set-livekit`、`scripts/install-livekit.sh`、`scripts/voice-healthcheck.sh`、`docs/voice-deploy-quickstart.md`（写的是这套的部署，现在装出来没人用，要不要一起归档见 architecture.md 第八节）；依赖 `livekit-agents`、`livekit-plugins-silero`（`speech/stt.py` 用 Silero 判人声、上面几个插件和数字人还在用） |
+| 恢复时还要做 | 取回三个文件；`HostChannel` 接回 `livekit_config` 参数、启动 / 退出两段和 `_voice_io`，`main.py` 传回去；`on_bot_speech` 接回 broadcast page 两处和 `set_broadcast_reply` 举旗（**必须 try/finally**，漏落旗会把中间播报永久静音）；`/voice` 接回 `_handle_voice_command`；`livekit_io` 里 `strip_voice_summary_and_file` 改成从 `ui.tags` 导入。浏览器端还要把 `infra/livekit/` 的 SFU ＋ 前端装起来并 `config-manage.py set-livekit <bot> --enable` |
+| 依赖的配置 | Firestore `bots/{name}.livekit`（`enabled`、`url`、`api_key`、`frontend_url`、`hmac_secret`、`vertex_*`、`stt_provider`、`stt_phrase_boost`，**都没删**）；Secret Manager `livekit-api-secret` |
+
+---
+
 ## 直接删除（确定不用，不打 tag）
 
 | 删了什么 | 为什么 |

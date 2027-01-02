@@ -40,7 +40,7 @@ CloseCrab 把 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实�
 |---|---|
 | 💬 **平台（3+1，飞书为主）** | 飞书 / Lark（一等公民）· Discord · 钉钉 · `web`（自建 HTTP 入口，给只有网页没有 IM 的对外 bot） |
 | 🔄 **Runtime（5 个，热切换）** | Claude Code · OpenClaw · Kilo Code · Gemini CLI · DeepSeek Harness——任意 bot 15 秒切换 |
-| 🎙️ **语音（2 条通道）** | 语音消息 STT+TTS · LiveKit 浏览器通话 / 房间输出（App） |
+| 🎙️ **语音** | 语音消息 STT+TTS · LiveKit 房间输出（CloseCrab App 按住说话 / 语音常开） |
 | 🧠 **共享记忆** | MEMORY.md + 100+ topic 文件 + GCS 同步 + OpenClaw sqlite 向量索引 |
 | ⏰ **Timeline（定时 + 盯梢）** | `cron-tool` 到点叫醒 · `watch-task` 起小 agent 自己判断进度，SKIP/REPORT/DONE 三态 |
 | 🤝 **Bot 团队** | 多 bot 跨机器协作 · `#team-ops` 频道派活 · Firestore inbox 实时推送 |
@@ -64,7 +64,7 @@ CloseCrab 把 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实�
 | **核心** | `closecrab/bot/` | BotCore（`botcore.py` ＋ 按职责拆开的 mixin）：消息路由、per-user worker、Firestore 日志、急刹车 |
 | **Channels (4)** | `closecrab/channels/` | `host/`（主通道，所有 bot 共用的主处理流程，按职责拆成几个 mixin 文件；原名 `feishu.py`，旧名留了兼容壳）· `discord.py` · `dingtalk.py` · `web.py`（**不是平台适配器**，自建 aiohttp 请求–响应入口，出站文本走 `sanitize_outbound()`） |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
-| **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、若干哑出口）· `discord_voice_sidecar.py`（语音线程：TTS 分批合成、说话队列、重播；文件名是历史遗留，Discord 语音本身已归档）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `instant_ack.py` / `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/`（自带网页语音端 + Live2D） |
+| **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、若干哑出口）· `discord_voice_sidecar.py`（语音线程：TTS 分批合成、说话队列、重播；文件名是历史遗留，Discord 语音本身已归档）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py`  |
 | **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback 链 |
 | **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot 间实时消息（Firestore `on_snapshot`） |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | 单例 daemon 30s tick，定时任务与长跑盯梢共用一条时间线 |
@@ -140,13 +140,12 @@ python3 scripts/inbox-send.py bunny "在 B200 上跑 Llama 4 benchmark，写到 
 
 ## 语音 I/O
 
-几条独立的语音通道，可以同时开（Zello PTT 对讲、Discord 常驻语音频道 2027-01-02 归档，见 [`docs/ARCHIVED.md`](docs/ARCHIVED.md)）：
+几条独立的语音通道，可以同时开（Zello PTT 对讲、Discord 常驻语音频道、LiveKit 浏览器 `/voice` 通话 2027-01-02 归档，见 [`docs/ARCHIVED.md`](docs/ARCHIVED.md)）：
 
 | 通道 | 触发 | 链路 |
 |---|---|---|
 | **语音消息** | 用户在飞书 / Discord 发语音 | Channel 层 STT（Gemini→Chirp2→Whisper）→ BotCore → 回复 + TTS ogg 语音摘要 |
 | **LiveKit 房间输出** | `/lkon` | 往同名 LiveKit 房间推一路音频（只发不收），App 听的就是它 |
-| **LiveKit 浏览器通话** | `/voice` | bot 回一条链接，浏览器打开就是双向实时对话（Gemini Live + 每 bot 独立人格与音色） |
 
 ### 统一播放器 —— 一个时钟，一个位置，若干哑出口
 
@@ -175,7 +174,7 @@ python3 scripts/inbox-send.py bunny "在 B200 上跑 Llama 4 benchmark，写到 
 
 ### 装 LiveKit 语音栈
 
-`/voice` 那条浏览器通话链路由四个组件拼成，**可以分散在不同机器上**，所以安装脚本按组件装：
+LiveKit 语音栈由四个组件拼成，**可以分散在不同机器上**，所以安装脚本按组件装（原来服务浏览器 `/voice` 通话，那条 2027-01-02 归档；SFU 仍是 App 的传输）：
 
 | 组件 | 是什么 |
 |---|---|
@@ -450,7 +449,7 @@ scripts/boot-autostart.sh [--check]
 | 会话 | `/status` `/end` `/restart` `/stop` `/context` `/sessions` `/docs` |
 | 模型与推理档位 | `/model` `/low` `/medium` `/high` `/xhigh` `/think` `/mode` `/mcp` |
 | 上下文压缩 | `/cmp`（透传 Claude Code 的 compact） |
-| 语音 | `/voice`（LiveKit 浏览器通话）· `/lkon` `/lkoff`（LiveKit 房间输出） |
+| 语音 | `/lkon` `/lkoff`（LiveKit 房间输出） |
 
 #### Step 5 — Reaction 快捷指令（点赞语义）
 
@@ -562,7 +561,6 @@ python3 scripts/config-manage.py create mybot --channel web --web-port 8080
 | 文字消息 | ✅ | ✅ | ✅ |
 | 语音输入 STT | ✅ 语音消息 | ✅ 语音消息 | — |
 | 语音摘要 TTS（ogg） | ✅ | ✅ | — |
-| LiveKit 浏览器通话 | ✅ `/voice` | — | — |
 | 交互卡片 | ✅ animated card · streaming card · 卡片按钮回调 | edit + emoji | — |
 | 点赞 → 快捷指令 | ✅ 7 种 emoji 语义 | — | — |
 | 命令 | ✅ 25 个 | ✅ 7 个 slash command | — |

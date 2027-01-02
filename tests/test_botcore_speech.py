@@ -167,25 +167,6 @@ def test_feishu_control_card_only_when_heard_live(monkeypatch):
     assert f._voice_cards == {"f2": "card_9", "f3": "card_9"}
 
 
-def test_feishu_hint_goes_to_broadcast_page_only():
-    f = FakeFeishu()
-    said = []
-
-    class IO:
-        def has_active_session(self, uk):
-            return uk == "ou_chris"
-
-        async def say_to_user(self, uk, text, wait_for_playout=False):
-            said.append((uk, text, wait_for_playout))
-    f._voice_io = IO()
-
-    async def go():
-        await f.on_bot_speech("ou_chris", "我看看", fid="", msg=None)
-        await asyncio.sleep(0.01)
-    asyncio.run(go())
-    assert said == [("ou_chris", "我看看", False)]
-
-
 # ── 3. 中间播报 ────────────────────────────────────────────────────────
 
 def _turn_with_events(speech, events, vc):

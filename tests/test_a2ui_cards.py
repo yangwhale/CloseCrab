@@ -90,7 +90,7 @@ def test_tags_bad_json_and_stray():
 
 
 def test_voice_strip_covers_ui_tags():
-    from closecrab.voice.livekit_io import strip_voice_summary_and_file
+    from closecrab.ui.tags import strip_voice_summary_and_file
     out = strip_voice_summary_and_file("结论是第二个。<ask-form>{\"q\":\"念我就错了\"}</ask-form>")
     assert out == "结论是第二个。"
 

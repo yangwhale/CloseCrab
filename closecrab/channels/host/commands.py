@@ -109,7 +109,9 @@ class CommandsMixin:
             await self._handle_sessions_command(user_key, chat_id)
 
         elif cmd == "/voice":
-            await self._handle_voice_command(user_key, chat_id)
+            # 浏览器 /voice 通话 2027-01-02 归档（docs/ARCHIVED.md）。命令留着只回一句，
+            # 免得 `/voice` 落到下面「语音模式」开关那条判断里、悄悄把语音模式切了。
+            await self._async_send_text(chat_id, "浏览器语音通话已停用，语音请用 CloseCrab App。")
 
         elif cmd == "/cmp":
             import time as _time
@@ -237,37 +239,6 @@ class CommandsMixin:
                     "用法 `/mcp` 查 MCP 连接状态，"
                     "`/mcp reconnect <name>` 重连挂掉的 server（不重启不丢 session）。",
                 )
-
-    async def _handle_voice_command(self, user_key: str, chat_id: str):
-        """/voice 命令: 签 LiveKit JWT, 把加入链接发回飞书。
-
-        浏览器点击链接 -> 加入 room -> voice IO 起 AgentSession ->
-        STT/TTS 同步对话, 同时 transcript 和 result 推飞书 (内部双推)。
-        """
-        if self._voice_io is None:
-            await self._async_send_text(
-                chat_id,
-                "⚠️ Voice IO 未启用。请确认 Firestore 配置里 livekit.enabled=true。",
-            )
-            return
-
-        try:
-            # URL 由 voice_io 一家拼 —— 这里以前自己拼了一份
-            # `?bot=X&openId=Y`，跟现役前端只认 `?room=` 的契约对不上，
-            # 结果是每次都进随机房间、接电话的是默认人格，而且不报错。
-            # 两处各拼一份 URL 就迟早漂到这个下场，所以只留一个出口。
-            url = self._voice_io.make_join_url()
-        except Exception as e:
-            log.error(f"build voice url failed: {e}", exc_info=True)
-            await self._async_send_text(chat_id, f"⚠️ 生成 voice 链接失败: {e}")
-            return
-
-        text = (
-            f"🎤 点这里加入语音通话:\n{url}\n\n"
-            "进去后允许麦克风, 直接说话即可。挂断浏览器 tab 关掉即可。"
-        )
-        await self._async_send_text(chat_id, text)
-        log.info(f"/voice command: sent join URL to {user_key}")
 
     async def _handle_switch_session(self, user_key: str, target_sid: str):
         """处理卡片回调中的 session 切换。"""

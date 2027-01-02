@@ -222,7 +222,7 @@ def test_botcore_dispatch_react_strips_and_calls_channels():
 
 
 def test_all_exits_strip_tag():
-    from closecrab.voice.livekit_io import strip_voice_summary_and_file
+    from closecrab.ui.tags import strip_voice_summary_and_file
     assert strip_voice_summary_and_file('念这句<react emoji="❤️"/>') == "念这句"
     src = source_of("closecrab.bot")  # BotCore 拆成 mixin，整个包一起查
     assert "result = self.dispatch_react(result, msg)" in src           # 主出口

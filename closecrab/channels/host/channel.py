@@ -50,7 +50,6 @@ from ...speech.stt import STTEngine
 
 if TYPE_CHECKING:
     from ...bot.botcore import BotCore
-    from ...voice.livekit_io import LiveKitVoiceIO
 
 from .tasks import (
     _LogBuffer, _TaskState,
@@ -115,7 +114,6 @@ class HostChannel(
         state_dir: str | None = None,
         domain=None,
         allow_all: bool = False,
-        livekit_config: dict | None = None,
         feishu_link: bool = True,
         config_section: str = "feishu",
     ):
@@ -145,12 +143,6 @@ class HostChannel(
             log.warning("host: allow_all=true — accepting messages from ANY open_id")
         elif not self._allowed_open_ids:
             log.warning("host: allowlist is empty — all users will be rejected")
-
-        # voice IO 实例引用 (run() 时如果 livekit_config 启用, 实例化并 await start)
-        # 注: voice 不做异步双推 — bg callback 只发飞书,
-        # voice 同步对话内闭环走 LLM stream,简化为单一推送路径
-        self._voice_io: "LiveKitVoiceIO | None" = None
-        self._livekit_config = livekit_config or {}
 
         # user_key -> 最后活跃的 chat_id
         # 从磁盘加载持久化的 user_chats
@@ -369,44 +361,6 @@ class HostChannel(
         inbox_cfg = {"project": self._inbox._project, "database": self._inbox._database} if self._inbox else {}
         self._heartbeat_task = asyncio.ensure_future(heartbeat_loop(self._bot_name, inbox_cfg.get("project"), inbox_cfg.get("database")), loop=loop)
 
-        # 启动 Voice IO (LiveKit Worker, 如果配置启用)
-        if self._livekit_config.get("enabled"):
-            try:
-                from ...voice.livekit_io import LiveKitVoiceIO
-                # api_secret 只在 Secret Manager；读不到抛 SecretUnavailable，落到下面的 except。
-                from ...infra.secrets import livekit_api_secret
-                self._voice_io = LiveKitVoiceIO(
-                    feishu_channel=self,
-                    bot_name=self._bot_name,
-                    lk_url=self._livekit_config["url"],
-                    lk_api_key=self._livekit_config["api_key"],
-                    lk_api_secret=livekit_api_secret(),
-                    frontend_url=self._livekit_config["frontend_url"],
-                    hmac_secret=self._livekit_config.get("hmac_secret"),
-                    vertex_project=self._livekit_config.get("vertex_project"),
-                    vertex_location=self._livekit_config.get("vertex_location", "global"),
-                    stt_provider=self._livekit_config.get("stt_provider"),
-                    stt_phrase_boost=bool(self._livekit_config.get("stt_phrase_boost", False)),
-                )
-                loop.run_until_complete(self._voice_io.start())
-                # 如果 secret 是新生成的, 回写 Firestore 持久化, 重启后复用
-                if self._voice_io.hmac_secret_was_generated:
-                    try:
-                        from google.cloud import firestore as _fs
-                        from ...constants import FIRESTORE_PROJECT, FIRESTORE_DATABASE
-                        db = _fs.Client(project=FIRESTORE_PROJECT, database=FIRESTORE_DATABASE)
-                        db.collection("bots").document(self._bot_name).set(
-                            {"livekit": {"hmac_secret": self._voice_io.hmac_secret}},
-                            merge=True,
-                        )
-                        log.info("Generated new HMAC secret and persisted to Firestore")
-                    except Exception as e:
-                        log.warning(f"Failed to persist HMAC secret to Firestore: {e}")
-                log.info("LiveKit Voice IO started")
-            except Exception as e:
-                log.error(f"Failed to start Voice IO (continuing without): {e}", exc_info=True)
-                self._voice_io = None
-
         # 启动 WebSocket（在后台线程中运行，因为 start() 会阻塞）
         # event loop 必须在主线程跑，否则 run_coroutine_threadsafe 的任务无法执行
         try:
@@ -434,18 +388,6 @@ class HostChannel(
                 log.info("Restart requested")
                 self._restart_requested = True
         finally:
-            # Voice IO 先收: 它的 server_task 跑在这个 loop 上,
-            # loop 关之前必须把它 await 干净, 不然 livekit-server 那边
-            # worker 状态会残留, 正在通话的用户也会突然没回应。
-            if self._voice_io is not None:
-                try:
-                    loop.run_until_complete(
-                        asyncio.wait_for(self._voice_io.stop(), timeout=5.0)
-                    )
-                except asyncio.TimeoutError:
-                    log.warning("Voice IO stop timeout, forcing shutdown")
-                except Exception as e:
-                    log.warning(f"Voice IO stop failed: {e}")
             if hasattr(self, "_heartbeat_task") and not self._heartbeat_task.done():
                 self._heartbeat_task.cancel()
             loop.run_until_complete(self._core.shutdown())

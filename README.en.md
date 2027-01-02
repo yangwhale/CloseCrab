@@ -26,7 +26,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 |---|---|
 | 💬 **Platforms (3+1, Lark-first)** | Lark / Feishu (primary) · Discord · DingTalk · `web` (self-hosted HTTP entrance, for outward-facing bots that have a web page but no IM) |
 | 🔄 **Runtimes (5, hot-swap)** | Claude Code · OpenClaw · Kilo Code · Gemini CLI · DeepSeek Harness — switch any bot in 15 seconds |
-| 🎙️ **Voice (2 lanes)** | Voice-message STT + TTS reply · LiveKit browser call / room output (App) |
+| 🎙️ **Voice** | Voice-message STT + TTS reply · LiveKit room output (CloseCrab App push-to-talk / always-on voice) |
 | 🧠 **Shared memory** | MEMORY.md + 100+ topic files + GCS sync + OpenClaw sqlite vector index |
 | ⏰ **Timeline (schedule + watch)** | `cron-tool` wakes a bot at a set time · `watch-task` spawns a small agent that judges progress itself, three-state SKIP / REPORT / DONE |
 | 🤝 **Bot teams** | Cross-machine collaboration via `#team-ops` channel + real-time Firestore inbox |
@@ -51,7 +51,7 @@ CloseCrab wraps the world's best AI agent CLIs into multi-platform chat bots. It
 | **Core** | `closecrab/bot/` | BotCore (`botcore.py` plus one mixin per concern): message routing, per-user worker, Firestore logs, emergency stop |
 | **Channels (4)** | `closecrab/channels/` | `host/` (the host channel — the main pipeline every bot shares, split into one mixin file per concern; formerly `feishu.py`, which remains as a compatibility shim) · `discord.py` · `dingtalk.py` · `web.py` (**not a platform adapter** — a self-hosted aiohttp request/response entrance; outbound text goes through `sanitize_outbound()`) |
 | **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
-| **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, dumb sinks) · `discord_voice_sidecar.py` (the voice thread: TTS batching and synthesis, speak queue, replay; the filename is historical — Discord voice itself is archived) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `instant_ack.py` / `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py` · `livekit_io.py` · `web/` (built-in web voice client + Live2D) |
+| **Voice** | `closecrab/voice/` | `player.py` + `playback.py` (**unified player**: one clock, one position, dumb sinks) · `discord_voice_sidecar.py` (the voice thread: TTS batching and synthesis, speak queue, replay; the filename is historical — Discord voice itself is archived) · `livekit_out.py` (the always-on mouth in the room — publishes only, receives nothing) · `tool_voice_phrases.py` (say something before starting work) · `chirp_phrases.py` (~450 STT hotwords, Speech v2 adaptation) · `tts_config.py` (single source of truth for voices) · `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py`  |
 | **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback chain |
 | **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot-to-bot real-time messaging (Firestore `on_snapshot`) |
 | **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | Single-instance daemon on a 30 s tick; scheduled jobs and long-run watchers share one timeline |
@@ -125,13 +125,12 @@ python3 scripts/inbox-send.py bunny "Run Llama 4 benchmark on B200, write the re
 
 ## Voice I/O
 
-Independent voice lanes; they can all be on at once (Zello PTT and the Discord voice channel were archived on 2027-01-02, see [`docs/ARCHIVED.md`](docs/ARCHIVED.md)):
+Independent voice lanes; they can all be on at once (Zello PTT, the Discord voice channel and the LiveKit browser `/voice` call were archived on 2027-01-02, see [`docs/ARCHIVED.md`](docs/ARCHIVED.md)):
 
 | Lane | Trigger | Pipeline |
 |---|---|---|
 | **Voice message** | User sends a voice message in Lark / Discord | Channel-layer STT (Gemini→Chirp2→Whisper) → BotCore → bot reply + TTS ogg voice summary |
 | **LiveKit room output** | `/lkon` | Pushes one audio lane into the same-named LiveKit room (publish-only, receives nothing); this is what the App listens to |
-| **LiveKit browser call** | `/voice` | Bot replies with a link; opening it in a browser is a bidirectional real-time conversation (Gemini Live + a per-bot persona and voice) |
 
 ### The unified player — one clock, one position, dumb sinks
 
@@ -153,7 +152,7 @@ Live and replay collapsed into the same path too: while TTS is still generating,
 
 ### Installing the LiveKit voice stack
 
-The `/voice` browser-call path is four components, and they **can live on different machines**, so the installer installs per component:
+The LiveKit voice stack is four components, and they **can live on different machines**, so the installer installs per component (it used to serve the browser `/voice` call, archived on 2027-01-02; the SFU is still the App's transport):
 
 | Component | What it is |
 |---|---|
@@ -411,7 +410,7 @@ Go to **Permissions & Scopes** and request these scopes:
 
 #### Step 4 — Bot Menu Configuration (= Slash Commands)
 
-Go to **Bot Capabilities → Custom Menu** and add these 8 menu items. The `event_key` can be the command name with or without `/` (bot will normalize):
+Go to **Bot Capabilities → Custom Menu** and add these 7 menu items. The `event_key` can be the command name with or without `/` (bot will normalize):
 
 | Display Name | event_key | Purpose |
 |---|---|---|
@@ -422,7 +421,6 @@ Go to **Bot Capabilities → Custom Menu** and add these 8 menu items. The `even
 | 📋 Sessions | `sessions` | Show session list card with dropdown switcher |
 | 📈 Context | `context` | Show current context window usage |
 | 📚 Docs | `docs` | Show CloseCrab documentation link inside Lark |
-| 🎙️ Voice | `voice` | Launch LiveKit browser call (requires voice infra installed) |
 
 > User clicks menu → Lark sends `application.bot.menu_v6` → bot maps `event_key` to `/restart`-style command and executes.
 
@@ -544,11 +542,10 @@ Three differences to remember before changing it:
 | Text messaging | ✅ | ✅ | ✅ |
 | Voice input (STT) | ✅ voice message | ✅ voice message | — |
 | Voice summary (TTS) | ✅ | ✅ | — |
-| LiveKit browser call | ✅ `/voice` | — | — |
 | Interactive cards | ✅ animated card · streaming card · button callbacks | edit + emoji | — |
 | Reaction → shortcut | ✅ 7 emoji semantics | — | — |
 | Commands | ✅ 25 | ✅ 7 slash commands | — |
-| Bot menu | ✅ 8 menu items | — | — |
+| Bot menu | ✅ 7 menu items | — | — |
 | Message quoting | ✅ | ✅ | — |
 | Connection type | WebSocket (lark_ws long connection) | Discord Gateway | Stream |
 

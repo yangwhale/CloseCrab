@@ -309,6 +309,8 @@ def main():
         log.info(f"Archived {len(data)} active sessions")
     _channel_file.write_text(channel_type)
 
+    # 顶层 `livekit` 配置原来给浏览器 /voice 通话（2027-01-02 归档）；现在只剩喂给
+    # build_system_prompt 那个早就作废的 `livekit_enabled` 参数（删不删见 architecture.md 第八节）。
     livekit_cfg = cfg.get("livekit") or {}
     livekit_enabled = bool(livekit_cfg.get("enabled")) and channel_type in ("feishu", "lark")
     worker_type = cfg.get("worker_type", "claude")
@@ -445,7 +447,6 @@ def main():
             inbox_config=cfg.get("inbox"),
             state_dir=cfg["state_dir"],
             domain=domain,
-            livekit_config=livekit_cfg if livekit_enabled else None,
             feishu_link=_parse_feishu_link(cfg.get("feishu_link")),
             # lark 沿用旧行为：回写落在 channels.feishu
             config_section=cfg.get("host_section") or "feishu",

@@ -83,14 +83,12 @@ class AppHooksMixin:
 
         原来 `_send_voice_summary` 里「念」之后的那半段，一个字没改：
           - 正式回复（fid 非空）：**有人真在听**才发暂停/继续/重播控制卡片（控制的是服务器侧
-            那个统一播放器，Discord 和 LiveKit 的听众都归它管），再推一份给 LiveKit broadcast page；
-          - 中间播报（fid 空）：只推 broadcast page（不等）。
+            那个统一播放器）；
+          - 中间播报（fid 空）：什么都不做。
+        （2027-01-02 前两种都还往浏览器 /voice 的 broadcast page 推一份，随浏览器语音通话归档。）
         发到哪个聊天：这一轮消息自己的 chat（群里派活就回群里），没有就主人的私聊。
         """
         if not fid:
-            # 路径 B: LiveKit broadcast（AgentSession 自己那条 FIFO 队列）
-            if self._voice_io is not None and self._voice_io.has_active_session(user_key):
-                asyncio.create_task(self._voice_io.say_to_user(user_key, text))
             return
         chat_id = ""
         if msg is not None and msg.channel_type == "feishu":
@@ -98,7 +96,7 @@ class AppHooksMixin:
         chat_id = chat_id or self._owner_chat(user_key)
         if not chat_id:
             return
-        # 反查 open_id (供控制卡片签名 + LiveKit 推送复用)
+        # 反查 open_id (供控制卡片签名)
         open_id = next(
             (oid for oid, cid in self._user_chats.items() if cid == chat_id), None
         )
@@ -113,31 +111,6 @@ class AppHooksMixin:
                     )
             except Exception:
                 log.exception("发送语音控制卡片失败")
-
-        # ── LiveKit broadcast (浏览器收音机, 开着 /broadcast page 才推) ──
-        # 串行: 把最终回复推到 broadcast 并等播完 (drain opener + tool hints + 这条)。
-        # AgentSession 是 FIFO 队列, await 最后一句的 wait_for_playout 就意味着前面
-        # 排队的 hint 都已播完。没开 broadcast 时 say_to_user 立刻 return False。
-        if self._voice_io is not None and text and text.strip():
-            if open_id and self._voice_io.has_active_session(open_id):
-                # ⚠️ **播之前先举旗。** 这条路（AgentSession.say）跟统一播放器
-                #    是两条互不知情的队列，而中间播报的闸门原来只看播放器那条 ——
-                #    于是「最终回复正在这儿播」对闸门是不可见的，
-                #    步骤提示照样挤进来。2026-09-22 的真因就是这个。
-                #
-                # ⚠️ `try/finally` 不能省：漏掉落旗会把中间播报**永久静音**，
-                #    而那是个没有任何报错的静默故障。
-                try:
-                    from ...voice.discord_voice_sidecar import set_broadcast_reply
-                    set_broadcast_reply(True)
-                except Exception:
-                    log.debug("语音模块不可用，不设 LiveKit 正式回复旗标", exc_info=True)
-                    set_broadcast_reply = None  # type: ignore[assignment]
-                try:
-                    await self._voice_io.say_to_user(open_id, text, wait_for_playout=True)
-                finally:
-                    if set_broadcast_reply is not None:
-                        set_broadcast_reply(False)
 
     async def host_turn(self, msg: UnifiedMessage) -> bool:
         """把 App 进来的这条当成主人在私聊里发的一条，走飞书自己的整条处理路径。

@@ -146,7 +146,7 @@ def _parse_voice_bundle(attrs) -> tuple[list, str]:  # noqa: ANN001
 #
 # ⚠️ 12-22 20:44 起词库那句不念了（Chris：理解复述 `_say_understand_ack` 更准、两句重叠），下面只剩没人声 / 没听清提示。
 # App（iOS）外接麦模式开着时，`cc.voice` 字节流 attributes 带 `cc.extmic` = `1`。服务端判出有人声（Silero，转写之前）原来就
-# 立刻从 `instant_ack` 词库挑一句念出去 —— 走统一播放器的**中间提示**那一档（不带 fid）：正式回复在播 / 在排队
+# 立刻从 `instant_ack` 词库（2027-01-02 随浏览器 /voice 通话归档）挑一句念出去 —— 走统一播放器的**中间提示**那一档（不带 fid）：正式回复在播 / 在排队
 # 时直接丢；排在队里还没念的会被随后入队的正式回复清掉（`_flush_hints_from_queue`）。没人声念 `_VOICE_NO_VOICE_SPOKEN`
 # （同一档，17:11 起）；转写失败念 `_VOICE_FAIL_SPOKEN`（不分模式）。
 # 不带这个键 ⇒ 跟原来逐字一样；老服务端不认这个键 ⇒ 忽略，不影响。

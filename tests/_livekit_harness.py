@@ -36,7 +36,6 @@ class FakeFeishu(HostChannel):
         self.spoken = []      # _send_voice_summary 的 (chat_id, text)（第 3 步起飞书不再念，应一直为空）
         self.speech = []      # on_bot_speech 收到的 (user_key, text, fid, heard_live)
         self.order = []
-        self._voice_io = None
         self._voice_cards = {}
 
     async def send_message(self, target, text):

@@ -147,11 +147,6 @@ def test_nobody_emits_it():
               [l for l in rec_lines if "whispers" in l])
         check("清单里留了一句明确的「不要用」", "不要用 `[whispers]`" in seg)
 
-    lsrc = source_of("closecrab.voice.livekit_io")
-    check("⭐ 广播开场白里没有硬编码的 [whispers]",
-          "[whispers]" not in lsrc,
-          [l for l in lsrc.split("\n") if "[whispers]" in l])
-
     check("⭐ Qwen3 指令表里那条「音量: 较小」已删",
           not re.search(r'^\s*"whispers":', dsrc, re.M),
           "留着就是个把音量调小的陷阱")

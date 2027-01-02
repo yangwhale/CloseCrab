@@ -106,3 +106,19 @@ def split_at(text: str, spans: list) -> list:
 def strip_ui_tags(text: str) -> str:
     """只剥不取（voice 兜底、开场白）。"""
     return extract_ui_tags(text).text
+
+
+def strip_voice_summary_and_file(text: str) -> str:
+    """剥掉 <voice-summary> 和 <voice-file> 标签（飞书才用，voice 别念），
+    以及举手标记 <ask-user…>、卡片标签 <ask-form> / <confirm-action>（BotCore 已统一剥过，这里兜底，
+    正则只有 core/ask_user 和本文件各一份）、send-file / react 标签。
+
+    原来在 `voice/livekit_io.py`（浏览器 /voice 通话），2027-01-02 那个模块归档前挪到这里（放 ui 不放
+    core/speech：要调本文件的 `strip_ui_tags`，core 不能依赖 ui）。处理逻辑没改。"""
+    from ..core.ask_user import strip_ask_user
+    from ..core.send_file import strip as _strip_send_file
+    from ..core.reactions import strip as _strip_react
+    text = strip_ui_tags(text)
+    text = re.sub(r"<voice-summary>.*?</voice-summary>", "", text, flags=re.DOTALL)
+    text = re.sub(r"<voice-file>.*?</voice-file>", "", text)
+    return _strip_react(_strip_send_file(strip_ask_user(text))).strip()

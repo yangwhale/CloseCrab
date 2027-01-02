@@ -7,15 +7,14 @@
 > **历史（2026-09-13 前）**：曾经并存过第二套 —— bot 进程内
 > `closecrab/voice/livekit_io.py` 的 STT→LLM→TTS 三段式，按 agent 名
 > `closecrab-voice-{bot}` **显式派发**，链接带 `?bot=&openId=&sig=` HMAC 签名。
-> 那套已停用。`livekit_io.py` 本身仍然承重（Discord 语音**接收**依赖它的 agents SDK），
-> 别按文件名误删；里面的 `make_voice_sig()` 也留着，因为 secret 还在 Firestore 里，
-> 删函数会让那份配置变成孤儿。
+> 那套已停用，`livekit_io.py` 2027-01-02 连同 Discord 语音一起归档（见 `docs/ARCHIVED.md`）；
+> Firestore 里 `bots/*.livekit.hmac_secret` 那份配置留着，没人读。
 >
 > 它是怎么坏的值得记一笔：`/voice` 发老参数、前端只认 `?room=`，
 > **三个进程谁都不报错** —— 缺 room 就退回随机房间名，agent 那边
 > `_SAFE_ROOM` 正则不匹配就落到默认人格。于是不管从哪个 bot 点进去，
 > 接电话的都是同一个默认助手，而三边日志全是绿的。
-> ⇒ **URL 只能有一个拼装者。** 现在归 `livekit_io.make_join_url()` 独家所有。
+> ⇒ **URL 只能有一个拼装者。** 当时归 `livekit_io.make_join_url()` 独家所有（已归档）。
 
 > **生产上的 SFU 和 App 签票服务不走这里**（2026-12-30 起）：它们在 LiveKit 专机上，由
 > [`infra/lk-hk/install.sh`](../lk-hk/install.sh) 在**那台机器本机**装。密钥启动时由本机服务账号从
