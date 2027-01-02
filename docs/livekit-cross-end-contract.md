@@ -14,6 +14,30 @@
 相关仓库：服务端 `closecrab/voice/livekit_out.py`（房间连接、bot → App）、`closecrab/channels/app/`（App → bot）；
 语音助手 agent（独立仓库）；客户端 `agent-starter-swift`。
 
+## 0. 版本与正本（2027-01-02 起，先读这一节）
+
+**契约版本：`1.0`** ｜ 机器可读正本：[`contracts/app-livekit.v1.json`](../contracts/app-livekit.v1.json) ｜ 文末「接口总表」由它生成。
+
+- **唯一正本是那份 JSON**：每个接口的名字、方向、字段类型、必填 / 可缺、引入版本、caps、废弃标记都在里面。
+  本文其余部分是**说明**（为什么这样设计、时序、坑），跟正本说法冲突时以正本为准，并当场把说明改对。
+- **两端各自对拍**：服务端 `tests/test_app_contract.py` 静态扫描代码里实际注册的 RPC、发出的属性 / 数据消息 / 流，
+  跟正本逐项比，**代码有正本没有、正本有代码没有都失败**；App 端照 [`docs/app-contract-swift.md`](app-contract-swift.md) 读同一份 JSON 做对拍。
+- **服务端宣告版本**：参与者属性 `cc.contract_version`（字符串，如 `"1.0"`），跟 `cc.caps` / `cc.boot` 同一次写。
+  缺这个键 ＝ 契约化之前的老服务端；老 App 不认这个键，照旧工作。
+
+**版本策略**（`MAJOR.MINOR`，文件名只带大版本：`app-livekit.v1.json`）：
+
+| 改动 | 版本 | 例子 |
+|---|---|---|
+| 加字段（可缺）、加接口、已有枚举加取值、加 caps | **小版本** +1（1.0 → 1.1） | `cc.playback.skip` 加 `scope`；`cc.caps` 加 `live_stage` |
+| 删接口 / 删字段、改名、改类型、可缺变必填、改语义、收窄取值 | **大版本** +1（1.x → 2.0），新开 `app-livekit.v2.json` | 把 `cc.playback.seek` 的 `delta` 删掉 |
+| 废弃 | 小版本里先给条目（或字段）加 `deprecated {since, remove_in, replacement, note}`，至少保留一个小版本、两端都切走，才能在下一个大版本删 | 签票旧签法 `shared_hmac`（见正本 `http_auth`） |
+
+- **客户端必须忽略不认识的字段和枚举取值**（这是「加 ＝ 小版本」成立的前提）；新能力靠 `cc.caps` 探测，不靠比版本号。
+- 改接口的顺序：**先改 JSON（升版本号、写 `since` / `added`）→ 跑 `python3 scripts/contract-doc.py` 更新总表 → 改代码**，
+  同时改 `closecrab/channels/app/protocol.py` 的 `CONTRACT_VERSION`。测试会拦住漏掉的任何一步。
+- 条目上的 `since` 是契约版本，`added` 是实际上线日期；v1.0 把契约化之前已经上线的接口一次收了进来，所以它们的 `since` 都是 `1.0`。
+
 ---
 
 ## 1. RPC（要回执的**动作**）
@@ -21,6 +45,10 @@
 注册在 **`<房间名>-speaker`** 这个参与者上
 （identity 由 `f"{bot_name}-speaker"` 拼出，房间名 ＝ bot 名）。
 全部返回 JSON `{"ok": bool, ...}`。
+
+> ⚠️ **`cc.playback.*` 的 `error` 是中文人话，不是机器码**（2027-01-02 对拍时补记）：入参不对时回 `{ok:false, error:"sec 超出范围"}`、
+> `"scope 只能是 turn 或 section"`、`"queue 必须是最多 16 个非空 fid 的数组"`、`"没有可重播的段"`、`"语音栈没起"` 这类句子（`livekit_out.register_playback_rpcs`），
+> 执行层判「现在做不了」时只回 `{ok:false}`。App 只看 `ok`，别按 `error` 分支。别的 RPC 的 `error` 才是下表列的机器码。
 
 | 方法 | 入参 | 返回 | 客户端 |
 |---|---|---|---|
@@ -31,7 +59,7 @@
 | `cc.playback.replay` | `{fid?, queue?}` 不传 `fid` ＝当前段。**2026-12-15 起改服务端播放状态**：这段排到播放队列最前面、当前段让路，房间里每台设备一起放（见 `docs/voice-playback-state.md`）；是当前段就倒回 0 秒。服务端重播缓存（7 天）没了 → `ok:false`。**`queue`（2027-01-01 加，Live Lecture Stage）**：可选后续段 fid 数组（≤16），紧跟在 `fid` 后顺序入队实现历史回合多端/锁屏连续回播（若首项 `fid` 或中间项已过期/缺失，自动跳过坏项续播下一个有效段，全部不可用才回 `ok:false`；连播中按 `skip` 跳至队内下一段，`cc.playback.stop` 只停当前段、暂不提供停整队接口，暂停整队用 `cc.playback.pause`；老服务端忽略） | `{ok}` | ✅（`queue` ⏳ App 待接） |
 | `cc.playback.seek` | `{delta}` **比例** −1…1；或 `{sec}` 秒数（**2026-12-15 加**，±3600 以内，新 App 用） | `{ok}` | ✅ |
 | `cc.playback.state` | `{}`（**2026-12-15 加**）。拉一次服务端播放状态；调过的 App 记为「认服务端状态」（`choose_mode` 才敢让多台各自本地放）。也是校时样本：回包 `now` 当成落在发出 / 收到的中点 | `{ok, state, now}`，`state` 同数据包 `cc.playback.state` | ✅（`CCPlaySyncDriver`）|
-| `cc.playback.progress` | — | `{ok, active, paused, played?, total?, fid?, queued}`（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；12-21 起 App 的 ⏭ **不再**据此置灰，有当前段就能按） | ✅ |
+| `cc.playback.progress` | — | `{ok, active, paused?, played?, total?, fid?, queued}`（**没有当前段时只回 `{ok:true, active:false, queued}`**，`paused` 也不带 —— 2027-01-02 对拍时补记）（`queued` ＝ 排在当前段后面还没轮到的正式回复段数，12-14 22:49 加；12-21 起 App 的 ⏭ **不再**据此置灰，有当前段就能按） | ✅ |
 | `cc.history` | `{since_seq?, limit?}`；或 `{mode:"latest", limit?, before_oseq?, before_id?}`（`pipeline2`，按 `oseq` 从新往旧翻页） | `{ok, lines[], more, last_seq, head_seq}`；latest：`{ok, lines[]（页内升序）, more, head_seq, oldest_oseq?, oldest_id?}`，下一页带 `before_oseq=oldest_oseq, before_id=oldest_id`，翻完从 `head_seq` 起 `since_seq` 增量。行多出 `oseq` / `trev` / `rrev` / `state?`（见 §5） | ✅（`CCChatSync`，2026-12-10）；latest 待新 App |
 | `cc.line.cancel` | `{id}`（行 id，`cca-` / `ccv-`） | `{ok:true, status:"cancelled"\|"running"\|"done"\|"unknown"}` / `{ok:false, error:"bad_request"}` | ✅ App 取消一条还在排队的消息（12-17 加，`core/app_queue`）。cancelled ＝ 摘掉、**不交给 bot**，影子状态 `cancelled` 并推 `cc.line.state`；running ＝ 正在处理（App 提示长按「处理中」卡片停）；done ＝ 已处理完；unknown ＝ 这个进程没收过（太老 / 重启过）。取消和「拿到锁开跑」在同一把锁里判，不会两头都成 |
 | `cc.line.resubmit` | `{id}`（已取消的那条，`cca-` / `ccv-`） | `{ok:true, status:"resubmitted"\|"queued"\|"running"\|"done"\|"unknown"}` / `{ok:false, error:"bad_request"\|"not_ready"}` | ✅ App「已取消 · 重发」（12-17 加，`core/app_queue.requeue`）。服务端记着最近 200 条怎么交给 bot，原样**用同一个编号**再交一遍（行位置不变），影子状态改回 `received` 并推 `cc.line.state`，之后照常 queued / submitted；unknown ＝ 进程重启过或太老，App 提示重新发。caps `resubmit` 有才出入口 |
@@ -47,7 +75,7 @@
 | `cc.turn.step.detail` | `{log, n, r?, off?}` | `{ok, log, n, line, src, full, has_out, cmd_len, out_len, off, next, more, cmd_part, out_part}` ＋ 可选 `tool` / `pending` / `lines` / `omitted` / `err` / `note`；找不到 `error:"not_found"`；`n` 越界 `"bad_index"`；那一行不是工具调用 / 结果 `"not_tool"`；没给 log 或 n `"bad_request"` | ✅（步骤页点一行展开，2026-12-15）|
 | `cc.post` | `{cid, text?, atts:[att id…], quote?}`（atts ≤ 9，text ≤ 2000 字；text / atts 两样至少有一样；`quote` 见 **§5d**，2026-12-15 加，不合法只忽略引用、正文照发） | `{ok:true, id:"cca-<cid>", oseq, trev, ts, state}`（`oseq` / `trev` / `ts` / `state` 2026-12-16 晚加，`pipeline2`；老 App 只读 ok / id）；附件没到齐 `{ok:false, error:"missing", ids:[…]}`；`error:"too_many"` / `"not_ready"`（bot 主通道没就绪）/ `"bad_request"`（参数不对、不是 App 调的） | ✅（App 附件第一期，2026-12-14；带引用的纯文字也走它，App 引用第一期 2026-12-15）|
 | `cc.file.get` | `{id, variant:"thumb"\|"full"}` | `{ok:true, id, variant, mime, bytes}`；过期 / 没有 `{ok:false, id, variant, error:"expired"}`；参数不对、文件要缩略图 `error:"bad_request"` | ✅（App 附件第一期，2026-12-14）|
-| `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}}`（整份状态）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
+| `cc.react` | `{v:1, id, emoji, on}`（**2026-12-16 加**，App 表情回应第一期，见 **§5e**）。`id` ＝ bot 那一行的段 id（影子里 side=bot），`emoji` 在白名单里（常用 7 个 ＋ 更多 12 个，`app_react.ALLOWED`；带不带 U+FE0F 都认；第二期 ✅ 从更多挪进常用、更多补 💪），`on` 缺省 true，false ＝ 撤回。**第二期（12-16 16:02）**：常用排 7 个点了会让 bot 开一轮（语义表 `core/reactions.py`，同一条 2 秒内连点合并、撤回不触发），回包不变 | `{ok:true, id, reactions:{emoji: ts}, rrev}`（整份状态；`rrev` ＝ 影子行的表情版本，2027-01-02 对拍时补记）；`error:"bad_request"`（参数不对、表情不在白名单、不是 App 调的）/ `"not_found"`（影子里没有这行）/ `"not_bot"`（不是 bot 的行）/ `"not_ready"`（没有影子） | ✅（App 表情回应第一期，2026-12-16）|
 | `cc.attention` | `{}`（**2026-12-19 加**，App 闲置休眠的全局联动，`app/attention.py`）。App 有用户操作时发给当前房间 bot 的嘴：Mac 看本 App 的键鼠事件、iPhone / iPad 前台时，**App 端节流 60 秒一次**。服务端记「用户最后活跃时刻」（服务端钟毫秒），写进属性 `cc.attention`（§2）。只认 App 用户调 | `{ok:true, t}`（t ＝ 记下的毫秒时刻）/ `{ok:false, error:"not_app"}`。老服务端回 1400（方法不存在），App 忽略 | ✅（`CCAttention`，2026-12-19）|
 | `cc.profile.set` | `{v:1, avatar?, display_name?, voice?, lecture_media?, if_unset?}`（**2026-12-20 加**，bot 名片，见 **§5f**，`app/profile.py`；**`voice` 12-31 加**；**`lecture_media` 2027-01-01 加**）。键不出现 ＝ 不改，`""` / `null` ＝ 清掉；`avatar` 是一个 emoji（≤16 码位），`display_name` ≤32 字；`voice` 必须是 `speech/voices.py` 那 18 个名字之一（区分大小写，女声 Achernar Aoede Despina Erinome Gacrux Kore Leda Sulafat Zephyr，男声 Achird Alnilam Charon Fenrir Orus Rasalgethi Sadachbia Schedar Zubenelgenubi），写主库 `bots/{bot}.tts.voice`（merge，不动 `tts.model`），bot **下一句话**就换声音、不用重启；清掉 ＝ 删 `tts.voice`，退回旧字段 `channels.discord.tts_voice` / 全局 `config/global.tts.voice`；`lecture_media` 为严格布尔（`true` ＝ 多媒体讲课模式，`false` ＝ 普通纯语音模式，缺省 `true`），写主库 `bots/{bot}.lecture_media`、抄入 `rooms/{room}`、立刻更新参与者属性 `cc.lecture_media` 并通知 `BotCore` 下一轮生效；`if_unset:true` ＝ 迁移用，服务端已有对应字段就不改（先到先得）。服务端 `cc.caps` 有 `voice` / `lecture_mode` 才发对应键 | `{ok:true, applied, profile:{rev, lecture_media, display_name?, avatar?, voice?}}`（`applied:false` ＝ if_unset 时服务端已有，App 改用回包里的值；`voice` ＝ **当前生效值**，`tts.voice` 没有就退回旧字段，**可能不在 18 个名单里**，例如 bunny 的 `Puck`）；`error:"bad_request"`（含 `voice` 不在名单 / `lecture_media` 非 bool / 不是字符串）/ `"not_app"` / `"not_ready"`（主库读不出，不敢判有没有，App 下次再推）。老 bot 回 1400 方法不存在；没有对应能力的老 bot 收到新键会忽略它（只改认识的键；只带不认识的键回 `bad_request`） | ✅（App 改头像 ＋ 升级后迁移本机 emoji，2026-12-20；App 暂不改显示名）；`voice` ⏳ App 在做（12-31）；`lecture_media` ⏳ App 待接（2027-01-01）|
 | `cc.ui.action` | `{"message": <A2UI v1.0 renderer→agent 消息>, "gesture"?: "wobble"}`（**2026-12-29 加**，A2UI 卡片第一批，见 **§5g**）。`message` 就是官方 Swift 渲染器 `outboundListener` 给的那条 `{"version":"1.0","action":{name, surfaceId, sourceComponentId, timestamp, context}}` 原样 JSON；也可以是 `{"version":"1.0","error":{…}}`（渲染出错报上来，服务端只记日志）。`gesture` 只在头部手势触发时带，确认卡一律拒。入参上限 8 KB | `{ok, result, sid?, line?, reason?, detail?}`（`line` ＝ 这张卡在影子里的行 id `cck-…`）：`result` ∈ `sent_to_model`（收下，已交给 bot）/ `logged`（error 已记）/ `ignored`（重复点击，见下）/ `rejected`；**防重（12-29 第三轮）**：同一张卡、同一个 `name` ＋ `sourceComponentId`、同样的 `context`，在第一次被收下后 **5 秒内**再来 ⇒ `{ok: true, result: "ignored", reason: "duplicate"}`，不交给 bot、不改卡、不推 `cc.ui`（App 当成功处理即可，别提示失败）；讲课追问每次问题不同，不受影响；`reason` ∈ `duplicate` `bad_request` `bad_version` `unknown_surface` `already_answered` `bad_action` `bad_value` `gesture_not_allowed` `bad_ticket` `unknown_ticket` `wrong_surface` `expired` `already_used` `failed`；`detail` 是给人看的中文原因（`ok:false` 时 App 显示「没成功：detail」）。成功后服务端改影子里卡片那一行（新 seq / trev，oseq 不变）并把新快照经 `cc.ui` 推给**所有** App | ⏳ App 待接（Mac 先做）|
@@ -55,7 +83,7 @@
 `cc.history`（断线补拉聊天记录，详见下面 **§5 聊天影子**）：`since_seq` > 0 给 seq 比它大的、升序；
 不传 / ≤ 0 给**最近** `limit` 条（App 本地空 / 新装）。`limit` 默认 200、上限 500。
 回包按 **14 KB** 截（LiveKit RPC 回包上限 15 KiB）：`more = true` 就拿 `last_seq` 当 `since_seq` 再调；
-单独一行就超的，文字截短到放得下并带 `cut: true`。服务端没开影子时 `ok: false`、`lines: []`。
+单独一行就超的，文字截短到放得下并带 `cut: true`。服务端没开影子时 `{ok:false, error:"没有聊天影子", lines:[], more:false, last_seq:0, head_seq:0}`（`error` 是中文人话）。
 
 `cc.turn.steps`（步骤详情页按日志 id 拉一轮的全部步骤，服务端 `closecrab/core/turn_steps.py`，2026-12-14）：
 `log` 是 `cc.bot.state.log` / `cc.bot.step.log` 给的那个 id。**先读内存**（最近 30 轮，`src: "mem"`），
@@ -162,13 +190,13 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 | `cc.reply.meta` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，紧挨在那条 `lk.transcription` **之前**发，reliable，发给所有人） | 客户端（`CCBotStatus` → `CCReplyMeta`） | 一条 bot 回复（`ccr-<fid>`）的附加信息：`{"v":1, "fid", "queued", "log"?}`。`log` ＝ 这条回复属于哪一轮（日志 id，同 `cc.bot.state.log`）；**`""` ＝ 明说不属于任何一轮**（后台子 agent 跑完的回报、提示），**缺键 ＝ 服务端不知道**（老调用方）。`queued: true` ＝ 声音还在播放器里排队。App 拿 `log` 把回复挂到那一轮的「步骤」图标上（不再按到达先后猜），拿 `queued` 先画「待播」。另发一包是因为 App 的 SDK 读不到 `lk.transcription` 的 attributes（2026-12-14 加，见下面 ⚠️ 文字不等语音） |
 | `cc.reply.turn` | `<房间名>-speaker`（`livekit_out.publish_reply_turn`，`discord_voice_sidecar._play_job` 轮到一段正式回复时发，reliable） | 客户端（`CCReplyQueue` → `CCReplyQueueRules`） | `{"v":1, "fid", "seq", "mode"}`。`mode`：`local` ＝ 每台 App 都有完整音频了，服务端这一路**不推流**，App 播本地文件、播完回 RPC `cc.reply.done`；`live` ＝ 照旧听直播流（这段还在合成 / 有老 App）；`none` ＝ 合成失败没有语音，跳过（App 撤掉「待播」）；`skip` ＝ 这段不播了（用户跳过、或手动暂停着发了新消息，12-14 22:49 加）：App 撤掉「待播」、本地放着 / 停着的就是它就停掉，整段音频还在可重播。另可带 `"paused": true` ＝ 用户暂停着，这段装好先停在 0 秒。老 App 不认 `skip` / `paused`，忽略。`seq` 从服务端启动时的毫秒时间起跳、只增不减，App 按它排先后（2026-12-14 加） |
 | `cc.playback.state` | `<房间名>-speaker`（`livekit_out.publish_play_state`，`playstate.STATE` 每变一次发一次；有 App 进房间、bot 连上房间时各补发一次；reliable，发给所有人） | 客户端（`CCPlaySyncDriver` → `CCPlaySync`） | **服务端播放状态，所有设备跟它走**（2026-12-15，Chris 11:10，设计见 `docs/voice-playback-state.md`）：`{"v":1, "ver", "now", "fid", "seq", "st":"playing"\|"paused"\|"idle", "pos", "at", "dur"\|null, "mode":"local"\|"live"\|"", "hold", "q":[fid…≤20], "queued", "pause_by":""\|"ptt"\|"manual", "shelved":{fid: 停的秒数}, "op"}`（`pause_by`/`shelved` 2026-12-22 加，`op` 2026-12-27 加，老 App 忽略）。**`op` ＝ 这次变化是谁触发的**：`start` `pause` `resume` `seek` `end` `hold` `pause_by` `shelve` `unshelve` `queue` 是显式操作；`reanchor`（直播段播放器真实位置跟钟差 ≥0.5s 重新对表）和 `dur`（直播段合成完定总长）是服务端自己对表。App 放本地缓存文件时只跟显式操作，`reanchor`/`dur` 不拉本地播放头。位置 ＝ `pos` ＋（服务端现在 − `at`）（在放时），`now` / `at` 是服务端毫秒时间；`ver` 只增不减（起点是启动时的毫秒时间），只收更大的。`mode=local` ＝ 每台 App 播本地文件（服务端这一路不推流），`live` ＝ 听服务端直播流。老 App 不认，忽略 |
-| `cc.line.state` | `<房间名>-speaker`（`livekit_out.publish_line_state`，状态变了时，reliable，发给所有 App） | 客户端（新聊天页 `CCChatFeed`） | `{"v":1, "id", "state", "trev"}`：App 一行的状态——`queued`（收下 1 秒还没开跑）/ `submitted`（交给 bot）/ `cancelled`（排队时被取消）。按 `trev` 判新旧；老 App 没有这个 topic 的处理器，直接丢（12-17 加） |
+| `cc.line.state` | `<房间名>-speaker`（`livekit_out.publish_line_state`，状态变了时，reliable，发给所有 App） | 客户端（新聊天页 `CCChatFeed`） | `{"v":1, "id", "state", "trev"}`：App 一行的状态——`queued`（收下 1 秒还没开跑）/ `submitted`（交给 bot）/ `cancelled`（排队时被取消）/ **`received`（`cc.line.resubmit` 把已取消的改回，2027-01-02 对拍时补记：以前这里漏了，App 的枚举要收它）**。按 `trev` 判新旧；老 App 没有这个 topic 的处理器，直接丢（12-17 加） |
 | `cc.reply.stop` | `<房间名>-speaker`（`livekit_out.publish_reply_stop`，打断 / 「停」时，`discord_voice_sidecar._cancel_reply_jobs`） | 客户端（`CCReplyQueue`） | `{"v":1, "seq"}`：服务端取消了所有没合成完的段、清了队列；App 停掉本地队列正在放的那段、丢掉排着的（2026-12-14 加） |
 | `cc.voice.transcript` | `<房间名>-speaker`（只发给那段 `cc.voice` 的发送方，reliable） | 客户端（`CCVoiceNote`） | 按住说话那段的转写结果：`{"id": <App 发 cc.voice 时的字节流 id>, "status": "ok"\|"no_voice"\|"failed", "text": "..."}`。App 按 id 把文字挂到聊天框里对应的语音气泡下面；`no_voice` 显示「没听到声音」（2026-12-07 加） |
 | `cc.file.ack` | `<房间名>-speaker`（`AppChannel._deliver_file_up`，读完一个 `cc.file.up` 后，只发给发送方，reliable） | 客户端（App 附件上传队列） | `{"v":1, "id":<att id>, "status":"ok"\|"too_big"\|"bad_sender"\|"failed", "size"?}`（`size` 只在 ok 时带）。同一个 id 已经收过 ⇒ 直接 ok（重传幂等）。App 等不到回执照样发 `cc.post`，由服务端判（2026-12-14 加） |
 | `cc.line.atts` | `<房间名>-speaker`（`app_files.publish_atts_line`，紧挨在对应那条 `lk.transcription` **之前**发，reliable；发给在线 App —— `cca-` 那行不回给发送方） | 客户端 | 一行聊天带的附件：`{"v":1, "id":<段 id>, "atts":[{id, kind, name, mime, size, w?, h?, cap?}]}`。**没有服务器路径**；`kind` ＝ `image` / `file`；`w` / `h` 只有图片有；`cap` 是 bot `<send-file caption=…>` 的说明。之后每张图的缩略图走字节流 `cc.file`（`variant=thumb`）。9 个附件约 2 KB，单包放得下（2026-12-14 加） |
 | `cc.line.quote` | `<房间名>-speaker`（`channels/app/publish._publish_line_quote`，紧挨在对应那条 `lk.transcription`（和 `cc.line.atts`）**之前**发，reliable；发给除发送方以外的在线 App） | 客户端（App 引用第一期） | 一行聊天带的引用：`{"v":1, "id":<段 id，cca-<cid> / ccv-<clip>>, "quote":{id, from, name, kind, part?, text?, att?}}`，字段同影子 `quote`（§5d，text ≤ 200 字预览、无服务器路径）。老 App 没这个 topic 的处理器，直接丢，只是看不到引用块（2026-12-15 加） |
-| `cc.line.react` | `<房间名>-speaker`（`channels/app/rpcs.py` `_rpc_react`，`cc.react` 成功后发，reliable；**发给所有在线 App，包括点的那台**） | 客户端（App 表情回应第一期） | 一行 bot 回复上的表情：`{"v":1, "id":<段 id>, "reactions":{emoji: ts}}`，**整份状态**（不是增量），收两遍无妨；`{}` ＝ 全撤了。老 App 没这个 topic 的处理器，直接丢（2026-12-16 加）。**第二期同日**：bot 回点用户的消息也走它，多两个键 `"by":"bot"`、`"hint":<那行正文前 40 字>`，`id` 是用户那行（`cca-` / `ccv-` / `ccu-`），发送方 `BotCore.dispatch_react` → `AppChannel.react_to_user`；本机打字那行是 SDK 的 UUID、对不上 `cca-<流 id>`，App 按 `hint` 找自己那一侧最近一行。老 App 把它当 bot 行处理，本地找不到这个 id 就丢 |
+| `cc.line.react` | `<房间名>-speaker`（`channels/app/rpcs.py` `_rpc_react`，`cc.react` 成功后发，reliable；**发给所有在线 App，包括点的那台**） | 客户端（App 表情回应第一期） | 一行 bot 回复上的表情：`{"v":1, "id":<段 id>, "reactions":{emoji: ts}, "rrev"?}`（`rrev` ＝ 影子行表情版本，有就带，新 App 按它判新旧 —— 2027-01-02 对拍时补记），**整份状态**（不是增量），收两遍无妨；`{}` ＝ 全撤了。老 App 没这个 topic 的处理器，直接丢（2026-12-16 加）。**第二期同日**：bot 回点用户的消息也走它，多两个键 `"by":"bot"`、`"hint":<那行正文前 40 字>`，`id` 是用户那行（`cca-` / `ccv-` / `ccu-`），发送方 `BotCore.dispatch_react` → `AppChannel.react_to_user`；本机打字那行是 SDK 的 UUID、对不上 `cca-<流 id>`，App 按 `hint` 找自己那一侧最近一行。老 App 把它当 bot 行处理，本地找不到这个 id 就丢 |
 
 ## 3b. 文本流（LiveKit data stream，带 topic）
 
@@ -176,7 +204,7 @@ App 把提前推来的完整音频（`cc.reply-audio` 带 `pre="1"`）写完盘�
 |---|---|---|---|
 | `lk.chat` | 客户端（聊天框、锁屏实时活动快捷回复，都是 `session.send(text:)`） | **`<房间名>-speaker`（bot 本体）**；语音助手**不接** | app 发给 bot 的文字 |
 | `lk.chat` attributes `cc.gesture` / `cc.optl` | 客户端（AirPods 头部手势回答，2026-12-22 22:47） | `<房间名>-speaker` | 可缺。bot 在等回话（`cc.bot.state` 有 `wait` 和 ≥2 个 `opts`）时 App 武装 10 秒：点头发 `opts[0]`、摇头发 `opts[1]`，`cc.gesture`=`nod`/`shake`/`wobble`（12-23 加摆头：三选项时点头＝左、摆头＝中、摇头＝右；两选项时摇头＝右），`cc.optl`=对应按钮短标签；服务端照常交给 bot，并按中间提示那一档念「好，<短标签>」（`livekit._say_gesture_confirm`）。不带 ⇒ 跟原来一样 |
-| `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；**讲课投屏分段：语音模式下 `show` 卡在前一段播完时才记影子并推**（§5g，开关 `ui_card_sync`）；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了）/`picked`（table 点了按钮））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`/`table`/`show`，12-29 第二、三批及讲课投屏，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
+| `cc.ui` | `<房间名>-speaker`（`voice/app_ui.publish_card`：新卡排在这一轮回复之后记进影子再推；**讲课投屏分段：语音模式下 `show` 卡在前一段播完时才记影子并推**（§5g，开关 `ui_card_sync`）；卡片状态变了立刻改那一行再推），发给所有 App | 客户端（A2UI 卡片，**⏳ 待接**） | **2026-12-29 加**，见 **§5g**。**一张卡 ＝ 聊天影子里的一行**（段 id `cck-…`，side=bot）。正文 ＝ JSON 数组，这张卡当前的完整快照 `[deleteSurface, createSurface]`（A2UI v1.0，`createSurface` 带 `components` 和 `dataModel`），跟影子行 `ui.msgs` 一模一样，直接交给渲染器。attributes（全是字符串）：`lk.segment_id`（行 id，`cck-…`）＋ 跟 `lk.transcription` 同一套的 `cc.oseq` / `cc.trev` / `cc.ts`（实际是整套 `line_attrs`：另有 `cc.rrev` / `cc.source` / `cc.spoken`，以及卡片行有 log 时的 `cc.log` —— 2027-01-02 对拍时补记）（**排序用 `cc.oseq`，跟普通消息同一个键**；同一行 `cc.trev` 比手上小的丢掉）＋ `cc.sid` surfaceId、`cc.kind` `ask_form`/`confirm`/`ui_card`、`cc.state`（ask_form: `open`/`answered`/`skipped`；confirm: `pending`/`confirmed`/`cancelled`/`expired`；ui_card: `open`/`advanced`（lesson 点了下一节）/`submitted`（checklist 提交了）/`picked`（table 点了按钮））、`cc.template`（只有 ui_card 有：`bg_board`/`lesson`/`checklist`/`table`/`show`，12-29 第二、三批及讲课投屏，§5g）、`cc.place` `inline`（聊天流里）/`sheet`（弹出层，确认卡）。**没有另外的 `lk.transcription` 行**，断线补拉走 `cc.history`（行里带 `ui`），不另设补拉接口 |
 | `lk.transcription` | `<房间名>-speaker`（`livekit_out.publish_reply_text`，一条完整回复**被播放器收下时**调（2026-12-14 前是开播时）；`channels/app/` 的 `_publish_line`，别的通道同步过来的行），发给房间里所有人 | 客户端（`session.messages` → 聊天框；画在哪边看段 id 前缀，见下表） | bot 的回复文字（剥掉情感标签）。**`ccr-` 行是完整回复，不是念的那份**（2026-12-21 起，Chris 12-21 22:34「那一行也没显示出来」）：跟飞书卡片同一份文字（剥 `<voice-file>`、`<voice-summary>` 换成 `> 🔊 …` 引用块），代码块 / 表格 / 链接 / 「⚠️ 没发」警告行都在（2026-12-30 起 App 显示去掉「📎 已发到 App：…」成功提示行，直接看附件气泡或卡片）；TTS 只念过滤后的那份（`keep_tagged_paragraphs_for_tts` / `markdown_to_speech`）。所以**文字和声音不再逐字对应**，App 别拿文字去对齐音频进度（目前也没这么做）。代码块里的方括号、缩进、空行原样不动，链接 `[文字](url)` / `[ ]` `[x]` 复选框 / 行内代码不当标签剥（`livekit_out._reply_line`）。影子行 `text` 同一份。attributes `lk.segment_id = "ccr-<fid>"`、`lk.transcription_final = "true"`，知道属于哪一轮时另带 `cc.log`（App 目前读不到，同一信息走 `cc.reply.meta`）；另带影子那一套 `cc.*`，其中 `cc.source`、`cc.spoken`（2027-01-01）：`ccr-` 行播放器收下的是 `"1"`，BotCore 自己跑那一轮没念、只发文字的是 `"0"`。**`<display>…</display>` 块（2027-01-01，Chris 13:03「念」和「显示」分开）**：bot 回复里的技术细节放进这个块，块内内容留在这一行文字里（标签本身剥掉，不显示），但不进 TTS —— 所以这一行照样是 `cc.spoken="1"`（块外念了）；整段回复都是块时不念，按没进播放器那条路发 `ccr-`，`cc.spoken="0"`。**`ccr-` 后面的 fid 是 App 气泡认段的钥匙**：对上服务端播放器里的段（`cc.playback.*` 带 fid）和 `cc.reply-audio` 的文件名。工具提示音不发（2026-12-07 加）。另：不带 clip id 的老版 App 发的 `cc.voice`，转写也经这里回显一行 |
 
 `lk.transcription` 的段 id（`lk.segment_id`）前缀 ＝ App 的画法（`ChatView.swift`），**也是影子里的 `id`**：
@@ -245,11 +273,12 @@ App 自己发的东西进影子，并经 `lk.transcription` 同步给**除发送
 | topic | 谁发 | 谁收 | 含义 | 客户端 |
 |---|---|---|---|---|
 | `cc.voice` | 客户端「按住说话」条（`CCTalkBar` → `CCVoiceNote`），以及 Apple Watch 大按钮（手表自己录 → WatchConnectivity 先走 `sendMessage` 带数据的快通道、短重试，不行才退 `transferFile` → 手机 `CCWatchLink.relayVoice` 按 clip id 去重后转发）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 按住录的一段语音（AAC 单声道 `audio/mp4`，`.m4a`；手机录 48 kHz / 64 kbps，手表录 16 kHz / 24 kbps 好塞进快通道）。字节流 id ＝ App 的 clip id，`cc.voice.transcript` 按它回结果。**可缺 attribute `cc.quote`**（2026-12-15，App 引用第一期）：值是 `quote` 对象（§5d）的 JSON 字符串，转写成功时跟 `cc.post.quote` 一样拼进交给 bot 的内容；转写失败 / 没人声时引用一起作废。**可缺 attributes `cc.atts` ＋ `cc.text`**（2026-12-21，按住说话带上输入框里的附件和字，Chris 12-21 13:08；服务端 `cc.caps` 有 `voiceatts` 时新 App 才带）：`cc.atts` ＝ 托盘里附件 att id 的 JSON 数组（附件本身照旧各走 `cc.file.up`，这里只是引用，≤ 9 个），`cc.text` ＝ 输入框里打的字（≤ 2000 字，可缺）。服务端转写的同时等附件到齐（最多 30 秒，同 `cc.post`；`too_big` / `bad_sender` 不等满，`failed` 接着等 App 重传），合成**一条**交给 bot：`[channel: voice]` / `[from: CloseCrab App · 按住说话 · 图片 N 张]` → （引用块）→ 转写 → 输入框的字 → 每个附件一行 `[Attached …]`。**附件没到齐不吞语音**：照发，正文末尾一句 `[另有 N 个附件没收到（上传失败或超时），这条只带了收到的部分]`，App 聊天里出一行 `ccn-` 提示。**没人声 / 转写失败但带了附件或字**：附件和字照 `cc.post` 的格式（`[channel: text]`）作为一条交出去，转写失败时末尾加 `[另有一段语音没识别出来]`；什么都没带到才按原来的「没听到声音」处理。影子行仍是 `ccv-<clip>`，带 `atts`，正文用 `cc.post` 同一种兜底写法（`[图片] 名 转写`）；别的设备收 `cc.line.atts` → `lk.transcription` → 缩略图。不合法的 id 丢掉、字超长不带，都不拒整段语音。**可缺 attribute `cc.extmic`**（2026-12-22，外接麦模式的即时应答，Chris 12-22 12:00 / 12:03）：iOS App 外接麦模式、或只戴 AirPods 的耳机静音手势模式（`CCHeadsetMute`，12-22）开着时值为 `1`（Mac 永远不带）。服务端判出有人声就立刻（12-22 17:23 起在转写**之前**，按说话时长挑；拿不准的等转出文字）从 `voice/instant_ack.py` 的 `APP_ACKS` 挑一句（「嗯，我想一下啊。」这类 40 句，按人声时长分三档、轮着用，不用模型）用统一播放器念出去 —— **中间提示那一档**（不带 fid、不落盘、不进进度条）：正式回复在播 / 在排队时直接不念，排在队里还没念的会被随后入队的正式回复清掉，不会反过来挡住正式回复。没人声念「没听到声音，再说一遍？」、应过了但转写是空的念「没听清，再说一遍？」（同一档，12-22 17:11 起，只在外接麦模式）；转写失败不念应答，照旧念「没识别出来」；日志一行「即时应答（外接麦）: …」。不带这个键跟原来一样；老服务端不认，忽略 | ✅ |
-| `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（**无损 ALAC**，采样率 / 声道 / 位深照落盘 PCM 原样 ＝ 48 kHz 立体声 16 bit，约 43 KB/s；`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串）；2026-12-14 起另带 `seq`（同 `cc.reply.turn.seq`）、`pre`（`"1"` ＝ 合成流水线一合成完就提前推的，还没轮到播 —— `livekit_out.publish_reply_audio_pcm`；新 App 写完盘回 RPC `cc.reply.got`）。被截断但补完了的段在补完后推完整版；合成截断还没补的、补也补不全的**都不推**（2026-12-15 09:08 起，App 上没框＝这段有问题）。fac406f 那一版服务端补不全时曾推一份带 `incomplete=1` 的半截音频，新 App（agent-starter-swift 撤掉 7545ce2 之后）收到这种直接丢掉，不写盘、不回 got、不加框。老 App 不认新键，照样存 | ✅ |
+| `cc.reply-audio` | `<房间名>-speaker`（`livekit_out.publish_reply_audio`，`_do_speak` 在整段 PCM 落盘写完后调）；`destinationIdentities` ＝ 房间里所有 app identity | 客户端（`CCReplyAudioStore`） | 一段 bot 回复的**完整音频**（**无损 ALAC**，采样率 / 声道 / 位深照落盘 PCM 原样 ＝ 48 kHz 立体声 16 bit，约 43 KB/s；`audio/mp4`，名字 `<fid>.m4a`，moov 前置）。attributes：`fid`（＝ `lk.transcription` 里 `lk.segment_id` 去掉 `ccr-` 的那个）、`duration`（秒，字符串）；2026-12-14 起另带 `seq`（同 `cc.reply.turn.seq`；**只有提前推那条路带**，播放器轮到后推的整段音频只有 `fid` / `duration` —— 2027-01-02 对拍时补记）、`pre`（`"1"` ＝ 合成流水线一合成完就提前推的，还没轮到播 —— `livekit_out.publish_reply_audio_pcm`；新 App 写完盘回 RPC `cc.reply.got`）。被截断但补完了的段在补完后推完整版；合成截断还没补的、补也补不全的**都不推**（2026-12-15 09:08 起，App 上没框＝这段有问题）。fac406f 那一版服务端补不全时曾推一份带 `incomplete=1` 的半截音频，新 App（agent-starter-swift 撤掉 7545ce2 之后）收到这种直接丢掉，不写盘、不回 got、不加框。老 App 不认新键，照样存 | ✅ |
 
 | `cc.audio` | `<房间名>-speaker`（`app_audio.register_audio_rpc` 里，`cc.audio` RPC 回执 ok 之后）；`destinationIdentities = [调用方]` | 客户端（`CCHistoryAudio`） | 历史行的一段音频（2026-12-10）。名字 `<ref><后缀>`；attributes `kind`（voice / reply）、`ref`、`mime`。voice ＝ App 录的原件原样（多为 `audio/mp4` AAC）；reply ＝ 从播放器重播缓存现编的 ALAC m4a（跟 `cc.reply-audio` 同一个编码）。**可能比 RPC 回执先到**，客户端收到就落盘，回执后看文件在不在 | ✅ |
-| `cc.file.up` | 客户端（App 附件：相册 / 拍照 / 粘贴 / 拖拽 / 选文件）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 一个附件（2026-12-14）。**流 id ＝ att id**（`[0-9a-zA-Z_-]{1,64}`）；`name` ＝ 文件名；`mimeType`；attributes `kind`（`image` / `file`）、`w` / `h`（图片，可缺）、`orig`（`0` / `1`）。上限**图片 20 MB、文件 50 MB**（服务端按 MiB 判；App 按 10^6 判，只会更严），超了**读完再丢**、回 `too_big`。只收 App identity（同 `lk.chat`）。收完回数据包 `cc.file.ack` | ✅ |
+| `cc.file.up` | 客户端（App 附件：相册 / 拍照 / 粘贴 / 拖拽 / 选文件）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | 一个附件（2026-12-14）。**流 id ＝ att id**（`[0-9a-zA-Z_-]{1,64}`）；`name` ＝ 文件名；`mimeType`；attributes `kind`（`image` / `file`）、`w` / `h`（图片，可缺）、`orig`（`0` / `1`）—— **服务端只读 `kind`**：`w` / `h` 自己从图里算，`orig` 不看（2027-01-02 对拍时补记；App 照发无妨）。上限**图片 20 MB、文件 50 MB**（服务端按 MiB 判；App 按 10^6 判，只会更严），超了**读完再丢**、回 `too_big`。只收 App identity（同 `lk.chat`）。收完回数据包 `cc.file.ack` | ✅ |
 | `cc.file` | `<房间名>-speaker`：缩略图**主动推**给在线 App（`cc.line.atts` 之后）；原件只在 `cc.file.get` 要的时候发给调用方一个人 | 客户端（`CCFileStore`） | 附件内容（2026-12-14）。`name` ＝ 原文件名（缩略图是 `<id>-thumb.jpg`）；`mimeType`；attributes `id`、`variant`（`thumb` / `full`）。缩略图：长边 512 的 JPEG、≤ 50 KB，**只有图片有** | ✅ |
+| `cc.diag` | 客户端（响应 RPC `cc.diag.upload`，或定时主动传）；`destinationIdentities = [<房间名>-speaker]` | **`<房间名>-speaker`（bot 本体）** | App 最近 N 分钟的诊断日志（2026-12-24；≤ 30 MiB）。`name` ＝ 文件名；attributes 可带 `cc.device`（设备名，落盘目录名，缺了用发送方 identity）。服务端落盘 `~/.closecrab/app-diag/<设备>/<HKT时间>-<文件名>`，不回执（2027-01-02 对拍时补进这张表：以前只在 `cc.diag.upload` 那行提了一句） | ⏳ |
 
 ⚠️ **2026-12-09 起：气泡上的播放控制「本地有文件走本地，没有走 RPC」**（Chris 12-09）。
 App 收到 `cc.reply-audio` 存进 `Application Support/CCReplyAudio/<房间>/<fid>.m4a`，只留最近 20 段。
@@ -780,6 +809,133 @@ App 不认 `cc-file://` 时卡上那块是占位，但附件气泡照样看得�
    （会回 503「设备表未配置」）。
 
 客户端：⏳ 待接（tommy，iPhone ＋ Mac）。
+
+## 接口总表（由正本生成）
+
+<!-- BEGIN GENERATED: contract-index（scripts/contract-doc.py 生成，别手改） -->
+
+**契约版本 `1.0`**（正本：`contracts/app-livekit.v1.json`，发布 2027-01-02）。下面这张总表由正本生成；字段后面带 `?` ＝ 可缺，括号里是 caps / 引入日期。「引入」一栏是 `契约版本 / 实际上线日期`（v1.0 把契约化之前已经上线的接口一次收进来）。
+
+### 总表 · RPC
+
+| 方法 | 方向 | 引入 | 客户端 | 鉴权 | 入参 | 回包 | 错误码 |
+|---|---|---|---|---|---|---|---|
+| `cc.playback.pause` | App → 服务端 | 1.0 | ✅ | none | `fid?`: string<br>`reason?`: `"ptt"` (2026-12-22) | `ok`: boolean<br>`error?`: string | — |
+| `cc.playback.resume` | App → 服务端 | 1.0 | ✅ | none | `fid?`: string<br>`reason?`: `"ptt"` (2026-12-22) | `ok`: boolean<br>`error?`: string | — |
+| `cc.playback.stop` | App → 服务端 | 1.0 | ✅ | none | — | `ok`: boolean<br>`error?`: string | — |
+| `cc.playback.skip` | App → 服务端 | 1.0 / 2026-12-14 | ✅ | none | `fid?`: string<br>`scope?`: `"turn"` \| `"section"` (caps:live_stage, 2027-01-01) | `ok`: boolean<br>`error?`: string | — |
+| `cc.playback.replay` | App → 服务端 | 1.0 | ✅ | none | `fid?`: string<br>`queue?`: string[] (caps:live_stage, 2027-01-01) | `ok`: boolean<br>`error?`: string | — |
+| `cc.playback.seek` | App → 服务端 | 1.0 | ✅ | none | `delta?`: number<br>`sec?`: number (2026-12-15) | `ok`: boolean<br>`error?`: string | — |
+| `cc.playback.state` | App → 服务端 | 1.0 / 2026-12-15 | ✅ | none | — | `ok`: boolean<br>`state`: object<br>`now`: integer | — |
+| `cc.playback.progress` | App → 服务端 | 1.0 | ✅ | none | — | `ok`: boolean<br>`active`: boolean<br>`paused?`: boolean<br>`played?`: number<br>`total?`: number \| null<br>`fid?`: string<br>`queued`: integer (2026-12-14) | — |
+| `cc.history` | App → 服务端 | 1.0 / 2026-12-10 | ✅ | none | `since_seq?`: integer<br>`limit?`: integer<br>`mode?`: `"latest"` (caps:pipeline2)<br>`before_oseq?`: integer<br>`before_id?`: string | `ok`: boolean<br>`lines`: shadow_line[]<br>`more`: boolean<br>`last_seq?`: integer<br>`head_seq`: integer<br>`oldest_oseq?`: integer<br>`oldest_id?`: string<br>`error?`: string | — |
+| `cc.line.cancel` | App → 服务端 | 1.0 / 2026-12-17 | ✅ | app_only | `id`: string | `ok`: boolean<br>`status?`: `"cancelled"` \| `"running"` \| `"done"` \| `"unknown"` | `bad_request`<br>caps:`cancel` |
+| `cc.line.resubmit` | App → 服务端 | 1.0 / 2026-12-17 | ✅ | app_only | `id`: string | `ok`: boolean<br>`status?`: `"resubmitted"` \| `"queued"` \| `"running"` \| `"done"` \| `"unknown"` | `bad_request`, `not_ready`<br>caps:`resubmit` |
+| `cc.turn.stop` | App → 服务端 | 1.0 / 2026-12-17 | ✅ | app_only | `log?`: string | `ok`: boolean<br>`stopped?`: boolean | `bad_request`, `not_ready`, `timeout`, `failed`<br>caps:`stop` |
+| `cc.loc` | App → 服务端 | 1.0 / 2026-12-23 | ⏳ | app_only | `name`: string<br>`tz`: string | `ok`: boolean | `bad_request` |
+| `cc.diag.upload` | 服务端 → App | 1.0 / 2026-12-24 | ⏳ | none | `minutes`: integer | `ok`: boolean<br>`bytes?`: integer | — |
+| `cc.line.get` | App → 服务端 | 1.0 / 2026-12-16 | ⏳ | none | `id`: string | `ok`: boolean<br>`status?`: `"pending"` \| `"line"` \| `"unknown"` \| `"gone"`<br>`line?`: object | `bad_request`<br>caps:`pipeline2` |
+| `cc.audio` | App → 服务端 | 1.0 / 2026-12-10 | ✅ | none | `kind`: `"voice"` \| `"reply"`<br>`ref`: string | `ok`: boolean<br>`kind?`: string<br>`ref?`: string<br>`mime?`: string<br>`bytes?`: integer<br>`can_regen?`: boolean (2026-12-16) | `expired`, `not_synthesized`, `bad_request` |
+| `cc.audio.regen` | App → 服务端 | 1.0 / 2026-12-16 | ✅ | none | `kind`: `"reply"`<br>`ref`: string | `ok`: boolean<br>`kind?`: string<br>`ref?`: string<br>`pending?`: boolean<br>`mime?`: string<br>`bytes?`: integer | `expired`, `bad_request` |
+| `cc.reply.got` | App → 服务端 | 1.0 / 2026-12-14 | ✅ | app_only | `fid?`: string<br>`fids?`: string[] (2026-12-15)<br>`sync?`: boolean (2026-12-15) | `ok`: boolean | `bad_request` |
+| `cc.reply.done` | App → 服务端 | 1.0 / 2026-12-14 | ✅ | app_only | `fid`: string | `ok`: boolean | `bad_request` |
+| `cc.turn.steps` | App → 服务端 | 1.0 / 2026-12-14 | ✅ | none | `log`: string<br>`since?`: integer | `ok`: boolean<br>`log`: string<br>`src?`: `"mem"` \| `"db"`<br>`status?`: `"running"` \| `"done"` \| `"error"` \| `"interrupted"`<br>`total?`: integer<br>`steps?`: string[]<br>`more?`: boolean<br>`next?`: integer<br>`started?`: any<br>`duration?`: number<br>`ctx_pct?`: integer<br>`turn_no?`: integer<br>`worker?`: string<br>`model?`: string<br>`task?`: string<br>`title?`: string<br>`omitted?`: any<br>`subs?`: string[]<br>`spawns?`: object[] | `not_found`, `bad_request` |
+| `cc.turn.step.detail` | App → 服务端 | 1.0 / 2026-12-15 | ✅ | none | `log`: string<br>`n`: integer<br>`r?`: integer<br>`off?`: integer | `ok`: boolean<br>`log?`: string<br>`n?`: integer<br>`line?`: string<br>`src?`: string<br>`full?`: boolean<br>`has_out?`: boolean<br>`cmd_len?`: integer<br>`out_len?`: integer<br>`off?`: integer<br>`next?`: integer<br>`more?`: boolean<br>`cmd_part?`: string<br>`out_part?`: string<br>`tool?`: string<br>`pending?`: boolean<br>`lines?`: any<br>`omitted?`: any<br>`err?`: any<br>`note?`: string | `not_found`, `bad_index`, `not_tool`, `bad_request` |
+| `cc.post` | App → 服务端 | 1.0 / 2026-12-14 | ✅ | app_only | `cid`: string<br>`text?`: string<br>`atts`: string[]<br>`quote?`: object (caps:quote, 2026-12-15) | `ok`: boolean<br>`id?`: string<br>`oseq?`: integer (caps:pipeline2, 2026-12-16)<br>`trev?`: integer (2026-12-16)<br>`ts?`: number (2026-12-16)<br>`state?`: string (2026-12-16)<br>`ids?`: string[] | `missing`, `too_many`, `not_ready`, `bad_request` |
+| `cc.file.get` | App → 服务端 | 1.0 / 2026-12-14 | ✅ | none | `id`: string<br>`variant`: `"thumb"` \| `"full"` | `ok`: boolean<br>`id?`: string<br>`variant?`: string<br>`mime?`: string<br>`bytes?`: integer | `expired`, `bad_request` |
+| `cc.react` | App → 服务端 | 1.0 / 2026-12-16 | ✅ | app_only | `v`: `1`<br>`id`: string<br>`emoji`: string<br>`on?`: boolean | `ok`: boolean<br>`id?`: string<br>`reactions?`: object<br>`rrev?`: integer | `bad_request`, `not_found`, `not_bot`, `not_ready`<br>caps:`react` |
+| `cc.attention` | App → 服务端 | 1.0 / 2026-12-19 | ✅ | app_only | — | `ok`: boolean<br>`t?`: integer | `not_app` |
+| `cc.profile.set` | App → 服务端 | 1.0 / 2026-12-20 | ✅ | app_only | `v`: `1`<br>`avatar?`: string \| null<br>`display_name?`: string \| null<br>`voice?`: string \| null (caps:voice, 2026-12-31)<br>`lecture_media?`: boolean (caps:lecture_mode, 2027-01-01)<br>`if_unset?`: boolean | `ok`: boolean<br>`applied?`: boolean<br>`profile?`: object | `bad_request`, `not_app`, `not_ready` |
+| `cc.ui.action` | App → 服务端 | 1.0 / 2026-12-29 | ⏳ | none | `message`: object<br>`gesture?`: `"nod"` \| `"shake"` \| `"wobble"` | `ok`: boolean<br>`result`: `"sent_to_model"` \| `"logged"` \| `"ignored"` \| `"rejected"`<br>`sid?`: string<br>`line?`: string<br>`reason?`: `"duplicate"` \| `"bad_request"` \| `"bad_version"` \| `"unknown_surface"` \| `"already_answered"` \| `"bad_action"` \| `"bad_value"` \| `"gesture_not_allowed"` \| `"bad_ticket"` \| `"unknown_ticket"` \| `"wrong_surface"` \| `"expired"` \| `"already_used"` \| `"failed"`<br>`detail?`: string | —<br>caps:`a2ui` |
+
+### 总表 · 参与者属性
+
+| 键 | 谁写 | 编码 | 引入 | 客户端 | 内容 |
+|---|---|---|---|---|---|
+| `cc.bot.state` | server | json | 1.0 | ✅ | bot 在忙什么（任务 / 步骤 / 耗时 / wait / opts / optl / log / tasks[] / title）；字段表见 docs/bot-state-protocol.md |
+| `cc.status` | server | json | 1.0 / 2026-12-13 | ✅ | `busy`: boolean<br>`started_at`: number \| null<br>`ctx_pct`: integer<br>`turns`: integer<br>`worker`: string<br>`model`: string |
+| `cc.caps` | server | json | 1.0 / 2026-12-15 | ✅ | 服务端能力（JSON 字符串数组，取值见 caps） |
+| `cc.boot` | server | string | 1.0 / 2026-12-30 | ⏳ | 启动批次号（进程启动毫秒时刻）；变了 ＝ 服务端重启过 |
+| `cc.contract_version` | server | string | 1.0 / 2027-01-02 | ⏳ | 本契约版本号（如 "1.0"），跟 cc.caps 同一次写；缺这个键 ＝ 契约化之前的老服务端 |
+| `cc.lecture_media` | server | string | 1.0 / 2027-01-01 | ⏳ | `1` \| `0` |
+| `cc.attention` | server | json | 1.0 / 2026-12-19 | ✅ | `t`: integer |
+| `cc.device_id` | token_server | string | 1.0 / 2027-01-01 | — | 签票服务写进 JWT 顶层 attributes 的设备 id；App 不要覆盖；旧签法签出的票不带 |
+| `lk.agent.state` | voice_agent | string | 1.0 | ✅ | `listening` \| `thinking` \| `speaking` |
+
+### 总表 · 数据消息
+
+| topic | 发给谁 | reliable | 引入 | 客户端 | 载荷 |
+|---|---|---|---|---|---|
+| `cc.bot.step` | all | 否 | 1.0 | ✅ | `v`: integer<br>`sub?`: string<br>`lines`: string[]<br>`log?`: string (2026-12-14)<br>`n?`: integer (2026-12-14)<br>`spawn?`: any (2026-12-14) |
+| `cc.reply.meta` | all | 是 | 1.0 / 2026-12-14 | ✅ | `v`: `1`<br>`fid`: string<br>`queued`: boolean<br>`log?`: string |
+| `cc.reply.turn` | all | 是 | 1.0 / 2026-12-14 | ✅ | `v`: `1`<br>`fid`: string<br>`seq`: integer<br>`mode`: `"local"` \| `"live"` \| `"none"` \| `"skip"`<br>`paused?`: boolean |
+| `cc.playback.state` | all | 是 | 1.0 / 2026-12-15 | ✅ | `v`: `1`<br>`ver`: integer<br>`now`: integer<br>`fid`: string<br>`seq`: integer<br>`st`: `"playing"` \| `"paused"` \| `"idle"`<br>`pos`: number<br>`at`: integer<br>`dur`: number \| null<br>`mode`: `"local"` \| `"live"` \| `""`<br>`hold`: boolean<br>`q`: string[]<br>`queued`: integer<br>`pause_by`: `""` \| `"ptt"` \| `"manual"` (2026-12-22)<br>`shelved`: object (2026-12-22)<br>`op`: `"start"` \| `"pause"` \| `"resume"` \| `"seek"` \| `"end"` \| `"hold"` \| `"pause_by"` \| `"shelve"` \| `"unshelve"` \| `"queue"` \| `"reanchor"` \| `"dur"` (2026-12-27) |
+| `cc.line.state` | all | 是 | 1.0 / 2026-12-17 | ✅ | `v`: `1`<br>`id`: string<br>`state`: `"received"` \| `"queued"` \| `"submitted"` \| `"cancelled"`<br>`trev`: integer |
+| `cc.reply.stop` | all | 是 | 1.0 / 2026-12-14 | ✅ | `v`: `1`<br>`seq`: integer |
+| `cc.voice.transcript` | sender | 是 | 1.0 / 2026-12-07 | ✅ | `id`: string<br>`status`: `"ok"` \| `"no_voice"` \| `"failed"`<br>`text`: string |
+| `cc.file.ack` | sender | 是 | 1.0 / 2026-12-14 | ✅ | `v`: `1`<br>`id`: string<br>`status`: `"ok"` \| `"too_big"` \| `"bad_sender"` \| `"failed"`<br>`size?`: integer |
+| `cc.line.atts` | all_or_others | 是 | 1.0 / 2026-12-14 | ✅ | `v`: `1`<br>`id`: string<br>`atts`: types.att[] |
+| `cc.line.quote` | others | 是 | 1.0 / 2026-12-15 | ✅ | `v`: `1`<br>`id`: string<br>`quote`: object |
+| `cc.line.react` | all | 是 | 1.0 / 2026-12-16 | ✅ | `v`: `1`<br>`id`: string<br>`reactions`: object<br>`rrev?`: integer<br>`by?`: `"bot"`<br>`hint?`: string |
+
+### 总表 · 文本流
+
+| topic | 方向 | 引入 | 客户端 | attributes |
+|---|---|---|---|---|
+| `lk.chat` | App → 服务端 | 1.0 / 2026-10-05 | ✅ | `cc.gesture?`: `"nod"` \| `"shake"` \| `"wobble"` (2026-12-22)<br>`cc.optl?`: string (2026-12-22) |
+| `lk.transcription` | 服务端 → App | 1.0 / 2026-12-07 | ✅ | `lk.segment_id`: string<br>`lk.transcription_final`: `"true"`<br>`cc.oseq?`: string (caps:pipeline2)<br>`cc.trev?`: string<br>`cc.rrev?`: string<br>`cc.ts?`: string<br>`cc.log?`: string<br>`cc.state?`: string<br>`cc.source?`: `"app"` \| `"voice"` \| `"feishu"` \| `"inbox"` (2027-01-01)<br>`cc.spoken?`: `"1"` \| `"0"` (2027-01-01) |
+| `cc.ui` | 服务端 → App | 1.0 / 2026-12-29 | ⏳ | `lk.segment_id`: string<br>`cc.oseq?`: string (caps:pipeline2)<br>`cc.trev?`: string<br>`cc.rrev?`: string<br>`cc.ts?`: string<br>`cc.log?`: string<br>`cc.state`: string<br>`cc.source?`: `"app"` \| `"voice"` \| `"feishu"` \| `"inbox"` (2027-01-01)<br>`cc.spoken?`: `"1"` \| `"0"` (2027-01-01)<br>`cc.sid`: string<br>`cc.kind`: `"ask_form"` \| `"confirm"` \| `"ui_card"`<br>`cc.place`: `"inline"` \| `"sheet"`<br>`cc.template?`: `"bg_board"` \| `"lesson"` \| `"checklist"` \| `"table"` \| `"show"`<br>`cc.fid?`: string (caps:live_stage, 2027-01-01)<br>`cc.stage_idx?`: string (caps:live_stage, 2027-01-01)<br>`cc.stage_total?`: string (caps:live_stage, 2027-01-01) |
+
+### 总表 · 字节流
+
+| topic | 方向 | 引入 | 客户端 | attributes |
+|---|---|---|---|---|
+| `cc.voice` | App → 服务端 | 1.0 / 2026-12-07 | ✅ | `cc.quote?`: string (caps:quote, 2026-12-15)<br>`cc.atts?`: string (caps:voiceatts, 2026-12-21)<br>`cc.text?`: string (caps:voiceatts, 2026-12-21)<br>`cc.extmic?`: `"1"` (2026-12-22) |
+| `cc.file.up` | App → 服务端 | 1.0 / 2026-12-14 | ✅ | `kind?`: `"image"` \| `"file"`<br>`w?`: string (服务端不读)<br>`h?`: string (服务端不读)<br>`orig?`: `"0"` \| `"1"` (服务端不读) |
+| `cc.diag` | App → 服务端 | 1.0 / 2026-12-24 | ⏳ | `cc.device?`: string |
+| `cc.reply-audio` | 服务端 → App | 1.0 / 2026-12-09 | ✅ | `fid`: string<br>`duration`: string<br>`seq?`: string (2026-12-14)<br>`pre?`: `"1"` (2026-12-14) |
+| `cc.audio` | 服务端 → App | 1.0 / 2026-12-10 | ✅ | `kind`: `"voice"` \| `"reply"`<br>`ref`: string<br>`mime`: string |
+| `cc.file` | 服务端 → App | 1.0 / 2026-12-14 | ✅ | `id`: string<br>`variant`: `"thumb"` \| `"full"` |
+
+### 总表 · 聊天影子一行（`cc.history` / `cc.line.get`）
+
+`id`: string<br>`ts`: number<br>`side`: `"user"` \| `"bot"` \| `"notice"` \| `"tally"`<br>`source`: `"app"` \| `"voice"` \| `"feishu"` \| `"inbox"`<br>`text`: string<br>`voice_ref`: string<br>`seq`: integer<br>`oseq`: integer (caps:pipeline2)<br>`trev`: integer<br>`rrev`: integer<br>`spoken?`: boolean (2027-01-01)<br>`state?`: `"received"` \| `"queued"` \| `"submitted"` \| `"abandoned"` \| `"failed"` \| `"rejected"` \| `"deleted"` \| `"cancelled"`<br>`log?`: string<br>`atts?`: types.att[]<br>`quote?`: object<br>`reactions?`: object<br>`ui?`: object<br>`cut?`: boolean
+
+### 总表 · 共用类型
+
+- `types.att`：`id`: string；`kind`: `"image"` \| `"file"`；`name`: string；`mime`: string；`size`: integer；`w?`: integer；`h?`: integer；`cap?`: string
+- `types.quote`：`v`: `1`；`id`: string；`from`: `"bot"` \| `"me"` \| `"notice"`；`name`: string；`kind`: `"text"` \| `"voice"` \| `"image"` \| `"file"`；`part?`: boolean；`text?`: string；`att?`: object
+- `types.quote_preview`：`id`: string；`from`: string；`name`: string；`kind`: string；`part?`: boolean；`text?`: string；`att?`: object
+
+### 总表 · caps
+
+`quote`（2026-12-15）、`react`（2026-12-16）、`pipeline2`（2026-12-16）、`stop`（2026-12-17）、`cancel`（2026-12-17）、`voiceack`（2026-12-17）、`resubmit`（2026-12-17）、`voiceatts`（2026-12-21）、`a2ui`（2026-12-29）、`voice`（2026-12-31）、`lecture_mode`（2027-01-01）、`live_stage`（2027-01-01）
+
+### 总表 · 段 id 前缀
+
+| 前缀 | 影子 side | 说明 |
+|---|---|---|
+| `ccr-` | bot | 播放器收下的回复 / BotCore 自己跑 App 那轮的回复；后缀是 fid |
+| `ccm-` | bot | 别的通道那轮没念出来的回复（飞书私聊、inbox 回合） |
+| `ccu-` | user | 主人在别的通道说的 |
+| `ccn-` | notice | 提示行 |
+| `ccv-` | user | 按住说话的转写（后缀 clip id） |
+| `cca-` | user | App 打的字（后缀字节流 id）/ 带附件的消息（后缀 cid）/ 卡片回答 |
+| `ccf-` | bot | bot 发的图 / 文件 |
+| `cck-` | bot | A2UI 卡片（走 cc.ui，不走 lk.transcription） |
+| `cct-` | tally | 「用时 · 步数」，App 自己写，服务端不发 |
+
+### 总表 · 签票服务（HTTP）
+
+| 接口 / 签法 | 说明 |
+|---|---|
+| `POST /api/token` | 取票：query room，body {}；回 {serverUrl, roomName, participantName, participantToken} |
+| `GET /api/rooms` | 房间列表 {rooms:[…], at}；每项总带 avatar / voice / lecture_media（可为 null），可缺 display_name / profile_rev |
+| `GET /api/local/info` | 本地一键版探测（无鉴权） |
+| `device_hmac`（X-CC-Device, X-CC-Ts, X-CC-Sig） | X-CC-Sig = hex(HMAC-SHA256(设备密钥串的 UTF-8 字节, "<scope>:<ts>:<设备 id>"))，小写 |
+| ~~`shared_hmac`~~（1.0 废弃，2.0 删除，改用 `device_hmac`）（X-CC-Ts, X-CC-Sig） | 旧签法：所有设备共用一把密钥，msg = "<scope>:<ts>"；本地一键版继续用 |
+
+<!-- END GENERATED: contract-index -->
 
 ## 怎么选：RPC / 属性 / 数据消息
 

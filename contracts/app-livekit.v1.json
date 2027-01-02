@@ -1,0 +1,2903 @@
+{
+  "contract": "closecrab-app-livekit",
+  "version": "1.0",
+  "released": "2027-01-02",
+  "doc": "docs/livekit-cross-end-contract.md",
+  "version_policy": {
+    "minor": "只加不改：新接口、已有载荷加可选字段、已有枚举加取值、新 caps。客户端必须忽略不认识的字段 / 取值。",
+    "major": "任何会让旧端出错的改动：删接口 / 删字段、改名、改类型、可选变必填、改语义、收窄取值。",
+    "deprecation": "先在这里给条目加 deprecated {since, remove_in, replacement, note}（小版本），至少保留一个小版本、两端都切走后，才能在下一个大版本删除。"
+  },
+  "conventions": {
+    "speaker_identity": "{room}-speaker（房间名 ＝ bot 名）；服务端 RPC 全部注册在它上面",
+    "app_identity": "^voice_assistant_user_[0-9a-f-]{36}$",
+    "rpc_response": "JSON 对象，恒有 ok:boolean；RPC 回包上限 15 KiB，服务端按 14 KB 截",
+    "attribute_values": "LiveKit 属性只能是字符串；encoding=json 的值是 JSON 字符串",
+    "types": "string / integer / number / boolean / object / array / any；nullable=true 允许 null；required=false 可缺"
+  },
+  "types": {
+    "att": {
+      "id": {
+        "type": "string",
+        "required": true
+      },
+      "kind": {
+        "type": "string",
+        "required": true,
+        "enum": [
+          "image",
+          "file"
+        ]
+      },
+      "name": {
+        "type": "string",
+        "required": true
+      },
+      "mime": {
+        "type": "string",
+        "required": true
+      },
+      "size": {
+        "type": "integer",
+        "required": true
+      },
+      "w": {
+        "type": "integer",
+        "required": false,
+        "doc": "只有图片有"
+      },
+      "h": {
+        "type": "integer",
+        "required": false,
+        "doc": "只有图片有"
+      },
+      "cap": {
+        "type": "string",
+        "required": false,
+        "doc": "bot <send-file caption> 的说明"
+      }
+    },
+    "quote": {
+      "v": {
+        "type": "integer",
+        "required": true,
+        "const": 1
+      },
+      "id": {
+        "type": "string",
+        "required": true,
+        "doc": "[0-9A-Za-z_.:-]{1,128}"
+      },
+      "from": {
+        "type": "string",
+        "required": true,
+        "enum": [
+          "bot",
+          "me",
+          "notice"
+        ]
+      },
+      "name": {
+        "type": "string",
+        "required": true
+      },
+      "kind": {
+        "type": "string",
+        "required": true,
+        "enum": [
+          "text",
+          "voice",
+          "image",
+          "file"
+        ]
+      },
+      "part": {
+        "type": "boolean",
+        "required": false
+      },
+      "text": {
+        "type": "string",
+        "required": false,
+        "doc": "text / voice 必填，App 截 1500"
+      },
+      "att": {
+        "type": "object",
+        "required": false,
+        "doc": "image / file 必填：{id, kind, name}"
+      }
+    },
+    "quote_preview": {
+      "id": {
+        "type": "string",
+        "required": true
+      },
+      "from": {
+        "type": "string",
+        "required": true
+      },
+      "name": {
+        "type": "string",
+        "required": true
+      },
+      "kind": {
+        "type": "string",
+        "required": true
+      },
+      "part": {
+        "type": "boolean",
+        "required": false
+      },
+      "text": {
+        "type": "string",
+        "required": false,
+        "doc": "≤200 字预览"
+      },
+      "att": {
+        "type": "object",
+        "required": false,
+        "doc": "{id, kind, name}"
+      }
+    }
+  },
+  "caps": [
+    {
+      "name": "quote",
+      "added": "2026-12-15"
+    },
+    {
+      "name": "react",
+      "added": "2026-12-16"
+    },
+    {
+      "name": "pipeline2",
+      "added": "2026-12-16"
+    },
+    {
+      "name": "stop",
+      "added": "2026-12-17"
+    },
+    {
+      "name": "cancel",
+      "added": "2026-12-17"
+    },
+    {
+      "name": "voiceack",
+      "added": "2026-12-17"
+    },
+    {
+      "name": "resubmit",
+      "added": "2026-12-17"
+    },
+    {
+      "name": "voiceatts",
+      "added": "2026-12-21"
+    },
+    {
+      "name": "a2ui",
+      "added": "2026-12-29"
+    },
+    {
+      "name": "voice",
+      "added": "2026-12-31"
+    },
+    {
+      "name": "lecture_mode",
+      "added": "2027-01-01"
+    },
+    {
+      "name": "live_stage",
+      "added": "2027-01-01"
+    }
+  ],
+  "rpcs": [
+    {
+      "name": "cc.playback.pause",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "auth": "none",
+      "client": "done",
+      "doc": "暂停（12-14 起整个队列停）",
+      "doc_ref": "§1",
+      "request": {
+        "fid": {
+          "type": "string",
+          "required": false,
+          "doc": "不传 ＝ 当前段；带 fid 只在播放器正放这段时才动播放器"
+        },
+        "reason": {
+          "type": "string",
+          "required": false,
+          "doc": "`ptt` ＝ 按住说话自动停；不带 ＝ 手动",
+          "enum": [
+            "ptt"
+          ],
+          "added": "2026-12-22"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "error": {
+          "type": "string",
+          "required": false,
+          "doc": "ok:false 时 `error` 是给人看的中文短句（例如「sec 超出范围」「没有可重播的段」），**不是机器码**，App 不要按它分支；执行层 `BotVoiceClient.rpc` 判定做不了时只回 {ok:false}"
+        }
+      }
+    },
+    {
+      "name": "cc.playback.resume",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "auth": "none",
+      "client": "done",
+      "doc": "继续",
+      "doc_ref": "§1",
+      "request": {
+        "fid": {
+          "type": "string",
+          "required": false,
+          "doc": "是搁置的段（shelved）⇒ 从停的位置接着放"
+        },
+        "reason": {
+          "type": "string",
+          "required": false,
+          "doc": "`ptt` 只放开按住说话停的",
+          "enum": [
+            "ptt"
+          ],
+          "added": "2026-12-22"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "error": {
+          "type": "string",
+          "required": false,
+          "doc": "ok:false 时 `error` 是给人看的中文短句（例如「sec 超出范围」「没有可重播的段」），**不是机器码**，App 不要按它分支；执行层 `BotVoiceClient.rpc` 判定做不了时只回 {ok:false}"
+        }
+      }
+    },
+    {
+      "name": "cc.playback.stop",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "auth": "none",
+      "client": "done",
+      "doc": "停当前段（历史队列连播时只停当前段，队列下一段仍续播）",
+      "doc_ref": "§1",
+      "request": {},
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "error": {
+          "type": "string",
+          "required": false,
+          "doc": "ok:false 时 `error` 是给人看的中文短句（例如「sec 超出范围」「没有可重播的段」），**不是机器码**，App 不要按它分支；执行层 `BotVoiceClient.rpc` 判定做不了时只回 {ok:false}"
+        }
+      }
+    },
+    {
+      "name": "cc.playback.skip",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "auth": "none",
+      "client": "done",
+      "doc": "跳过这段，下一段立刻开播",
+      "doc_ref": "§1",
+      "request": {
+        "fid": {
+          "type": "string",
+          "required": false,
+          "doc": "不传 ＝ 当前段"
+        },
+        "scope": {
+          "type": "string",
+          "required": false,
+          "doc": "turn（默认）/ section（只跳当前 1 节）",
+          "enum": [
+            "turn",
+            "section"
+          ],
+          "added": "2027-01-01",
+          "caps": "live_stage"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "error": {
+          "type": "string",
+          "required": false,
+          "doc": "ok:false 时 `error` 是给人看的中文短句（例如「sec 超出范围」「没有可重播的段」），**不是机器码**，App 不要按它分支；执行层 `BotVoiceClient.rpc` 判定做不了时只回 {ok:false}"
+        }
+      }
+    },
+    {
+      "name": "cc.playback.replay",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "auth": "none",
+      "client": "done",
+      "doc": "重播：这段排到播放队列最前面，房间里每台设备一起放；重播缓存没了 ok:false",
+      "doc_ref": "§1",
+      "request": {
+        "fid": {
+          "type": "string",
+          "required": false,
+          "doc": "不传 ＝ 当前段"
+        },
+        "queue": {
+          "type": "array",
+          "required": false,
+          "doc": "后续段 fid（≤16），顺序连播",
+          "items": "string",
+          "max_items": 16,
+          "added": "2027-01-01",
+          "caps": "live_stage"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "error": {
+          "type": "string",
+          "required": false,
+          "doc": "ok:false 时 `error` 是给人看的中文短句（例如「sec 超出范围」「没有可重播的段」），**不是机器码**，App 不要按它分支；执行层 `BotVoiceClient.rpc` 判定做不了时只回 {ok:false}"
+        }
+      }
+    },
+    {
+      "name": "cc.playback.seek",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "auth": "none",
+      "client": "done",
+      "doc": "跳到位置",
+      "doc_ref": "§1",
+      "request": {
+        "delta": {
+          "type": "number",
+          "required": false,
+          "doc": "比例 −1…1（和 sec 二选一）",
+          "minimum": -1,
+          "maximum": 1
+        },
+        "sec": {
+          "type": "number",
+          "required": false,
+          "doc": "秒数 ±3600（新 App 用）",
+          "minimum": -3600,
+          "maximum": 3600,
+          "added": "2026-12-15"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "error": {
+          "type": "string",
+          "required": false,
+          "doc": "ok:false 时 `error` 是给人看的中文短句（例如「sec 超出范围」「没有可重播的段」），**不是机器码**，App 不要按它分支；执行层 `BotVoiceClient.rpc` 判定做不了时只回 {ok:false}"
+        }
+      }
+    },
+    {
+      "name": "cc.playback.state",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-15",
+      "auth": "none",
+      "client": "done",
+      "doc": "拉一次服务端播放状态；调过的 App 记为「认服务端状态」",
+      "doc_ref": "§1",
+      "request": {},
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "state": {
+          "type": "object",
+          "required": true,
+          "doc": "同数据包 cc.playback.state 的载荷",
+          "ref": "data:cc.playback.state"
+        },
+        "now": {
+          "type": "integer",
+          "required": true,
+          "doc": "服务端毫秒时间（校时样本）"
+        }
+      }
+    },
+    {
+      "name": "cc.playback.progress",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "auth": "none",
+      "client": "done",
+      "doc": "播放进度",
+      "doc_ref": "§1",
+      "request": {},
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "active": {
+          "type": "boolean",
+          "required": true,
+          "doc": "有没有在管的段；和 paused 是两位独立信息"
+        },
+        "paused": {
+          "type": "boolean",
+          "required": false,
+          "doc": "只在有当前段时出现"
+        },
+        "played": {
+          "type": "number",
+          "required": false,
+          "doc": "已播秒数，有当前段时出现"
+        },
+        "total": {
+          "type": "number",
+          "required": false,
+          "doc": "总秒数；还在生成时为 null，**不许编分母**",
+          "nullable": true
+        },
+        "fid": {
+          "type": "string",
+          "required": false,
+          "doc": "播完后 active=false 但 fid 保留（用来显示重播）"
+        },
+        "queued": {
+          "type": "integer",
+          "required": true,
+          "doc": "排在当前段后面还没轮到的正式回复段数",
+          "added": "2026-12-14"
+        }
+      }
+    },
+    {
+      "name": "cc.history",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-10",
+      "auth": "none",
+      "client": "done",
+      "doc": "断线补拉聊天记录（不鉴权）",
+      "doc_ref": "§5",
+      "request": {
+        "since_seq": {
+          "type": "integer",
+          "required": false,
+          "doc": "> 0 给 seq 比它大的、升序；不传 / ≤0 给最近 limit 条"
+        },
+        "limit": {
+          "type": "integer",
+          "required": false,
+          "doc": "默认 200，上限 500",
+          "default": 200,
+          "maximum": 500
+        },
+        "mode": {
+          "type": "string",
+          "required": false,
+          "doc": "`latest` ＝ 按 oseq 从新往旧翻页",
+          "enum": [
+            "latest"
+          ],
+          "caps": "pipeline2"
+        },
+        "before_oseq": {
+          "type": "integer",
+          "required": false,
+          "doc": "latest 翻页游标"
+        },
+        "before_id": {
+          "type": "string",
+          "required": false,
+          "doc": "latest 翻页游标（同 oseq 时比 id）"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "lines": {
+          "type": "array",
+          "required": true,
+          "doc": "影子行（见 shadow_line），回包按 14 KB 截",
+          "items": "shadow_line"
+        },
+        "more": {
+          "type": "boolean",
+          "required": true,
+          "doc": "true ＝ 还有，拿 last_seq（since）/ oldest_oseq+oldest_id（latest）再调"
+        },
+        "last_seq": {
+          "type": "integer",
+          "required": false,
+          "doc": "since 模式必有"
+        },
+        "head_seq": {
+          "type": "integer",
+          "required": true,
+          "doc": "服务端当前最大 seq"
+        },
+        "oldest_oseq": {
+          "type": "integer",
+          "required": false,
+          "doc": "latest 模式：本页最旧一行的 oseq"
+        },
+        "oldest_id": {
+          "type": "string",
+          "required": false,
+          "doc": "latest 模式：本页最旧一行的 id"
+        },
+        "error": {
+          "type": "string",
+          "required": false,
+          "doc": "没开影子时 `没有聊天影子`（中文人话，不是机器码），此时 lines=[]、more=false、last_seq=head_seq=0"
+        }
+      }
+    },
+    {
+      "name": "cc.line.cancel",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-17",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "取消一条还在排队的消息",
+      "doc_ref": "§1",
+      "request": {
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "行 id（cca- / ccv-）"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "status": {
+          "type": "string",
+          "required": false,
+          "doc": "ok 时必有",
+          "enum": [
+            "cancelled",
+            "running",
+            "done",
+            "unknown"
+          ]
+        }
+      },
+      "errors": [
+        "bad_request"
+      ],
+      "error_field": "error",
+      "caps": "cancel"
+    },
+    {
+      "name": "cc.line.resubmit",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-17",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "已取消的按原编号重发",
+      "doc_ref": "§1",
+      "request": {
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "已取消的那条（cca- / ccv-）"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "status": {
+          "type": "string",
+          "required": false,
+          "doc": "ok 时必有",
+          "enum": [
+            "resubmitted",
+            "queued",
+            "running",
+            "done",
+            "unknown"
+          ]
+        }
+      },
+      "errors": [
+        "bad_request",
+        "not_ready"
+      ],
+      "error_field": "error",
+      "caps": "resubmit"
+    },
+    {
+      "name": "cc.turn.stop",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-17",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "只停当前前台这一轮，后台子 agent 不动",
+      "doc_ref": "§1",
+      "request": {
+        "log": {
+          "type": "string",
+          "required": false,
+          "doc": "可带，目前不看"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "stopped": {
+          "type": "boolean",
+          "required": false,
+          "doc": "ok 时必有；false ＝ 当时没有在跑的一轮"
+        }
+      },
+      "errors": [
+        "bad_request",
+        "not_ready",
+        "timeout",
+        "failed"
+      ],
+      "error_field": "error",
+      "caps": "stop"
+    },
+    {
+      "name": "cc.loc",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-23",
+      "auth": "app_only",
+      "client": "pending",
+      "doc": "位置变了才调；下一条交给 bot 的消息插一行 [位置: …]；不收坐标",
+      "doc_ref": "§1",
+      "request": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "doc": "粗略地名，≤60 字"
+        },
+        "tz": {
+          "type": "string",
+          "required": true,
+          "doc": "IANA 时区名"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        }
+      },
+      "errors": [
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.diag.upload",
+      "kind": "rpc",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-24",
+      "auth": "none",
+      "client": "pending",
+      "doc": "服务端调房间里的 App；App 用字节流 cc.diag 把日志传上来",
+      "doc_ref": "§1",
+      "request": {
+        "minutes": {
+          "type": "integer",
+          "required": true,
+          "doc": "要最近几分钟的 diag 日志"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "bytes": {
+          "type": "integer",
+          "required": false,
+          "doc": "App 回"
+        }
+      }
+    },
+    {
+      "name": "cc.line.get",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-16",
+      "auth": "none",
+      "client": "pending",
+      "doc": "按 id 取一行（pending：cc.post / 语音还在处理）",
+      "doc_ref": "§1",
+      "request": {
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "行 id"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "status": {
+          "type": "string",
+          "required": false,
+          "doc": "ok 时必有",
+          "enum": [
+            "pending",
+            "line",
+            "unknown",
+            "gone"
+          ]
+        },
+        "line": {
+          "type": "object",
+          "required": false,
+          "doc": "status=line 时：一行影子（见 shadow_line）",
+          "ref": "shadow_line"
+        }
+      },
+      "errors": [
+        "bad_request"
+      ],
+      "error_field": "error",
+      "caps": "pipeline2"
+    },
+    {
+      "name": "cc.audio",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-10",
+      "auth": "none",
+      "client": "done",
+      "doc": "历史行音频按需取回；音频随后走字节流 cc.audio",
+      "doc_ref": "§5b",
+      "request": {
+        "kind": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "voice",
+            "reply"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "required": true,
+          "doc": "voice：clip id；reply：fid"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "kind": {
+          "type": "string",
+          "required": false
+        },
+        "ref": {
+          "type": "string",
+          "required": false
+        },
+        "mime": {
+          "type": "string",
+          "required": false,
+          "doc": "ok 时"
+        },
+        "bytes": {
+          "type": "integer",
+          "required": false,
+          "doc": "ok 时"
+        },
+        "can_regen": {
+          "type": "boolean",
+          "required": false,
+          "doc": "error=not_synthesized 时：记着原文、能重新生成",
+          "added": "2026-12-16"
+        }
+      },
+      "errors": [
+        "expired",
+        "not_synthesized",
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.audio.regen",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-16",
+      "auth": "none",
+      "client": "done",
+      "doc": "拿记下的原文现合成一次",
+      "doc_ref": "§5b",
+      "request": {
+        "kind": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "reply"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "required": true,
+          "doc": "fid"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "kind": {
+          "type": "string",
+          "required": false
+        },
+        "ref": {
+          "type": "string",
+          "required": false
+        },
+        "pending": {
+          "type": "boolean",
+          "required": false,
+          "doc": "true ＝ 在现合成，完成后走字节流 cc.audio"
+        },
+        "mime": {
+          "type": "string",
+          "required": false
+        },
+        "bytes": {
+          "type": "integer",
+          "required": false
+        }
+      },
+      "errors": [
+        "expired",
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.reply.got",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "App 把提前推来的完整音频写完盘回 got",
+      "doc_ref": "§1",
+      "request": {
+        "fid": {
+          "type": "string",
+          "required": false,
+          "doc": "单段（老写法）"
+        },
+        "fids": {
+          "type": "array",
+          "required": false,
+          "doc": "≤100 段",
+          "items": "string",
+          "max_items": 100,
+          "added": "2026-12-15"
+        },
+        "sync": {
+          "type": "boolean",
+          "required": false,
+          "doc": "true ＝ 认服务端状态",
+          "added": "2026-12-15"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        }
+      },
+      "errors": [
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.reply.done",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "App 本地播完 / 放弃这段",
+      "doc_ref": "§1",
+      "request": {
+        "fid": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        }
+      },
+      "errors": [
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.turn.steps",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "auth": "none",
+      "client": "done",
+      "doc": "按日志 id 拉一轮的全部步骤（不鉴权）",
+      "doc_ref": "§1",
+      "request": {
+        "log": {
+          "type": "string",
+          "required": true,
+          "doc": "日志 id（cc.bot.state.log / cc.bot.step.log）"
+        },
+        "since": {
+          "type": "integer",
+          "required": false,
+          "doc": "分页游标"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "log": {
+          "type": "string",
+          "required": true
+        },
+        "src": {
+          "type": "string",
+          "required": false,
+          "doc": "mem / db",
+          "enum": [
+            "mem",
+            "db"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "required": false,
+          "enum": [
+            "running",
+            "done",
+            "error",
+            "interrupted"
+          ]
+        },
+        "total": {
+          "type": "integer",
+          "required": false
+        },
+        "steps": {
+          "type": "array",
+          "required": false,
+          "items": "string"
+        },
+        "more": {
+          "type": "boolean",
+          "required": false
+        },
+        "next": {
+          "type": "integer",
+          "required": false
+        },
+        "started": {
+          "type": "any",
+          "required": false
+        },
+        "duration": {
+          "type": "number",
+          "required": false
+        },
+        "ctx_pct": {
+          "type": "integer",
+          "required": false
+        },
+        "turn_no": {
+          "type": "integer",
+          "required": false
+        },
+        "worker": {
+          "type": "string",
+          "required": false
+        },
+        "model": {
+          "type": "string",
+          "required": false
+        },
+        "task": {
+          "type": "string",
+          "required": false
+        },
+        "title": {
+          "type": "string",
+          "required": false
+        },
+        "omitted": {
+          "type": "any",
+          "required": false
+        },
+        "subs": {
+          "type": "array",
+          "required": false,
+          "items": "string"
+        },
+        "spawns": {
+          "type": "array",
+          "required": false,
+          "items": "object"
+        }
+      },
+      "errors": [
+        "not_found",
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.turn.step.detail",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-15",
+      "auth": "none",
+      "client": "done",
+      "doc": "步骤页点一行展开完整命令和结果（不鉴权）",
+      "doc_ref": "§1",
+      "request": {
+        "log": {
+          "type": "string",
+          "required": true
+        },
+        "n": {
+          "type": "integer",
+          "required": true,
+          "doc": "steps[] 下标"
+        },
+        "r": {
+          "type": "integer",
+          "required": false,
+          "doc": "App 配到的结果行下标"
+        },
+        "off": {
+          "type": "integer",
+          "required": false,
+          "doc": "分页起点（Unicode 码点）"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "log": {
+          "type": "string",
+          "required": false
+        },
+        "n": {
+          "type": "integer",
+          "required": false
+        },
+        "line": {
+          "type": "string",
+          "required": false
+        },
+        "src": {
+          "type": "string",
+          "required": false
+        },
+        "full": {
+          "type": "boolean",
+          "required": false
+        },
+        "has_out": {
+          "type": "boolean",
+          "required": false
+        },
+        "cmd_len": {
+          "type": "integer",
+          "required": false
+        },
+        "out_len": {
+          "type": "integer",
+          "required": false
+        },
+        "off": {
+          "type": "integer",
+          "required": false
+        },
+        "next": {
+          "type": "integer",
+          "required": false
+        },
+        "more": {
+          "type": "boolean",
+          "required": false
+        },
+        "cmd_part": {
+          "type": "string",
+          "required": false
+        },
+        "out_part": {
+          "type": "string",
+          "required": false
+        },
+        "tool": {
+          "type": "string",
+          "required": false
+        },
+        "pending": {
+          "type": "boolean",
+          "required": false
+        },
+        "lines": {
+          "type": "any",
+          "required": false
+        },
+        "omitted": {
+          "type": "any",
+          "required": false
+        },
+        "err": {
+          "type": "any",
+          "required": false
+        },
+        "note": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "errors": [
+        "not_found",
+        "bad_index",
+        "not_tool",
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.post",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "「这几个附件＋这段字」是一条消息的提交点；最多等 30 秒附件到齐",
+      "doc_ref": "§5c",
+      "request": {
+        "cid": {
+          "type": "string",
+          "required": true,
+          "doc": "App 起的消息 id，同 cid 重试幂等"
+        },
+        "text": {
+          "type": "string",
+          "required": false,
+          "doc": "≤2000 字"
+        },
+        "atts": {
+          "type": "array",
+          "required": true,
+          "doc": "att id，≤9",
+          "items": "string",
+          "max_items": 9
+        },
+        "quote": {
+          "type": "object",
+          "required": false,
+          "doc": "引用对象（见 types.quote）",
+          "ref": "types.quote",
+          "caps": "quote",
+          "added": "2026-12-15"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "id": {
+          "type": "string",
+          "required": false,
+          "doc": "`cca-<cid>`"
+        },
+        "oseq": {
+          "type": "integer",
+          "required": false,
+          "caps": "pipeline2",
+          "added": "2026-12-16"
+        },
+        "trev": {
+          "type": "integer",
+          "required": false,
+          "added": "2026-12-16"
+        },
+        "ts": {
+          "type": "number",
+          "required": false,
+          "added": "2026-12-16"
+        },
+        "state": {
+          "type": "string",
+          "required": false,
+          "added": "2026-12-16"
+        },
+        "ids": {
+          "type": "array",
+          "required": false,
+          "doc": "error=missing 时：没到齐的 att id",
+          "items": "string"
+        }
+      },
+      "errors": [
+        "missing",
+        "too_many",
+        "not_ready",
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.file.get",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "auth": "none",
+      "client": "done",
+      "doc": "取附件；内容随后走字节流 cc.file，可能比回执先到",
+      "doc_ref": "§5c",
+      "request": {
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "att id"
+        },
+        "variant": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "thumb",
+            "full"
+          ]
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "id": {
+          "type": "string",
+          "required": false
+        },
+        "variant": {
+          "type": "string",
+          "required": false
+        },
+        "mime": {
+          "type": "string",
+          "required": false
+        },
+        "bytes": {
+          "type": "integer",
+          "required": false
+        }
+      },
+      "errors": [
+        "expired",
+        "bad_request"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.react",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-16",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "给 bot 的一行点 / 撤回表情",
+      "doc_ref": "§5e",
+      "request": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "bot 那一行的段 id"
+        },
+        "emoji": {
+          "type": "string",
+          "required": true,
+          "doc": "白名单里的表情"
+        },
+        "on": {
+          "type": "boolean",
+          "required": false,
+          "doc": "缺省 true；false ＝ 撤回",
+          "default": true
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "id": {
+          "type": "string",
+          "required": false
+        },
+        "reactions": {
+          "type": "object",
+          "required": false,
+          "doc": "整份状态 {emoji: ts}"
+        },
+        "rrev": {
+          "type": "integer",
+          "required": false,
+          "doc": "表情版本（影子行 rrev）"
+        }
+      },
+      "errors": [
+        "bad_request",
+        "not_found",
+        "not_bot",
+        "not_ready"
+      ],
+      "error_field": "error",
+      "caps": "react"
+    },
+    {
+      "name": "cc.attention",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-19",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "App 有用户操作时发（App 端节流 60 秒）",
+      "doc_ref": "§1",
+      "request": {},
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "t": {
+          "type": "integer",
+          "required": false,
+          "doc": "记下的毫秒时刻（服务端钟）"
+        }
+      },
+      "errors": [
+        "not_app"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.profile.set",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-20",
+      "auth": "app_only",
+      "client": "done",
+      "doc": "bot 名片：头像 emoji / 显示名 / TTS 声音 / 讲课模式",
+      "doc_ref": "§5f",
+      "request": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "const": 1
+        },
+        "avatar": {
+          "type": "string",
+          "required": false,
+          "doc": "一个 emoji（≤16 码位）；\"\"/null 清掉",
+          "nullable": true
+        },
+        "display_name": {
+          "type": "string",
+          "required": false,
+          "doc": "≤32 字",
+          "nullable": true
+        },
+        "voice": {
+          "type": "string",
+          "required": false,
+          "doc": "speech/voices.py 的 18 个名字之一",
+          "nullable": true,
+          "caps": "voice",
+          "added": "2026-12-31"
+        },
+        "lecture_media": {
+          "type": "boolean",
+          "required": false,
+          "doc": "严格布尔",
+          "caps": "lecture_mode",
+          "added": "2027-01-01"
+        },
+        "if_unset": {
+          "type": "boolean",
+          "required": false,
+          "doc": "迁移用：服务端已有就不改"
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "applied": {
+          "type": "boolean",
+          "required": false
+        },
+        "profile": {
+          "type": "object",
+          "required": false,
+          "doc": "{rev, lecture_media, display_name?, avatar?, voice?}；voice 是当前生效值，可能不在 18 个名单里"
+        }
+      },
+      "errors": [
+        "bad_request",
+        "not_app",
+        "not_ready"
+      ],
+      "error_field": "error"
+    },
+    {
+      "name": "cc.ui.action",
+      "kind": "rpc",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-29",
+      "auth": "none",
+      "client": "pending",
+      "doc": "App 点 A2UI 卡片按钮；入参上限 8 KB；5 秒内重复点击回 ignored",
+      "doc_ref": "§5g",
+      "request": {
+        "message": {
+          "type": "object",
+          "required": true,
+          "doc": "A2UI v1.0 renderer→agent 消息原样（action 或 error）"
+        },
+        "gesture": {
+          "type": "string",
+          "required": false,
+          "doc": "只在头部手势触发时带",
+          "enum": [
+            "nod",
+            "shake",
+            "wobble"
+          ]
+        }
+      },
+      "response": {
+        "ok": {
+          "type": "boolean",
+          "required": true,
+          "doc": "false 不是故障，是「这个动作现在做不了」"
+        },
+        "result": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "sent_to_model",
+            "logged",
+            "ignored",
+            "rejected"
+          ]
+        },
+        "sid": {
+          "type": "string",
+          "required": false
+        },
+        "line": {
+          "type": "string",
+          "required": false,
+          "doc": "卡片影子行 id cck-…"
+        },
+        "reason": {
+          "type": "string",
+          "required": false,
+          "enum": [
+            "duplicate",
+            "bad_request",
+            "bad_version",
+            "unknown_surface",
+            "already_answered",
+            "bad_action",
+            "bad_value",
+            "gesture_not_allowed",
+            "bad_ticket",
+            "unknown_ticket",
+            "wrong_surface",
+            "expired",
+            "already_used",
+            "failed"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "required": false,
+          "doc": "给人看的中文原因"
+        }
+      },
+      "caps": "a2ui"
+    }
+  ],
+  "participant_attributes": [
+    {
+      "name": "cc.bot.state",
+      "writer": "server",
+      "encoding": "json",
+      "since": "1.0",
+      "client": "done",
+      "doc": "bot 在忙什么（任务 / 步骤 / 耗时 / wait / opts / optl / log / tasks[] / title）；字段表见 docs/bot-state-protocol.md",
+      "doc_ref": "§2"
+    },
+    {
+      "name": "cc.status",
+      "writer": "server",
+      "encoding": "json",
+      "since": "1.0",
+      "added": "2026-12-13",
+      "client": "done",
+      "fields": {
+        "busy": {
+          "type": "boolean",
+          "required": true
+        },
+        "started_at": {
+          "type": "number",
+          "required": true,
+          "doc": "epoch 秒；空闲时 null",
+          "nullable": true
+        },
+        "ctx_pct": {
+          "type": "integer",
+          "required": true
+        },
+        "turns": {
+          "type": "integer",
+          "required": true
+        },
+        "worker": {
+          "type": "string",
+          "required": true,
+          "doc": "缩写"
+        },
+        "model": {
+          "type": "string",
+          "required": true,
+          "doc": "缩写"
+        }
+      },
+      "doc": "聊天页底部那行小灰字",
+      "doc_ref": "§2"
+    },
+    {
+      "name": "cc.caps",
+      "writer": "server",
+      "encoding": "json",
+      "since": "1.0",
+      "added": "2026-12-15",
+      "client": "done",
+      "doc": "服务端能力（JSON 字符串数组，取值见 caps）",
+      "doc_ref": "§2"
+    },
+    {
+      "name": "cc.boot",
+      "writer": "server",
+      "encoding": "string",
+      "since": "1.0",
+      "added": "2026-12-30",
+      "client": "pending",
+      "doc": "启动批次号（进程启动毫秒时刻）；变了 ＝ 服务端重启过",
+      "doc_ref": "§2"
+    },
+    {
+      "name": "cc.contract_version",
+      "writer": "server",
+      "encoding": "string",
+      "since": "1.0",
+      "added": "2027-01-02",
+      "client": "pending",
+      "doc": "本契约版本号（如 \"1.0\"），跟 cc.caps 同一次写；缺这个键 ＝ 契约化之前的老服务端",
+      "doc_ref": "版本策略"
+    },
+    {
+      "name": "cc.lecture_media",
+      "writer": "server",
+      "encoding": "string",
+      "since": "1.0",
+      "added": "2027-01-01",
+      "client": "pending",
+      "values": [
+        "1",
+        "0"
+      ],
+      "doc": "多媒体讲课模式实时值",
+      "doc_ref": "§2"
+    },
+    {
+      "name": "cc.attention",
+      "writer": "server",
+      "encoding": "json",
+      "since": "1.0",
+      "added": "2026-12-19",
+      "client": "done",
+      "fields": {
+        "t": {
+          "type": "integer",
+          "required": true,
+          "doc": "用户最后活跃毫秒时刻（服务端钟）"
+        }
+      },
+      "doc": "写入限频 20 秒",
+      "doc_ref": "§2"
+    },
+    {
+      "name": "cc.device_id",
+      "writer": "token_server",
+      "encoding": "string",
+      "since": "1.0",
+      "added": "2027-01-01",
+      "client": "n/a",
+      "doc": "签票服务写进 JWT 顶层 attributes 的设备 id；App 不要覆盖；旧签法签出的票不带",
+      "doc_ref": "§5i"
+    },
+    {
+      "name": "lk.agent.state",
+      "writer": "voice_agent",
+      "encoding": "string",
+      "since": "1.0",
+      "client": "done",
+      "values": [
+        "listening",
+        "thinking",
+        "speaking"
+      ],
+      "doc": "语音助手 agent（独立仓库）写",
+      "doc_ref": "§2"
+    }
+  ],
+  "data_messages": [
+    {
+      "topic": "cc.bot.step",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "reliable": false,
+      "delivery": "all",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true
+        },
+        "sub": {
+          "type": "string",
+          "required": false,
+          "doc": "Agent 调用 id 后 12 位；空 ＝ 主 agent"
+        },
+        "lines": {
+          "type": "array",
+          "required": true,
+          "items": "string"
+        },
+        "log": {
+          "type": "string",
+          "required": false,
+          "added": "2026-12-14"
+        },
+        "n": {
+          "type": "integer",
+          "required": false,
+          "doc": "本包第一行在这一轮的序号",
+          "added": "2026-12-14"
+        },
+        "spawn": {
+          "type": "any",
+          "required": false,
+          "added": "2026-12-14"
+        }
+      },
+      "doc": "过程轨迹（unreliable）；字段表见 bot-state-protocol.md",
+      "doc_ref": "§3"
+    },
+    {
+      "topic": "cc.reply.meta",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "reliable": true,
+      "delivery": "all",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "fid": {
+          "type": "string",
+          "required": true
+        },
+        "queued": {
+          "type": "boolean",
+          "required": true
+        },
+        "log": {
+          "type": "string",
+          "required": false,
+          "doc": "\"\" ＝ 不属于任何一轮；缺键 ＝ 不知道"
+        }
+      },
+      "doc": "一条 bot 回复的附加信息，紧挨在 lk.transcription 之前",
+      "doc_ref": "§3"
+    },
+    {
+      "topic": "cc.reply.turn",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "reliable": true,
+      "delivery": "all",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "fid": {
+          "type": "string",
+          "required": true
+        },
+        "seq": {
+          "type": "integer",
+          "required": true
+        },
+        "mode": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "local",
+            "live",
+            "none",
+            "skip"
+          ]
+        },
+        "paused": {
+          "type": "boolean",
+          "required": false,
+          "doc": "只在为真时带"
+        }
+      },
+      "doc": "轮到一段正式回复",
+      "doc_ref": "§3"
+    },
+    {
+      "topic": "cc.playback.state",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-15",
+      "reliable": true,
+      "delivery": "all",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "ver": {
+          "type": "integer",
+          "required": true
+        },
+        "now": {
+          "type": "integer",
+          "required": true
+        },
+        "fid": {
+          "type": "string",
+          "required": true
+        },
+        "seq": {
+          "type": "integer",
+          "required": true
+        },
+        "st": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "playing",
+            "paused",
+            "idle"
+          ]
+        },
+        "pos": {
+          "type": "number",
+          "required": true
+        },
+        "at": {
+          "type": "integer",
+          "required": true
+        },
+        "dur": {
+          "type": "number",
+          "required": true,
+          "nullable": true
+        },
+        "mode": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "local",
+            "live",
+            ""
+          ]
+        },
+        "hold": {
+          "type": "boolean",
+          "required": true
+        },
+        "q": {
+          "type": "array",
+          "required": true,
+          "doc": "≤20",
+          "items": "string"
+        },
+        "queued": {
+          "type": "integer",
+          "required": true
+        },
+        "pause_by": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "",
+            "ptt",
+            "manual"
+          ],
+          "added": "2026-12-22"
+        },
+        "shelved": {
+          "type": "object",
+          "required": true,
+          "doc": "{fid: 停的秒数}",
+          "added": "2026-12-22"
+        },
+        "op": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "start",
+            "pause",
+            "resume",
+            "seek",
+            "end",
+            "hold",
+            "pause_by",
+            "shelve",
+            "unshelve",
+            "queue",
+            "reanchor",
+            "dur"
+          ],
+          "added": "2026-12-27"
+        }
+      },
+      "doc": "服务端播放状态，所有设备跟它走",
+      "doc_ref": "§3"
+    },
+    {
+      "topic": "cc.line.state",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-17",
+      "reliable": true,
+      "delivery": "all",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "required": true
+        },
+        "state": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "received",
+            "queued",
+            "submitted",
+            "cancelled"
+          ],
+          "doc": "received ＝ cc.line.resubmit 把已取消的改回（服务端 rpcs.py 发）；queued / submitted / cancelled 同说明"
+        },
+        "trev": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "doc": "App 一行的状态",
+      "doc_ref": "§3"
+    },
+    {
+      "topic": "cc.reply.stop",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "reliable": true,
+      "delivery": "all",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "seq": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "doc": "服务端取消了所有没合成完的段、清了队列",
+      "doc_ref": "§3"
+    },
+    {
+      "topic": "cc.voice.transcript",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-07",
+      "reliable": true,
+      "delivery": "sender",
+      "client": "done",
+      "fields": {
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "cc.voice 字节流 id（clip id）"
+        },
+        "status": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "ok",
+            "no_voice",
+            "failed"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "required": true,
+          "doc": "status≠ok 时为空串"
+        }
+      },
+      "doc": "按住说话那段的转写结果（只发给发送方）",
+      "doc_ref": "§3"
+    },
+    {
+      "topic": "cc.file.ack",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "reliable": true,
+      "delivery": "sender",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "att id"
+        },
+        "status": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "ok",
+            "too_big",
+            "bad_sender",
+            "failed"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "required": false,
+          "doc": "只在 ok 时带"
+        }
+      },
+      "doc": "读完一个 cc.file.up 后回执",
+      "doc_ref": "§5c"
+    },
+    {
+      "topic": "cc.line.atts",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "reliable": true,
+      "delivery": "all_or_others",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "required": true,
+          "doc": "段 id"
+        },
+        "atts": {
+          "type": "array",
+          "required": true,
+          "items": "types.att"
+        }
+      },
+      "doc": "一行聊天带的附件（cca- 那行不回给发送方）",
+      "doc_ref": "§5c"
+    },
+    {
+      "topic": "cc.line.quote",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-15",
+      "reliable": true,
+      "delivery": "others",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "required": true
+        },
+        "quote": {
+          "type": "object",
+          "required": true,
+          "ref": "types.quote_preview"
+        }
+      },
+      "doc": "一行聊天带的引用",
+      "doc_ref": "§5d",
+      "caps": "quote"
+    },
+    {
+      "topic": "cc.line.react",
+      "kind": "data",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-16",
+      "reliable": true,
+      "delivery": "all",
+      "client": "done",
+      "fields": {
+        "v": {
+          "type": "integer",
+          "required": true,
+          "doc": "载荷版本，恒为 1",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "required": true
+        },
+        "reactions": {
+          "type": "object",
+          "required": true,
+          "doc": "整份状态 {emoji: ts}"
+        },
+        "rrev": {
+          "type": "integer",
+          "required": false,
+          "doc": "表情版本（S4），新 App 按它判新旧"
+        },
+        "by": {
+          "type": "string",
+          "required": false,
+          "doc": "bot 回点用户消息时",
+          "enum": [
+            "bot"
+          ]
+        },
+        "hint": {
+          "type": "string",
+          "required": false,
+          "doc": "by=bot 时：那行正文前 40 字"
+        }
+      },
+      "doc": "一行上的表情（整份状态）",
+      "doc_ref": "§5e",
+      "caps": "react"
+    }
+  ],
+  "text_streams": [
+    {
+      "topic": "lk.chat",
+      "kind": "text_stream",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-10-05",
+      "client": "done",
+      "receiver": "speaker",
+      "body": "App 发给 bot 的文字（去空白后 1–2000 字，超了整条丢）",
+      "attributes": {
+        "cc.gesture": {
+          "type": "string",
+          "required": false,
+          "enum": [
+            "nod",
+            "shake",
+            "wobble"
+          ],
+          "added": "2026-12-22"
+        },
+        "cc.optl": {
+          "type": "string",
+          "required": false,
+          "doc": "对应按钮短标签",
+          "added": "2026-12-22"
+        }
+      },
+      "doc": "只收 voice_assistant_user_<uuid>；按 stream id 10 分钟去重；没有回执",
+      "doc_ref": "§3b"
+    },
+    {
+      "topic": "lk.transcription",
+      "kind": "text_stream",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-07",
+      "client": "done",
+      "delivery": "all_or_others",
+      "body": "一行聊天文字（ccr- 是完整回复，不是念的那份）",
+      "attributes": {
+        "lk.segment_id": {
+          "type": "string",
+          "required": true,
+          "doc": "段 id（见 segment_prefixes）"
+        },
+        "lk.transcription_final": {
+          "type": "string",
+          "required": true,
+          "const": "true"
+        },
+        "cc.oseq": {
+          "type": "string",
+          "required": false,
+          "doc": "影子 oseq（字符串）",
+          "caps": "pipeline2"
+        },
+        "cc.trev": {
+          "type": "string",
+          "required": false
+        },
+        "cc.rrev": {
+          "type": "string",
+          "required": false
+        },
+        "cc.ts": {
+          "type": "string",
+          "required": false,
+          "doc": "unix 秒，3 位小数"
+        },
+        "cc.log": {
+          "type": "string",
+          "required": false,
+          "doc": "这一行属于哪一轮"
+        },
+        "cc.state": {
+          "type": "string",
+          "required": false,
+          "doc": "用户行状态"
+        },
+        "cc.source": {
+          "type": "string",
+          "required": false,
+          "enum": [
+            "app",
+            "voice",
+            "feishu",
+            "inbox"
+          ],
+          "added": "2027-01-01"
+        },
+        "cc.spoken": {
+          "type": "string",
+          "required": false,
+          "doc": "老行没有就不带",
+          "enum": [
+            "1",
+            "0"
+          ],
+          "added": "2027-01-01"
+        }
+      },
+      "doc": "bot 回复 / 别的通道同步过来的行；段 id 前缀决定 App 画法",
+      "doc_ref": "§3b"
+    },
+    {
+      "topic": "cc.ui",
+      "kind": "text_stream",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-29",
+      "client": "pending",
+      "delivery": "all",
+      "caps": "a2ui",
+      "body": "JSON 数组：这张卡当前的完整快照 [deleteSurface, createSurface]（A2UI v1.0）",
+      "attributes": {
+        "lk.segment_id": {
+          "type": "string",
+          "required": true,
+          "doc": "段 id（见 segment_prefixes）"
+        },
+        "cc.oseq": {
+          "type": "string",
+          "required": false,
+          "doc": "影子 oseq（字符串）",
+          "caps": "pipeline2"
+        },
+        "cc.trev": {
+          "type": "string",
+          "required": false
+        },
+        "cc.rrev": {
+          "type": "string",
+          "required": false
+        },
+        "cc.ts": {
+          "type": "string",
+          "required": false,
+          "doc": "unix 秒，3 位小数"
+        },
+        "cc.log": {
+          "type": "string",
+          "required": false,
+          "doc": "卡片行 log（讲课投屏 = deck）"
+        },
+        "cc.state": {
+          "type": "string",
+          "required": true,
+          "doc": "ask_form: open/answered/skipped；confirm: pending/confirmed/cancelled/expired；ui_card: open/advanced/submitted/picked"
+        },
+        "cc.source": {
+          "type": "string",
+          "required": false,
+          "enum": [
+            "app",
+            "voice",
+            "feishu",
+            "inbox"
+          ],
+          "added": "2027-01-01"
+        },
+        "cc.spoken": {
+          "type": "string",
+          "required": false,
+          "doc": "老行没有就不带",
+          "enum": [
+            "1",
+            "0"
+          ],
+          "added": "2027-01-01"
+        },
+        "cc.sid": {
+          "type": "string",
+          "required": true,
+          "doc": "surfaceId"
+        },
+        "cc.kind": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "ask_form",
+            "confirm",
+            "ui_card"
+          ]
+        },
+        "cc.place": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "inline",
+            "sheet"
+          ]
+        },
+        "cc.template": {
+          "type": "string",
+          "required": false,
+          "doc": "只有 ui_card 有",
+          "enum": [
+            "bg_board",
+            "lesson",
+            "checklist",
+            "table",
+            "show"
+          ]
+        },
+        "cc.fid": {
+          "type": "string",
+          "required": false,
+          "caps": "live_stage",
+          "added": "2027-01-01"
+        },
+        "cc.stage_idx": {
+          "type": "string",
+          "required": false,
+          "caps": "live_stage",
+          "added": "2027-01-01"
+        },
+        "cc.stage_total": {
+          "type": "string",
+          "required": false,
+          "caps": "live_stage",
+          "added": "2027-01-01"
+        }
+      },
+      "doc": "A2UI 卡片；一张卡 ＝ 影子里的一行 cck-",
+      "doc_ref": "§5g"
+    }
+  ],
+  "byte_streams": [
+    {
+      "topic": "cc.voice",
+      "kind": "byte_stream",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-07",
+      "client": "done",
+      "receiver": "speaker",
+      "stream_id": "App 的 clip id",
+      "mime": "audio/mp4",
+      "attributes": {
+        "cc.quote": {
+          "type": "string",
+          "required": false,
+          "doc": "quote 对象的 JSON 字符串",
+          "caps": "quote",
+          "added": "2026-12-15"
+        },
+        "cc.atts": {
+          "type": "string",
+          "required": false,
+          "doc": "att id 的 JSON 数组（≤9）",
+          "caps": "voiceatts",
+          "added": "2026-12-21"
+        },
+        "cc.text": {
+          "type": "string",
+          "required": false,
+          "doc": "输入框里的字（≤2000）",
+          "caps": "voiceatts",
+          "added": "2026-12-21"
+        },
+        "cc.extmic": {
+          "type": "string",
+          "required": false,
+          "doc": "外接麦 / 耳机静音手势模式",
+          "enum": [
+            "1"
+          ],
+          "added": "2026-12-22"
+        }
+      },
+      "doc": "按住说话录的一段（<512 B 当空、>5 MB 整段丢）；没有回执，转写结果走 cc.voice.transcript",
+      "doc_ref": "§3c"
+    },
+    {
+      "topic": "cc.file.up",
+      "kind": "byte_stream",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "client": "done",
+      "receiver": "speaker",
+      "stream_id": "att id（[0-9a-zA-Z_-]{1,64}）",
+      "attributes": {
+        "kind": {
+          "type": "string",
+          "required": false,
+          "doc": "缺省按 file",
+          "enum": [
+            "image",
+            "file"
+          ]
+        },
+        "w": {
+          "type": "string",
+          "required": false,
+          "doc": "图片宽（服务端目前不读，自己从图里算）",
+          "server_ignores": true
+        },
+        "h": {
+          "type": "string",
+          "required": false,
+          "doc": "图片高（服务端目前不读）",
+          "server_ignores": true
+        },
+        "orig": {
+          "type": "string",
+          "required": false,
+          "doc": "服务端目前不读",
+          "enum": [
+            "0",
+            "1"
+          ],
+          "server_ignores": true
+        }
+      },
+      "doc": "一个附件；上限图片 20 MiB、文件 50 MiB；收完回 cc.file.ack",
+      "doc_ref": "§3c"
+    },
+    {
+      "topic": "cc.diag",
+      "kind": "byte_stream",
+      "direction": "app_to_server",
+      "since": "1.0",
+      "added": "2026-12-24",
+      "client": "pending",
+      "receiver": "speaker",
+      "attributes": {
+        "cc.device": {
+          "type": "string",
+          "required": false,
+          "doc": "设备名（落盘目录名）"
+        }
+      },
+      "doc": "App 诊断日志（≤30 MiB），响应 RPC cc.diag.upload 或定时主动传",
+      "doc_ref": "§1 cc.diag.upload"
+    },
+    {
+      "topic": "cc.reply-audio",
+      "kind": "byte_stream",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-09",
+      "client": "done",
+      "delivery": "all",
+      "mime": "audio/mp4",
+      "name": "<fid>.m4a",
+      "attributes": {
+        "fid": {
+          "type": "string",
+          "required": true
+        },
+        "duration": {
+          "type": "string",
+          "required": true,
+          "doc": "秒，两位小数"
+        },
+        "seq": {
+          "type": "string",
+          "required": false,
+          "added": "2026-12-14",
+          "doc": "只有提前推（pre=\"1\"）那条路带；播放器轮到后推的整段音频不带"
+        },
+        "pre": {
+          "type": "string",
+          "required": false,
+          "doc": "提前推（还没轮到播）",
+          "enum": [
+            "1"
+          ],
+          "added": "2026-12-14"
+        }
+      },
+      "doc": "一段回复的完整音频（ALAC）；补不全的不推",
+      "doc_ref": "§3c"
+    },
+    {
+      "topic": "cc.audio",
+      "kind": "byte_stream",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-10",
+      "client": "done",
+      "delivery": "caller",
+      "attributes": {
+        "kind": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "voice",
+            "reply"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "required": true
+        },
+        "mime": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "doc": "历史行的一段音频（cc.audio / cc.audio.regen 的内容），可能比 RPC 回执先到",
+      "doc_ref": "§5b"
+    },
+    {
+      "topic": "cc.file",
+      "kind": "byte_stream",
+      "direction": "server_to_app",
+      "since": "1.0",
+      "added": "2026-12-14",
+      "client": "done",
+      "delivery": "all_or_caller",
+      "attributes": {
+        "id": {
+          "type": "string",
+          "required": true
+        },
+        "variant": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "thumb",
+            "full"
+          ]
+        }
+      },
+      "doc": "附件内容：缩略图主动推给在线 App，原件只在 cc.file.get 时发给调用方",
+      "doc_ref": "§5c"
+    }
+  ],
+  "shadow_line": {
+    "doc": "聊天影子一行（cc.history / cc.line.get 回包里的 line）；Firestore bots/{bot}/app_chat/{room}/lines/{id}",
+    "doc_ref": "§5",
+    "fields": {
+      "id": {
+        "type": "string",
+        "required": true,
+        "doc": "段 id，同 lk.segment_id"
+      },
+      "ts": {
+        "type": "number",
+        "required": true,
+        "doc": "unix 秒，3 位小数"
+      },
+      "side": {
+        "type": "string",
+        "required": true,
+        "enum": [
+          "user",
+          "bot",
+          "notice",
+          "tally"
+        ]
+      },
+      "source": {
+        "type": "string",
+        "required": true,
+        "enum": [
+          "app",
+          "voice",
+          "feishu",
+          "inbox"
+        ]
+      },
+      "text": {
+        "type": "string",
+        "required": true,
+        "doc": "截 10K 字符"
+      },
+      "voice_ref": {
+        "type": "string",
+        "required": true,
+        "doc": "语音 clip id，没有为空串"
+      },
+      "seq": {
+        "type": "integer",
+        "required": true,
+        "doc": "同步游标，跨重启单调"
+      },
+      "oseq": {
+        "type": "integer",
+        "required": true,
+        "doc": "第一次记下时的 seq，排序用它",
+        "caps": "pipeline2"
+      },
+      "trev": {
+        "type": "integer",
+        "required": true,
+        "doc": "正文 / 状态版本"
+      },
+      "rrev": {
+        "type": "integer",
+        "required": true,
+        "doc": "表情版本，没点过 0"
+      },
+      "spoken": {
+        "type": "boolean",
+        "required": false,
+        "doc": "这一行有没有进 TTS；老行没有",
+        "added": "2027-01-01"
+      },
+      "state": {
+        "type": "string",
+        "required": false,
+        "doc": "用户行状态",
+        "enum": [
+          "received",
+          "queued",
+          "submitted",
+          "abandoned",
+          "failed",
+          "rejected",
+          "deleted",
+          "cancelled"
+        ]
+      },
+      "log": {
+        "type": "string",
+        "required": false,
+        "doc": "bot 回复行属于哪一轮"
+      },
+      "atts": {
+        "type": "array",
+        "required": false,
+        "items": "types.att"
+      },
+      "quote": {
+        "type": "object",
+        "required": false,
+        "ref": "types.quote_preview"
+      },
+      "reactions": {
+        "type": "object",
+        "required": false,
+        "doc": "{emoji: ts}"
+      },
+      "ui": {
+        "type": "object",
+        "required": false,
+        "doc": "A2UI 卡片行（cck-）：msgs 是这张卡当前完整快照（同 cc.ui 正文）；ui_trimmed=true 只出现在 RPC 回包里（msgs 被裁掉，App 不得用它覆盖本地完整卡片）",
+        "keys": [
+          "v",
+          "sid",
+          "kind",
+          "state",
+          "place",
+          "msgs",
+          "template",
+          "stage",
+          "ui_trimmed"
+        ]
+      },
+      "cut": {
+        "type": "boolean",
+        "required": false,
+        "doc": "只在 RPC 回包里：这一行为塞进 15 KiB 被截短了"
+      }
+    }
+  },
+  "segment_prefixes": [
+    {
+      "prefix": "ccr",
+      "side": "bot",
+      "doc": "播放器收下的回复 / BotCore 自己跑 App 那轮的回复；后缀是 fid"
+    },
+    {
+      "prefix": "ccm",
+      "side": "bot",
+      "doc": "别的通道那轮没念出来的回复（飞书私聊、inbox 回合）"
+    },
+    {
+      "prefix": "ccu",
+      "side": "user",
+      "doc": "主人在别的通道说的"
+    },
+    {
+      "prefix": "ccn",
+      "side": "notice",
+      "doc": "提示行"
+    },
+    {
+      "prefix": "ccv",
+      "side": "user",
+      "doc": "按住说话的转写（后缀 clip id）"
+    },
+    {
+      "prefix": "cca",
+      "side": "user",
+      "doc": "App 打的字（后缀字节流 id）/ 带附件的消息（后缀 cid）/ 卡片回答"
+    },
+    {
+      "prefix": "ccf",
+      "side": "bot",
+      "doc": "bot 发的图 / 文件"
+    },
+    {
+      "prefix": "cck",
+      "side": "bot",
+      "doc": "A2UI 卡片（走 cc.ui，不走 lk.transcription）"
+    },
+    {
+      "prefix": "cct",
+      "side": "tally",
+      "doc": "「用时 · 步数」，App 自己写，服务端不发"
+    }
+  ],
+  "http_endpoints": [
+    {
+      "name": "POST /api/token",
+      "since": "1.0",
+      "server": "infra/native-token/token_server.py",
+      "doc": "取票：query room，body {}；回 {serverUrl, roomName, participantName, participantToken}",
+      "doc_ref": "§5i"
+    },
+    {
+      "name": "GET /api/rooms",
+      "since": "1.0",
+      "server": "infra/native-token/token_server.py",
+      "doc": "房间列表 {rooms:[…], at}；每项总带 avatar / voice / lecture_media（可为 null），可缺 display_name / profile_rev",
+      "doc_ref": "§5f"
+    },
+    {
+      "name": "GET /api/local/info",
+      "since": "1.0",
+      "added": "2027-01-01",
+      "server": "infra/native-token/token_server.py",
+      "doc": "本地一键版探测（无鉴权）",
+      "doc_ref": "§5h"
+    }
+  ],
+  "http_auth": [
+    {
+      "name": "device_hmac",
+      "since": "1.0",
+      "added": "2027-01-01",
+      "headers": [
+        "X-CC-Device",
+        "X-CC-Ts",
+        "X-CC-Sig"
+      ],
+      "doc": "X-CC-Sig = hex(HMAC-SHA256(设备密钥串的 UTF-8 字节, \"<scope>:<ts>:<设备 id>\"))，小写"
+    },
+    {
+      "name": "shared_hmac",
+      "since": "1.0",
+      "headers": [
+        "X-CC-Ts",
+        "X-CC-Sig"
+      ],
+      "doc": "旧签法：所有设备共用一把密钥，msg = \"<scope>:<ts>\"；本地一键版继续用",
+      "deprecated": {
+        "since": "1.0",
+        "remove_in": "2.0",
+        "replacement": "device_hmac",
+        "note": "线上所有设备换完后服务端关掉（403 旧的共享密钥取票已停用）"
+      }
+    }
+  ]
+}
