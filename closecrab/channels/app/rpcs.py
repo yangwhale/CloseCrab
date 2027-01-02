@@ -30,7 +30,7 @@ from ...core import app_queue
 from ...voice.livekit_out import _app_identities
 from . import publish
 from .protocol import (
-    BOOT_ATTR, TURN_STOP_TIMEOUT, _BOOT_ID, _GESTURE_ATTR, _GESTURE_LABEL_ATTR, _RESUBMIT_KEEP, _hkt_now, _loc_line, _parse_loc, _say_gesture_confirm,
+    BOOT_ATTR, CONTRACT_VERSION, CONTRACT_VERSION_ATTR, TURN_STOP_TIMEOUT, _BOOT_ID, _GESTURE_ATTR, _GESTURE_LABEL_ATTR, _RESUBMIT_KEEP, _hkt_now, _loc_line, _parse_loc, _say_gesture_confirm,
 )
 from .publish import (
     _mark_queued, _seg_id,
@@ -239,8 +239,10 @@ class RpcMixin:
     async def _publish_caps(self, room) -> None:  # noqa: ANN001
         try:
             await room.local_participant.set_attributes({app_quote.CAPS_ATTR: app_quote.caps_value(),
-                                                         BOOT_ATTR: _BOOT_ID})
-            log.info("能力属性已写: %s=%s %s=%s", app_quote.CAPS_ATTR, app_quote.caps_value(), BOOT_ATTR, _BOOT_ID)
+                                                         BOOT_ATTR: _BOOT_ID,
+                                                         CONTRACT_VERSION_ATTR: CONTRACT_VERSION})
+            log.info("能力属性已写: %s=%s %s=%s %s=%s", app_quote.CAPS_ATTR, app_quote.caps_value(), BOOT_ATTR, _BOOT_ID,
+                     CONTRACT_VERSION_ATTR, CONTRACT_VERSION)
         except Exception as e:  # noqa: BLE001
             log.warning("写能力属性 %s 失败（新 App 会把引用折进正文，不丢）: %s", app_quote.CAPS_ATTR, e)
 

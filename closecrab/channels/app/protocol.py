@@ -35,6 +35,13 @@ log = logging.getLogger("closecrab.channels.livekit")
 BOOT_ATTR = "cc.boot"
 _BOOT_ID = str(int(time.time() * 1000))
 
+#: 跨端契约版本（参与者属性 `cc.contract_version`，跟 `cc.caps` / `cc.boot` 同一次写）。
+#: 正本是 `contracts/app-livekit.v1.json` 的 `version`，`tests/test_app_contract.py` 对拍这两处；
+#: 改契约时两处一起改（加字段 ＝ 小版本，改 / 删 ＝ 大版本，见 docs/livekit-cross-end-contract.md「版本策略」）。
+#: 老 App 不认这个键，忽略即可。
+CONTRACT_VERSION_ATTR = "cc.contract_version"
+CONTRACT_VERSION = "1.0"
+
 
 # ── 文字（`lk.chat`） ─────────────────────────────────────────────────────
 #

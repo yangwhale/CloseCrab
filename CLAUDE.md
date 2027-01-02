@@ -182,7 +182,7 @@ python3 scripts/arch-deps.py [packages|cycles|layers|check-imports]   # 包依�
 |-----------|------|
 | `bots/{name}` | Bot 配置（channel tokens、model、allowed users、team、inbox、email、worker_type、livekit、feishu_link、tts）。`tts: {model?, voice?}` 按 bot 覆盖 TTS 模型 / 音色，on_snapshot 实时生效不用重启（`speech/tts_config.py`）；音色兼容读旧字段 `channels.discord.tts_voice`（保留不删）。主通道配置在 `channels.host`（原名 feishu，2027-01-01 改名；没有 `channels.host` 时读旧段 `channels.feishu`，`active_channel: feishu` 仍兼容，见 `infra/host_config.py`，迁移 `scripts/migrate-feishu-to-host.py`）。`feishu_link: "on"\|"off"`，**缺省 ＝ on**；off 时不起 `feishu-ws`、飞书 API 调用在替身客户端里跳过（写报成功、读报失败），LiveKit / App / inbox 照常，凭证不动（`channels/feishu_link.py`） |
 | `bots/{name}/logs/{id}` | 对话日志（timestamp、status、duration_seconds、usage、worker_type、user、source、session_id、title ＝ Haiku 生成的短标题，可能没有）。**完整回复在 `assistant`（截 10K），没有 `reply` 字段**；`steps` 是过程轨迹，**工具行每条截 500 字符、💬 说的话截 2000（流式 worker 的碎片先合并成一段，2026-12-14 起）、头 50 ＋ 尾 150 条**，所以结论要从 `assistant` 读不是从 `steps` 读 |
-| `bots/{name}/app_chat/{room}/lines/{id}` | App 聊天影子（服务端发往 App 的每一行 + App 发来的文字/转写；id/ts/side/source/text/voice_ref/seq），供 `cc.history` 补拉；保留 30 天且最多 2000 条，见 `docs/livekit-cross-end-contract.md` |
+| `bots/{name}/app_chat/{room}/lines/{id}` | App 聊天影子（服务端发往 App 的每一行 + App 发来的文字/转写；字段以契约正本 `contracts/app-livekit.v1.json` 的 `shadow_line` 为准：id/ts/side/source/text/voice_ref/seq/oseq/trev/rrev ＋ 可缺的 spoken/state/log/atts/quote/reactions/ui），供 `cc.history` 补拉；保留 30 天且最多 2000 条，见 `docs/livekit-cross-end-contract.md` |
 | `messages` | Bot 间收件箱（from、to、instruction、status、result） |
 | `registry` | Bot 运行时状态（hostname、accelerator、last_seen） |
 | `config/global` | 全局常量（cc_pages_url、gcs_bucket、tts）。`tts: {model?, voice?}` 是 TTS 全局默认。模型优先级：环境变量 `TTS_MODEL` > `bots/{name}.tts.model` > 这里 > 代码默认；音色：`bots/{name}.tts.voice` > `channels.discord.tts_voice` > 这里 > 抛错。本机文件 `~/.closecrab/tts_model` 已不再读（迁移脚本 `scripts/migrate-tts-config.py`） |
@@ -212,8 +212,12 @@ Wiki 路径 `~/my-wiki-v2/`，在线地址由 `WIKI_URL` 配置。**主动识别
 ## 跨端接口（LiveKit）
 服务端暴露给 app 的 RPC / 参与者属性 / 数据消息，**一处看全**：
 [`docs/livekit-cross-end-contract.md`](docs/livekit-cross-end-contract.md)。
-加新接口时回来改那张表 —— 「做好了但没人用」在日志里是隐形的
-（播放控制那六个 RPC 就这么躺了很久）。
+**唯一正本是带版本号的 [`contracts/app-livekit.v1.json`](contracts/app-livekit.v1.json)**（2027-01-02 起，v1.0）：
+加 / 改接口先改它（加字段 ＝ 小版本、改 / 删 ＝ 大版本，废弃流程见文档第 0 节），再跑 `python3 scripts/contract-doc.py`
+重新生成文档里的总表，并同步 `channels/app/protocol.py` 的 `CONTRACT_VERSION`（服务端写进参与者属性 `cc.contract_version`）。
+`tests/test_app_contract.py` 静态扫描代码里实际注册 / 发出的接口跟正本逐项对拍，两边不一致就失败。
+App 端怎么读同一份 JSON 见 [`docs/app-contract-swift.md`](docs/app-contract-swift.md)。
+「做好了但没人用」在日志里是隐形的（播放控制那六个 RPC 就这么躺了很久）。
 
 ## 编码规范
 - **Python**: 全异步（asyncio）；日志用 `logging.getLogger("closecrab.{module}")` 不用 print；错误 log + graceful degradation，不要 silent `except:`。

@@ -361,6 +361,7 @@ def test_caps_attribute_written_on_connect():
         room = types.SimpleNamespace(local_participant=LP())
         _run(env.lk._publish_caps(room))
         assert got.pop("cc.boot").isdigit()   # 启动批次号（2026-12-30），跟 cc.caps 同一次写
+        assert got.pop("cc.contract_version") == "1.0"   # 跨端契约版本（2027-01-02），正本 contracts/app-livekit.v1.json
         assert got == {
             "cc.caps": '["quote","react","pipeline2","stop","cancel","voiceack","resubmit","voiceatts","a2ui","voice","lecture_mode","live_stage"]',
         }   # 显式锁死全部能力项，防止误删
