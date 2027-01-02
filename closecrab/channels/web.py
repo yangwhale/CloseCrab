@@ -358,8 +358,11 @@ class WebChannel(Channel):
         })
 
     # ── 交互式工具：web 上没有按钮，降级成文本 + 默认项 ──────────
-    def _make_input_callback(self, sid: str):
+    def _make_input_callback(self, sid: str, is_inbox: bool = False):
         """web 端没有按钮，也没有「等用户点」的长连接。
+
+        is_inbox 跟其他通道签名一致；web 端不论来源都走下面的 auto-continue，
+        所以 inbox 派活天然就是 fast-path，这个参数不改变行为。
 
         统一走 auto-continue：把内容作为普通消息落进 history 让用户看见，
         然后按默认项（ExitPlanMode → 批准；AskUserQuestion → 第一个选项）继续。
