@@ -1,688 +1,162 @@
-# CloseCrab 🦀
+# CloseCrab
 
 <p align="right">
   <a href="README.md"><img src="https://img.shields.io/badge/lang-中文-DE2910?style=flat-square" alt="中文"/></a>
   <a href="README.en.md"><img src="https://img.shields.io/badge/lang-English-1A73E8?style=flat-square" alt="English"/></a>
-  <a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-5F6368?style=flat-square" alt="License"/></a>
+  <a href="https://github.com/yangwhale/CloseCrab/actions/workflows/ci.yml"><img src="https://github.com/yangwhale/CloseCrab/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-5F6368?style=flat-square" alt="License"/></a>
 </p>
 
 <p align="center">
-  <img src="crab-with-claude-code-inside.png" alt="CloseCrab — AI Agent Bot 框架" width="600"/>
+  <img src="crab-with-claude-code-inside.png" alt="CloseCrab" width="520"/>
 </p>
 
-> **把 Claude Code、OpenClaw、Kilo Code、Gemini CLI、DeepSeek Harness 变成 24/7 在线的聊天 Bot——跑在飞书、Discord、钉钉上，支持共享记忆、bot 间协作、运行时热切换、实时语音。**
+<p align="center"><b>把 Claude Code 这类 Agent CLI 变成 7×24 在线的助理：<br/>
+在飞书、Discord、钉钉里给它发消息，或者在自己的 iPhone / Mac App 里按住说话 —— 它在你的机器上真的动手干活。</b></p>
 
-CloseCrab 把 AI Agent CLI 工具包装成多平台聊天 Bot。它不重新实现 agent 能力——直接驱动 CLI 进程，所以**上游生态里的每一个 Skill、Plugin、MCP Server 都能即装即用，零适配成本**。
+<!-- screenshot: hero-app-and-feishu —— 左边 iPhone App 聊天页、右边飞书里同一个 bot 的进度卡片，拼成一张横图 -->
 
-> 🌍 **English readers**: see [README.en.md](README.en.md) for the full English documentation.
-
----
-
-## 先认几个词
-
-| 词 | 意思 |
-|---|---|
-| **Runtime** | 后端的 AI Agent CLI 进程。CloseCrab 不自己实现 agent，而是驱动 [Claude Code](https://github.com/anthropics/claude-code) / [Gemini CLI](https://github.com/google-gemini/gemini-cli) / OpenClaw / Kilo Code / DeepSeek Harness 这些现成的 CLI |
-| **turn** | 一次「用户消息进来 → agent 想完 → 回复发出」的完整往返。**它是本文的成本单位** —— 说「零 turn」就是不花模型钱 |
-| **Channel** | 聊天平台适配层（飞书 / Discord / 钉钉，外加一个自建网页入口），负责把各家消息统一成 `UnifiedMessage` |
-| **ACP** | Agent Client Protocol，Gemini CLI 和 OpenClaw 用的 JSON-RPC over NDJSON 协议 |
-| **CC Pages** | 本项目的 HTML 发布通道：bot 写文件到 GCS，通过你自己的域名访问。（注意：下文「Claude Code CLI」不缩写成 CC，避免混淆） |
-| **allowlist** | `config/skill-allowlist.txt`。仓库里的 skill 很多，只有列在这里的才会被 deploy 装上 |
-| **gcsfuse** | 把 GCS 桶挂成本地目录的工具，多机共享 memory 和 CC Pages 靠它 |
+CloseCrab 不重新实现 agent。它直接驱动官方 CLI 进程（Claude Code、Gemini CLI、Antigravity CLI、OpenClaw、
+Kilo Code、DeepSeek Harness……），自己只负责「消息怎么进来、结果怎么回去、bot 之间怎么配合」。
+所以上游生态里的 skill、MCP server、插件装上就能用，CLI 一升级新能力就到手。
 
 ---
 
-## 能力矩阵一览
+## 它能做什么
 
-**5 个 Agent Runtime · 3 个聊天平台 + 1 个自建网页入口 · 默认部署 30 个 Skill（25 个公共 + 5 个私有；仓库共 48 个，按 allowlist 放行）· 4 条语音通道 · 1 套统一身份和记忆。**
+| | 能力 | 一句话 |
+|---|---|---|
+| 💬 | **多平台聊天 bot** | 飞书 / Lark（功能最全）、Discord 文字频道、钉钉，外加一个自建 HTTP 入口。流式进度卡、计划审批卡、表情快捷表态、`/status` `/sessions` 等命令、一句「停」就急刹车 |
+| 📱 | **手机和 Mac App 里对话** | 配套的 iOS / macOS App（[agent-starter-swift](https://github.com/yangwhale/agent-starter-swift)）：打字或按住说话，回复可以听，能暂停、快进、重播；一个 bot 一个房间，侧栏切换；图片文件双向发 |
+| 🎙️ | **语音进、语音出** | 聊天平台里发语音消息会先转写再交给 agent，回复可附带语音；App 里走 LiveKit 实时音频 |
+| 🤝 | **多个 bot 协作** | Leader / Teammate 角色，群里 @ 派活；bot 之间走 Firestore 收件箱实时投递；多阶段任务协议把「中间进度」和「最终交接」分开，不白烧 token |
+| ⏰ | **定时和盯梢** | `cron-tool` 到点叫醒某个 bot；`watch-task` 定期派一个小模型去看长跑任务，没变化就不出声，有进展才汇报，跑完自动交接 |
+| 🔄 | **7 种 worker 可换** | `claude` `gemini` `agy` `jetski` `openclaw` `kilo` `dsh` —— 改一条配置、重启 bot 就换了「大脑」，通道、身份、团队角色不变 |
 
-| 维度 | 能力 |
-|---|---|
-| 💬 **平台（3+1，飞书为主）** | 飞书 / Lark（一等公民）· Discord · 钉钉 · `web`（自建 HTTP 入口，给只有网页没有 IM 的对外 bot） |
-| 🔄 **Runtime（5 个，热切换）** | Claude Code · OpenClaw · Kilo Code · Gemini CLI · DeepSeek Harness——任意 bot 15 秒切换 |
-| 🎙️ **语音** | 语音消息 STT+TTS · LiveKit 房间输出（CloseCrab App 按住说话 / 语音常开） |
-| 🧠 **共享记忆** | MEMORY.md + 100+ topic 文件 + GCS 同步 + OpenClaw sqlite 向量索引 |
-| ⏰ **Timeline（定时 + 盯梢）** | `cron-tool` 到点叫醒 · `watch-task` 起小 agent 自己判断进度，SKIP/REPORT/DONE 三态 |
-| 🤝 **Bot 团队** | 多 bot 跨机器协作 · `#team-ops` 频道派活 · Firestore inbox 实时推送 |
-| 🔧 **Skill（默认 25 个公共）** | Wiki · Imagen/TTS/音乐生成 · 飞书邮件 · 浏览器自动化 · 多模态讲解文档 · TPU 配置顾问 · skill-creator 自举 |
-| 📄 **CC Pages** | bot 生成 HTML 报告，一条命令发布到 GCS + 自定义域名 |
-| 🔌 **完整上游生态** | Claude Code skills · MCP servers · Gemini extensions · OpenClaw plugins |
+每一项的细节和截图见 **[功能展示](docs/features.md)**。
 
 ---
 
 ## 架构
 
-<p align="center">
-  <img src="assets/architecture.svg" alt="CloseCrab Architecture" width="900"/>
-</p>
+```mermaid
+flowchart LR
+    subgraph ENTRY["入口"]
+        FS_CHAT["飞书 / Lark"]
+        DC["Discord 文字"]
+        DT["钉钉"]
+        WEB["web（HTTP）"]
+        APP["iOS / Mac App"]
+    end
 
-### 模块清单
+    APP <-->|"文字 · 按住说话 · 回复音频"| SFU["LiveKit SFU"]
 
-| 层 | 路径 | 实现 |
-|---|---|---|
-| **入口** | `closecrab/main.py` | CLI 解析、配置加载、system prompt 构造、TTS 音色加载、信号处理 |
-| **核心** | `closecrab/bot/` | BotCore（`botcore.py` ＋ 按职责拆开的 mixin）：消息路由、per-user worker、Firestore 日志、急刹车 |
-| **Channels (4)** | `closecrab/channels/` | `host/`（主通道，所有 bot 共用的主处理流程，按职责拆成几个 mixin 文件；原名 `feishu.py`，旧名留了兼容壳）· `discord.py` · `dingtalk.py` · `web.py`（**不是平台适配器**，自建 aiohttp 请求–响应入口，出站文本走 `sanitize_outbound()`） |
-| **Workers (7)** | `closecrab/workers/` | `claude_code.py` · `openclaw_acp.py` · `kilo.py` · `gemini_acp.py` · `jetski_acp.py` · `agy_acp.py` · `dsh_worker.py` |
-| **Voice** | `closecrab/voice/` | `player.py` + `playback.py`（**统一播放器**：一个时钟、一个播放位置、若干哑出口）· `discord_voice_sidecar.py`（语音线程：TTS 分批合成、说话队列、重播；文件名是历史遗留，Discord 语音本身已归档）· `livekit_out.py`（房间里那张常驻的嘴，单向只发不收）· `tool_voice_phrases.py`（先应一声再干活）· `chirp_phrases.py`（~450 条 STT 热词，Speech v2 adaptation）· `tts_config.py`（音色单一来源）· `gemini_tts.py` · `gemini_stt.py` / `chirp_stt.py` / `funasr_stt.py`  |
-| **STT** | `closecrab/speech/stt.py` | Gemini → Chirp2 → Whisper fallback 链 |
-| **Inbox** | `closecrab/infra/firestore_inbox.py` | Bot 间实时消息（Firestore `on_snapshot`） |
-| **Timeline** | `scripts/cron-daemon.py` · `cron-tool.py` · `watch-task.py` | 单例 daemon 30s tick，定时任务与长跑盯梢共用一条时间线 |
+    subgraph BOT["一个 bot ＝ 一个进程（run.sh 看护）"]
+        CH["通道适配<br/>UnifiedMessage"]
+        APPCH["App 通道<br/>＋ 语音输出"]
+        CORE["BotCore<br/>路由 · 会话 · 日志 · 急刹车"]
+        SPEECH["STT / TTS"]
+        WK["Worker"]
+    end
 
----
+    FS_CHAT --> CH
+    DC --> CH
+    DT --> CH
+    WEB --> CH
+    SFU <--> APPCH
+    CH --> CORE
+    APPCH --> CORE
+    CORE <--> SPEECH
+    CORE --> WK
+    WK <-->|"stdio / socketpair / HTTP"| CLI["Agent CLI<br/>Claude Code · Gemini CLI · agy · ..."]
+    CLI --> TOOLS["Skills · MCP · Shell"]
 
-## 5 个 Runtime · 运行时热切换
-
-每个 runtime 是一个不同的 AI Agent CLI。CloseCrab 让同一个 bot 在它们之间运行时切换——**身份 / 记忆 / 团队上下文在切换中全部保留**。
-
-<p align="center">
-  <img src="assets/runtime-switch.svg" alt="Runtime Hot-Swap" width="900"/>
-</p>
-
-| Runtime | 通信方式 | 强项 | 切换命令 |
-|---|---|---|---|
-| **Claude Code** | Unix socketpair · stream-JSON | 工具最丰富、原生 skills、并发 tool_use、plan mode | `set-worker-type bot claude` |
-| **OpenClaw** | ACP / JSON-RPC + 外部 Gateway | 模型最广、1M-token 可用、sqlite 语义记忆、共享 Gateway 省资源 | `set-worker-type bot openclaw` |
-| **Kilo Code** | HTTP SSE | 启动最快 (~3s)、真流式 part.delta、Cloud-managed | `set-worker-type bot kilo` |
-| **Gemini CLI** | ACP / NDJSON | Google Search 接地、Workspace 扩展、自带 web_fetch | `set-worker-type bot gemini` |
-| **DeepSeek Harness** | line-framed JSON-RPC on stdio | **唯一能跑 Gemini 3.x 模型的 runtime**（走 LiteLLM 网关）、10 个委派工具（subagent / ralph / workflow / goal 状态机）、按消费者分档路由模型 | `set-worker-type bot dsh` |
-
-> **dsh 的三个反直觉点**：① `session/prompt` 一提交就返回，一轮结束看 `session.status: idle`；
-> ② session id **不能复用**，进程一重启 dsh 侧对话历史就没了；③ `interrupt()` 是硬中断（杀进程）。
-> 部署与 LiteLLM 网关要求见 [docs/dsh-worker-deploy.md](docs/dsh-worker-deploy.md)。
-
-**切换中自动处理**：model 命名空间翻译（`claude-opus-4-7` → `provider/model:openclaw`）· workspace 文件自愈（GEMINI.md / AGENTS.md 缺失自动重写）· memory 索引重建（OpenClaw sqlite 启动扫描）。
-
-> 延伸阅读：[Hybrid Agent Runtimes——4 个 Agent CLI 如何互相吸收对方的能力](https://blog.higcp.com/2026/05/17/hybrid-agent-runtimes/)
-
----
-
-## 持久化共享记忆
-
-<p align="center">
-  <img src="assets/auto-memory.svg" alt="Auto Memory" width="900"/>
-</p>
-
-每个 bot 都有四层持久化记忆，重启、runtime 切换、迁移机器后不丢（另有第五层「会话自动召回」，见[跑起来之后会自动发生的事](#跑起来之后会自动发生的事)）：
-
-| 层 | 内容 | 加载时机 |
-|---|---|---|
-| **① MEMORY.md** | bot 身份 + 用户偏好 + topic 索引（~200 行硬上限） | 每次对话自动注入 system prompt |
-| **② memory/*.md** | 100+ topic 文件：`feedback_*` 经验 · `project_*` 项目 · `user_*` 偏好 · `reference_*` 参考 | 按需 Read |
-| **③ shared/*.md** | 团队基础设施文档，gcsfuse 挂载 GCS 桶 | 多 bot 实时共享 |
-| **④ OpenClaw sqlite 向量索引** | 启动时扫描所有 `.md`，提供 `memory_search` MCP tool | OpenClaw runtime 加成（其他 worker 用 Read+Grep） |
-
-**自动写入**：agent 在对话中发现 user / feedback / project / reference 级别的信息时主动落盘——参考 [Karpathy LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 理念，**知识编译而非检索**。
-
----
-
-## Bot 团队协作
-
-多 bot 跨机器协作，分两层通道：
-
-- **协调通道**：Leader 在 `#team-ops` 飞书/Discord 频道用 `@mention` 派活，Teammate 完成后 `@Leader` 汇报
-- **异步通道**：`scripts/inbox-send.py` 写 Firestore `messages` 集合，对端 bot 通过 `on_snapshot` **实时推送**（不是轮询）
-
-<p align="center">
-  <img src="assets/bot-team-arch.svg" alt="Bot 团队架构" width="800"/>
-</p>
-
-```bash
-# Leader 给 teammate 派任务（异步，非阻塞）
-python3 scripts/inbox-send.py bunny "在 B200 上跑 Llama 4 benchmark，写到 CC Pages 给我链接"
+    CORE <--> DB[("Firestore<br/>配置 · 日志 · 收件箱 · 定时任务")]
+    CRON["cron-daemon<br/>定时 · 盯梢"] --> DB
+    OTHER["其他 bot"] <--> DB
 ```
 
-**Team 角色配置**存 Firestore `bots/{name}.team`，`build_system_prompt()` 根据角色动态注入协调规则，所以 Leader 看到的 system prompt 跟 Teammate 不一样。
-
-多阶段任务走 **Inbox 协议 V1**：`kickoff` / `progress` / `done` 三种 phase 用同一个 `task_id` 串起来。progress **不触发**对端 LLM turn（只给人看），只有 done 触发一次，把全部 progress 打包进 prompt。详见 [docs/inbox-task-protocol.md](docs/inbox-task-protocol.md)。
-
----
-
-## 语音 I/O
-
-几条独立的语音通道，可以同时开（Zello PTT 对讲、Discord 常驻语音频道、LiveKit 浏览器 `/voice` 通话 2027-01-02 归档，见 [`docs/ARCHIVED.md`](docs/ARCHIVED.md)）：
-
-| 通道 | 触发 | 链路 |
-|---|---|---|
-| **语音消息** | 用户在飞书 / Discord 发语音 | Channel 层 STT（Gemini→Chirp2→Whisper）→ BotCore → 回复 + TTS ogg 语音摘要 |
-| **LiveKit 房间输出** | `/lkon` | 往同名 LiveKit 房间推一路音频（只发不收），App 听的就是它 |
-
-### 统一播放器 —— 一个时钟，一个位置，若干哑出口
-
-飞书卡片上那五个按钮（⏸ ▶️ ⏪ 🔁 ⏩）**曾经只对 Discord 管用**，病根不是漏配：
-实时播报走 TTS 分流点，播放控制走 py-cord 自己的 voice client，**两条路**。
-于是有几个出口就有几套播放器，每加一路控制功能就得再抄一遍，抄漏了还不报错。
-
-现在只有一个 `UnifiedPlayer`（`playback/player.py`）持有时钟和播放位置，
-每 20 ms 按单调时钟对表发一帧；各出口（sink）是**哑的** ——
-给一帧写一帧，不知道自己在播第几秒。所以 seek 一次各路同时跳，**新增出口不用再抄控制逻辑**。
-
-直播和重播也合成了同一条路：TTS 边生成边播时音频先落盘再由播放器顺读，
-「正在播的这一秒」永远只有一个定义，暂停/快进在首播途中就能用。
-欠载时不前进位置，只按出口各自策略补帧——Discord 补静音（防 idle 自停），LiveKit 安静就该真安静。
-
-### 其它约定
-
-**音色是 bot 级配置**，存 Firestore `bots/{name}.channels.discord.tts_voice`（Gemini TTS 的 15 个 voice 任选）。流式直播和 ogg 语音消息**共用同一个来源**，没配就直接报错——不做静默兜底，避免"改了配置不生效"这类问题。
-
-**开关会落盘**：`/lkon` `/lkoff` 写回 Firestore，跨重启保持。
-
-> `/lkon` 是一条**常驻车道**，不是「说话时连、说完就断」。连 SFU 是重量级操作，
-> 由斜杠命令控制生死。
-> 房间里的本体是**单向的**：只发不收，也不是完整的 LiveKit agent，就是一根推流管道。
-> **bot 与 bot 之间完全禁止说话。**
-
-### 装 LiveKit 语音栈
-
-SFU 是 App 的传输。安装脚本按组件装，现在只剩两个（浏览器 `/voice` 那套的 `frontend` / `agent`
-两个组件 2027-01-02 归档，见 [docs/ARCHIVED.md](docs/ARCHIVED.md)）：
-
-| 组件 | 是什么 |
-|---|---|
-| `sfu` | livekit-server 本体 + `/etc/livekit/config.yaml` + systemd unit |
-| `caddy` | 反代站点片段（**drop-in，不整份覆盖主 Caddyfile**） |
-
-> 生产上的 SFU 和 App 签票服务在 LiveKit 专机上，用 [infra/lk-hk/install.sh](infra/lk-hk/install.sh)
-> 在那台机器本机装（见 [infra/lk-hk/README.md](infra/lk-hk/README.md)）；下面这套适用于自建环境。
-
-```bash
-# SFU + 反代
-./deploy.sh --voice --voice-component sfu,caddy \
-    --voice-frontend-domain voice.example.com
-
-# 安装脚本还有别的旗标，deploy.sh 不逐条镜像，走逃生口原样透传
-./deploy.sh --voice --voice-component caddy \
-    --voice-frontend-domain voice.example.com \
-    --voice-arg --sfu-upstream --voice-arg 10.0.0.1:7880
-
-# 体检 / 只重渲染配置 / 轮换 key，全都不碰二进制
-scripts/install-livekit.sh --check
-scripts/install-livekit.sh --component sfu --refresh-templates
-scripts/install-livekit.sh --component sfu --rotate-keys
-```
-
-**Caddy 用 drop-in 片段**。同一个地址出现两个站点块会让 Caddy 拒绝加载**整份配置** ——
-那台机器上所有站点一起下线。所以主 Caddyfile 里已有同名站点时脚本默认拒装，要覆盖得显式 `--force-caddy`。
-
-细节见 [infra/livekit/README.md](infra/livekit/README.md)。
-
----
-
-## Timeline —— 定时任务与长跑盯梢
-
-一条时间线，一个 daemon，两种用法。**由第一个 bot 的 `run.sh` 以单例方式拉起**，所以 daemon 跟 bot 同环境；机器上没 bot 就不会有 daemon。
-
-| 用法 | 工具 | daemon 行为 |
-|---|---|---|
-| **到点叫醒某个 bot** | `cron-tool.py` | 不推理，到点往目标 bot 的 inbox 写一句话 |
-| **盯长跑任务** | `watch-task.py` | 每隔 N 秒起一个小 agent 自己判断，三态：**SKIP** 静默 / **REPORT** 贴飞书（零 turn）/ **DONE** 写 inbox 交接并自行终止 |
-
-```bash
-# 定时提醒（--cron 与 --at 按 HKT 解释）
-python3 scripts/cron-tool.py add --target <bot> --in 10m --message "..."
-python3 scripts/cron-tool.py add --target <bot> --cron "0 9 * * MON-FRI" --message "..."
-python3 scripts/cron-tool.py list|remove <job_id>
-
-# 盯一个训练/压测，有进展才出声
-python3 scripts/watch-task.py create --name t80 --interval 120 --model sonnet \
-    --notify-bot <bot> --max-age 7200 \
-    --prompt "读 /tmp/t80.log 判断进度。出现 TRAINING COMPLETE 或 Error 时用 DONE。没变化就 SKIP。"
-python3 scripts/watch-task.py list|stop <name>
-```
-
-**设计要点**：
-
-- **通知与触发事件走不同通道**。REPORT 用 `feishu-notify.py` 直接贴消息，**零 turn 零 token**；DONE 写 inbox，触发主进程一次完整 turn 来接手。别让"看一眼就行"的播报去烧 turn。
-- **探针档位自选**：`--model haiku`（看日志变没变，默认）/ `sonnet`（要读懂内容再判断）/ `opus`（要做真取舍）。
-- **任务钉在创建它的机器上**。每条记录带 host 归属，多机共驱一条时间线靠 Firestore 事务抢占；没有 host 归属的记录会被直接删除。
-- **有硬上限**：`--max-age` 默认 6 小时自动收，`--stall-after` 连续无进展算疑似卡住。**不要往系统 crontab 里塞会调 LLM 的东西**——那种条目没有 owner、`list` 看不见、不会自终止。
-
-设计细节见 [docs/task-scheduler-design.md](docs/task-scheduler-design.md)。
-
----
-
-## 默认部署的 Skill（25 个公共）
-
-每个 skill 是 `skills/{name}/SKILL.md` 加可选的 `scripts/` 和 `references/`。**deploy.sh 只装 `config/skill-allowlist.txt` 里放行的**（是 `cp -a` **不是 symlink**，所以改了源码要重跑 deploy 才生效）——仓库里另有 23 个低频 skill，源码都在、默认不装，需要时在 allowlist 加一行再跑 deploy 就回来。新建 skill 用 `skill-creator` 自举。
-
-| 分类 | Skills |
-|---|---|
-| **知识与记忆** | `wiki`（Quartz Wiki + 9 个 MCP tools）· `session-handoff`（会话崩了写交接）· `tpuguru`（TPU 训练配置顾问：CPU 上 AOT 编译判显存、读 profile、定位静默错误） |
-| **多媒体生成** | `imagen-generator` · `tts-generator`（15 voice + 情绪标签）· `music-generator`（Lyria）· `deck-builder`（PPT / Google Docs）· `live-canvas`（实时白板讲解）· `multimodal-explainer`（讲解文档 + 内嵌 TTS 语音段） |
-| **浏览器 / 阅读** | `browser-cli`（CDP 直连；一次页面快照 ~350 token，走 MCP 是 15-20K）· `wechat-reader`（公众号文章，绕验证码） |
-| **飞书** | `feishu-mail`（企业邮箱收发）· `feishu-user-msg` |
-| **生活 / 本地** | `weather-forecast`（香港天文台 + Open-Meteo）· `hk-bus`（Maps + KMB/Citybus 实时到站）· `hk-share-award-tax-dipn38`（香港股票报税 DIPN 38） |
-| **运维** | `smoke-test`（部署后健康检查）· `cc-pages-backup` · `bot-config` |
-| **元能力** | `skill-creator`（自举）· `agent-teams`（团队协调）· `evolution`（三方互评优化 worker）· `notify`（多平台通知）· `chat-style` / `page-style`（输出风格，注入式） |
-
-> 另有 5 个 skill 依赖内部环境（内网 MCP、专有集群工具等），装在 `$PRIVATE_SKILLS_DIR`（默认 `~/private-skills`），
-> 过同一份 allowlist，**不在本仓库、也不在这份清单里**。所以一台全量部署的机器上是 30 个。
-
-## 跨 Worker 通用脚本
-
-不依赖具体 worker 的运行时能力，所有 bot 都能调：
-
-```bash
-# 真并行多个 LLM sub-agent（每个独立推理 + bash + read）
-python3 scripts/subagent-parallel.py --inline '{"tasks":[{"label":"A","prompt":"..."}]}'
-
-# 定时 / 盯梢（见上面 Timeline 章节）
-python3 scripts/cron-tool.py   add|list|remove ...
-python3 scripts/watch-task.py  create|list|stop ...
-
-# 只发通知，零 turn 零 token（跟"写 inbox 触发 turn"是两回事）
-python3 scripts/feishu-notify.py "跑到第 2 步了"
-
-# 自查 model / cost / token / 历史 turns
-python3 scripts/session-status.py <bot> [--days N]
-
-# 安全自重启（agent 不能 kill 自己的父进程，用这个写 marker 走 exit-42）
-BOT_NAME=<bot> python3 scripts/self-restart.py --note "重启后要做的事"
-
-# 图片 / 语音生成
-skills/imagen-generator/scripts/imagen-generate.sh "prompt" --aspect 16:9
-skills/tts-generator/scripts/tts-generate.py "[casually] hello"
-```
-
----
-
-## 跑起来之后会自动发生的事
-
-这些默认开启、用户看不见，但**在花钱或在改写 prompt**，部署前值得知道：
-
-| 机制 | 代码 | 它干什么 | 怎么关 |
-|---|---|---|---|
-| **会话自动召回（记忆第五层）** | `infra/session_recall.py` + `session_search.py` | 消息超过一定长度时，自动到历史会话里检索相关片段**前置注入 prompt**；每 turn 还起一次小模型给召回结果打相关性分。本地 SQLite FTS5 索引 | 见 `bot/turn.py` 里的召回开关 |
-| **GBrain 索引注入** | `infra/gbrain_index.py` | 启动时把知识库索引塞进 system prompt，吃 cold-start token | `bots/{name}.gbrain_index.enabled = false` |
-| **Vertex 用量策略兜底** | `bot/usage_policy_fallback.py` | 撞到 Usage Policy 限制时**静默换一个模型用 SDK 重发** —— 你拿到的回复可能不是配置里那个模型出的 | 看日志里的 fallback 记录 |
-| **入站消息防抖** | `channels/host/debouncer.py` | 连发几条消息会被合并成一次 turn（bot 会先「愣一下」），省 token | — |
-
-### 语音相关的两个标签
-
-- `<voice-summary>` —— 文字回复末尾加这个，内容会被 TTS 念出来做口语摘要
-- `<voice-file>/tmp/xxx.ogg</voice-file>` —— 已经生成好的 ogg 直接发出去（tts / music skill 的产物走这条）
-
-### 聊天平台之外的入口
-
-`tools/cc-api.py` 是一个 HTTP 入口，让 Siri 快捷指令这类外部客户端也能给 bot 发消息，
-不必经过飞书/Discord。配套 `tools/board-push.sh` 服务 `live-canvas` skill 的实时白板。
-
-### 发布 HTML 到 CC Pages
-
-```bash
-scripts/publish-cc-page.sh <本地html> [--to pages|assets|both]
-```
-
-> **内部文档必须显式 `--to pages`** —— 默认 `both` 会同时传一份到无鉴权的公开路径。
-
----
-
-## 你需要准备什么
-
-| 必备 | 说明 |
-|---|---|
-| **GCP 项目** | Vertex AI（Claude / Gemini 模型）+ Firestore（配置 + inbox + logs） |
-| **聊天平台 Bot** | 飞书 / Discord / 钉钉任选（推荐飞书） |
-| **Linux 机器** | GCE VM、gLinux、WSL、Ubuntu/Debian 均可。Python 3.10+, Node.js 20+ |
-
-| 可选 | 用处 |
-|---|---|
-| **GCS 桶** | CC Pages（Web 报告）+ 跨机器共享 memory（gcsfuse 挂载） |
-| **MCP API keys** | GitHub · Context7 · Jina——各解锁一个 MCP server |
-
-> **Python 3.13+ 注意**：`audioop` 已被 PEP 594 移除，语音线程（`voice/discord_voice_sidecar.py`，TTS 重采样）在新系统上需要先装 `audioop-lts`。音色配置模块 `speech/tts_config.py` 已刻意做成零重依赖，不受影响。
-
----
-
-## ⚠️ 安全边界（部署前请务必读完）
-
-**这个项目的本质是：把聊天消息变成你机器上的 shell 命令。** agent 拥有 Read / Edit / Bash
-和所有 MCP，权限等同于跑它的那个 Linux 用户。请按这个前提评估风险。
-
-| 风险 | 现状 | 你该做什么 |
-|---|---|---|
-| **谁能使唤它** | `allowed_user_ids` / `allowed_open_ids` **默认为空 = 任何人都能对话** | 部署第一件事就是配白名单。群聊里还要确认 bot 只响应被 @ 或指定 chat |
-| **它能干什么** | 任意 shell、读写整个 home、调用全部 MCP。没有沙箱 | 用**独立的 Linux 用户**跑，别用你的主账号；敏感目录别放在它的 `work_dir` 下 |
-| **凭据放在哪** | 平台 token、API key 存 Firestore，不进 git | 给 Firestore 配 IAM 白名单；`.env` 只放 project + database 两个非敏感值 |
-| **多用户之间** | 会话隔离，但**文件系统共享** —— A 建的文件 B 的 agent 读得到 | 别把「多用户」当成「多租户」，它不是 |
-| **prompt injection** | agent 会读网页、PDF、别人发的消息，这些内容可能包含指令 | 别让它在能碰生产凭据的机器上处理不可信输入 |
-| **成本** | 每条消息就是一次模型调用，长会话会带大量 cache_read | 用 `/status` 和 `scripts/session-status.py` 盯用量；探针类任务挑 haiku 档 |
-
-> 一句话：**当作「给别人一个你机器上的 shell」来对待**，而不是当作一个聊天机器人。
+- **一个 bot 一个进程**，由 `run.sh` 按退出码决定要不要重启（`/restart` 走 42、配置错误走 1 不重启……，见 [退出码](docs/quick-start.md#退出码)）。
+- **配置全在 Firestore**：机器上的 `.env` 只有 `FIRESTORE_PROJECT` 和 `FIRESTORE_DATABASE` 两行，平台凭据、模型、白名单、团队角色都在 `bots/{name}` 文档里，用 `scripts/config-manage.py` 改。
+- **worker 是可插拔的**：Claude Code 走 Unix socketpair 上的 stream-JSON；Gemini CLI / agy / jetski / OpenClaw 走 ACP（JSON-RPC over NDJSON）；Kilo 走 HTTP + SSE；DeepSeek Harness 走 stdio JSON-RPC。
+- 代码结构、分层和搬家计划见 [docs/architecture.md](docs/architecture.md)。
 
 ---
 
 ## 快速开始
 
+最短路径：GCP 项目（Vertex AI + Firestore）→ `./deploy.sh` → 建一个飞书或 Discord 应用 → `config-manage.py create` → `launcher.sh start`。
+
 ```bash
-# 1. 克隆
 git clone https://github.com/yangwhale/CloseCrab.git && cd CloseCrab
-
-# 2. 配置 Firestore（只填 project + database，其它走 Firestore）
-cp .env.example .env && vim .env
-
-# 3. 一键部署（交互式引导 API keys，会装 Claude Code + Gemini CLI + Skills + Python 依赖）
-./deploy.sh
-
-# 4. 创建 bot（默认 channel 推荐飞书）
-python3 scripts/config-manage.py create mybot --channel feishu \
-    --app-id "cli_xxxxxxx" --app-secret "xxxxxxxxxxxx"
-
-# 5. 启动（run.sh 是带自动重启的 wrapper，同时负责单例拉起 cron-daemon）
-nohup ./run.sh mybot > /tmp/mybot.log 2>&1 &
+cp .env.example .env            # 填 FIRESTORE_PROJECT / FIRESTORE_DATABASE
+./deploy.sh                     # 交互式；会改动本机的 Claude Code 环境，先读 Quick Start 里的说明
+python3 scripts/config-manage.py create mybot --channel host \
+    --app-id cli_xxx --app-secret xxx --allowed-open-ids ou_xxx
+scripts/launcher.sh start mybot
 ```
 
-> **Pro tip**：已经装了 Claude Code？在这个目录跑 `claude`，然后说"按照 README 帮我部署成飞书 bot"——它会读这份文档帮你搞定全程。
-
-### 开机自启
-
-```bash
-# 三台机器的 @reboot 都调它；幂等，随时可手动跑验证
-scripts/boot-autostart.sh [--check]
-```
-
-顺序：补 cron 最小环境 → 等 DNS → gcsfuse → OpenClaw Gateway → `launcher.sh start all`。**cron-daemon 不在这里起**，由第一个 bot 的 run.sh 拉起，这样它跟 bot 拿到同一份 PATH。
+**每一步的前提、参数和排障见 [docs/quick-start.md](docs/quick-start.md)**。
+只想在 Mac 上试一下 App，不碰云端 Firestore：看 [本地一键版](docs/local-mac-stack.md)。
 
 ---
 
-## 平台配置详解
-
-> 飞书是 CloseCrab 的 **一等公民**——下面的配置最完整。Discord 和钉钉是基础支持。
-
-### 飞书 / Lark（推荐）
-
-飞书是 CloseCrab 主力平台，配套 4 类事件订阅 + 4 类回调 + 完整命令体系。**只复制 App ID 和 Secret 是远远不够的**，需要额外配置以下内容：
-
-#### Step 1 — 创建应用 & 拿凭据
-
-1. 打开 [飞书开放平台](https://open.feishu.cn/app) → **创建企业自建应用**
-2. 在 **凭证与基础信息** 复制 `App ID`（形如 `cli_xxxxxxx`）和 `App Secret`
-3. Lark 海外版同样流程，在 [Lark Developer](https://open.larksuite.com/app) 操作
-
-#### Step 2 — 事件与回调（4 类必备订阅）
-
-进 **事件与回调 → 事件订阅**，订阅方式选 **长连接**（CloseCrab 不需要 webhook URL），添加以下 4 个事件：
-
-| 事件名 | API 标识 | 作用 |
-|---|---|---|
-| **消息接收** | `im.message.receive_v1` | 基础：用户发文字 / 语音 / 卡片消息给 bot |
-| **消息表情回应** | `im.message.reaction.created_v1` | **点赞功能**：用户给 bot 上一条消息加 emoji 当快捷指令 |
-| **卡片回调** | `card.action.trigger`（自动绑定，无需单独订阅）| 卡片按钮 / 下拉菜单点击事件 |
-| **机器人菜单** | `application.bot.menu_v6` | **斜杠命令的回调**：用户点击 bot 头像里的菜单项 |
-
-> ⚠️ **常被遗漏的两项**：`reaction.created_v1` 和 `bot.menu_v6` 默认不订阅，导致用户给 bot 加 👍 没反应、点 bot 菜单没反应。
-
-#### Step 3 — 权限管理
-
-进 **权限管理**，申请以下 scope：
-
-| 权限组 | 子权限 | 用途 |
-|---|---|---|
-| **`im:message`** | `im:message`（接收）· `im:message:send_as_bot`（发送）· `im:message.reaction:write`（加 emoji 反应）| 文字 + 语音 + 卡片 |
-| **`im:chat`** | `im:chat:readonly` | 区分单聊/群聊（reaction 处理用到） |
-| **`im:resource`** | `im:resource` | 下载语音 / 图片附件 |
-| **`contact:user.base:readonly`**（可选）| | 拿到用户名做日志展示 |
-
-#### Step 4 — 机器人菜单配置
-
-进 **机器人能力 → 自定义菜单**，`event_key` 填命令名（带不带 `/` 都行，bot 会自动规范化）。推荐配这 7 个：
-
-| 显示名 | event_key | 作用 |
-|---|---|---|
-| 📊 状态 | `status` | 显示当前 worker / model / cost / token 用量卡片 |
-| 🔄 重启 | `restart` | 重启 bot 进程（用 run.sh 的 exit 42 触发） |
-| 🛑 停止 | `stop` | 中断当前 turn（同 "停" "取消" 等关键词） |
-| 🧹 结束 session | `end` | 清空当前 session 上下文 |
-| 📋 Session 列表 | `sessions` | 用卡片+下拉切换历史 session |
-| 📈 Context | `context` | 展示当前 context window 使用率 |
-| 📚 文档 | `docs` | 飞书内显示 CloseCrab 文档链接 |
-
-**完整命令集（25 个，直接发消息也能用）**：
-
-| 分组 | 命令 |
-|---|---|
-| 会话 | `/status` `/end` `/restart` `/stop` `/context` `/sessions` `/docs` |
-| 模型与推理档位 | `/model` `/low` `/medium` `/high` `/xhigh` `/think` `/mode` `/mcp` |
-| 上下文压缩 | `/cmp`（透传 Claude Code 的 compact） |
-| 语音 | `/lkon` `/lkoff`（LiveKit 房间输出） |
-
-#### Step 5 — Reaction 快捷指令（点赞语义）
-
-用户给 bot 上一条消息加 emoji，会被合成为一段"用户表态"消息发给 LLM。**约束**：只对 **bot 自己发出的消息** 上的 reaction 响应（避免群里别人互相 reaction 触发 bot）。
-
-| Emoji | 飞书 type | 语义 |
-|---|---|---|
-| 👍 | `THUMBSUP` | 批准 / 满意 / 继续 |
-| 👌 | `OK` | 确认收到 |
-| ✅ | `AGREE` | 同意 |
-| ❌ | `X` | 否决 / 取消刚才的提议 |
-| 🙅 | `NO_GOOD` | 否决 / 不要这样做 |
-| ❓ | `QUESTION` | 希望进一步解释 |
-| 🤔 | `THINKING` | 希望深入分析 |
-
-其他 emoji 默认不映射，由 LLM 自行判断是否响应。
-
-#### Step 6 — 卡片按钮回调
-
-bot 发的交互卡片（如 `ExitPlanMode` 审批卡、`/sessions` 切换卡）的按钮 / 下拉菜单点击，通过 `card.action.trigger` 事件回传。卡片用 `_decode_feishu_card_action()` 校验：
-- 发起人必须是原 chat 的用户（防止群里别人点别人的卡片）
-- 卡片必须未过期（默认 1 小时）
-- 卡片必须在当前 session 上下文
-
-无需额外订阅，绑定卡片即生效。
-
-#### Step 7 — 发布
-
-创建版本 → 申请发布 → 管理员审批通过后，bot 才能在企业内使用。
-
-#### Step 8 — 把凭据填到 Firestore
-
-```bash
-python3 scripts/config-manage.py create mybot --channel feishu \
-    --app-id "cli_xxxxxxx" --app-secret "xxxxxxxxxxxxx"
-
-# 可选：白名单 + 日志群。set 用 Firestore 点号路径，值按 JSON 解析
-python3 scripts/config-manage.py set mybot channels.feishu.allowed_open_ids '["ou_xxx","ou_yyy"]'
-python3 scripts/config-manage.py set mybot channels.feishu.log_chat_id '"oc_zzzz"'
-```
-
-> 主通道 2027-01-01 起改名 host：`--channel host` 会写 `active_channel: host` 和 `channels.host`（之后 set 也写 `channels.host.…`）。
-> 上面按旧名 `feishu` 写的照样能用；已有的 bot 用 `scripts/migrate-feishu-to-host.py` 迁移（默认只打印）。
-
-#### Step 9 — 选填：飞书企业邮件
-
-每个 bot 可独立配置企业邮件，详见 [docs/full-reference.md](docs/full-reference.md)。
-
----
-
-### Discord
-
-1. 打开 [Developer Portal](https://discord.com/developers/applications) → **New App** → 改名 → **Bot** 子页 → 复制 Token
-2. 开启 **Message Content Intent**（必须，否则收不到消息内容）
-3. **OAuth2 → URL Generator**：勾 `bot` + `applications.commands`，权限勾 `Send Messages` `Read Message History` `Connect`（语音）`Speak`（语音）
-4. 拿生成的邀请 URL 邀请到 server
-5. 配置到 Firestore：
-
-```bash
-python3 scripts/config-manage.py create mybot --channel discord --token "DISCORD_TOKEN"
-python3 scripts/config-manage.py set mybot allowed_user_ids '[123,456]'
-```
-
-Discord 自带 7 个 slash command（`/status` `/end` `/restart` `/stop` `/docs` `/context` `/sessions`），bot 启动时自动注册到 Server。
-
----
-
-### 钉钉（基础支持）
-
-1. [钉钉开放平台](https://open-dev.dingtalk.com/) → **企业内部开发** → 创建应用
-2. 复制 `Client ID` + `Client Secret`
-3. 开启 **Stream 模式**（CloseCrab 长连接），勾 **企业内机器人** 权限
-4. 配到 Firestore：
-
-```bash
-python3 scripts/config-manage.py create mybot --channel dingtalk \
-    --client-id "dingxxxx" --client-secret "xxxxxxxxxxxx"
-```
-
-钉钉只支持文字消息，不支持语音 / 斜杠命令 / 卡片按钮回调。
-
----
-
-### web —— 自建网页入口（跟上面三个不是一类）
-
-前三个是**平台适配器**：用各家 SDK 建长连接、等平台把消息推进来。`web` 没有平台 ——
-它自己起一个 aiohttp server，交互是**请求–响应**：前端 POST 一条消息，跑完才返回。
-给「只有网页、没有 IM」的对外 bot 用。
-
-```bash
-python3 scripts/config-manage.py create mybot --channel web --web-port 8080
-```
-
-改它之前记住三条差异：
-
-1. **没有主动推送。** `send_message()` 只能把文本塞进 `_history` 等前端轮询，别指望像飞书那样随时 push 卡片。
-2. **交互式工具一律 auto-continue。** 网页上没有按钮，ExitPlanMode 按 `approved`、AskUserQuestion 取第一项。
-   不这么做，控制请求会一直挂到 BotCore 的 user lock 超时。
-3. **出站文本必须走 `_emit()`**，它调 `sanitize_outbound()` 做确定性删除（装饰块、内网域名、本机路径）。
-   这个 channel 面向**外部用户**——靠 system prompt 自觉压不住另一个 prompt 注入的东西，所以在 channel 层兜死。
-   **新增对外 channel 时复用这个函数。**
-
----
-
-## 平台功能对比
-
-| 功能 | 飞书 / Lark | Discord | 钉钉 |
-|---|---|---|---|
-| 文字消息 | ✅ | ✅ | ✅ |
-| 语音输入 STT | ✅ 语音消息 | ✅ 语音消息 | — |
-| 语音摘要 TTS（ogg） | ✅ | ✅ | — |
-| 交互卡片 | ✅ animated card · streaming card · 卡片按钮回调 | edit + emoji | — |
-| 点赞 → 快捷指令 | ✅ 7 种 emoji 语义 | — | — |
-| 命令 | ✅ 25 个 | ✅ 7 个 slash command | — |
-| 消息引用 | ✅ | ✅ | — |
-| 连接方式 | WebSocket (lark_ws 长连接) | Discord Gateway | Stream |
-
----
-
-## 急刹车
-
-任何平台发以下关键词立即中断当前 turn：
-
-`停` `stop` `取消` `算了` `打住` `急刹车` `停下` `别做了` `不要了`
-
-中断不是 SIGINT，是通过 worker 自己的协议传过去（Claude socketpair / ACP `session/cancel` / SSE close），保证 agent 干净退出。
-
----
-
-## 运维工具
-
-```bash
-# 本地 bot 管理（内部直接调 run.sh，不另抄重启循环）
-scripts/launcher.sh start|stop|restart|status|logs <bot>
-
-# 开机自启（幂等）
-scripts/boot-autostart.sh [--check]
-
-# 健康检查（进程 / Firestore / worker secrets / 日志活性 / 近期错误）
-scripts/closecrab-smoke-test.sh <bot> [--json] [--actions]
-
-# 远程部署（多 bot 调度）
-scripts/dispatch-bot.sh deploy <bot> <host>   # 三种动作签名不同，别套同一个模板
-scripts/dispatch-bot.sh move   <bot> <host>
-scripts/dispatch-bot.sh recall <bot>          # 不收 host
-scripts/dispatch-bot.sh check  <ssh_host>     # 只收 host，不收 bot
-
-# Runtime 切换
-scripts/config-manage.py set-worker-type <bot> claude|openclaw|kilo|gemini|dsh
-
-# LiveKit 语音栈（按组件装/体检/轮换 key，见「装 LiveKit 语音栈」）
-scripts/install-livekit.sh --component sfu,caddy [--check|--refresh-templates|--rotate-keys]
-
-# Bot 间消息（Firestore inbox，on_snapshot 实时推送）
-scripts/inbox-send.py <target> "<msg>"
-
-# 记忆同步备份（GCS + private repo）
-scripts/sync-memory.sh --push|--pull
-```
-
-### 退出码约定（run.sh 行为）
-
-| 码 | 含义 | 重启 |
-|----|------|------|
-| `42` | `/restart` 或 `self-restart.py` | 立即重启 |
-| `130` / `137` / `143` | SIGINT / SIGKILL / SIGTERM | 不重启 |
-| `1` | 配置错误 | 不重启 |
-| 其他非零 | 崩溃 | 重启（连续 >10 次停止） |
-
----
-
-## ⚠️ Claude Code CLI 升级注意事项
-
-> **别随便升级**。Claude Code CLI 没有 auto-upgrade，所有升级都是手动 `claude install <version>`。历史上 **2.1.144 / 2.1.145 出现过 900K 上下文 regression**，所以每次升级前**必须**先验证「上下文有没有被卡死在 200K」。
-
-### 历史 regression（2026-05-21 二分法实测）
-
-| 版本 | 状态 | 行为 |
-|------|------|------|
-| 2.1.143 | ✅ 当时的良品 | autoCompactWindow=900000 生效，peak cache_read 369K 无 compact |
-| 2.1.144 | ❌ Compact thrashing | 5 分钟内 3 次 compact；post-compact 仅 20K 可用预算 |
-| 2.1.145 | ❌ Cap 钳死 ~200K | 不 thrash 但完全锁死 900K 配置 |
-| **2.1.226** | ✅ **当前主力** | 2026-08-09 实测：peak cache_read **805K**，新增 compact **0** |
-
-根因（反编译验证）：`Math.min(jL() cap, autoCompactWindow) - min(CqH(H), 20000)`，144 改了 compact decision function 让 `autoCompactWindow` 失效。
-
-### 升级前必检清单
-
-```bash
-# Step 1: 记下当前良品版本（旧版本留在 versions/ 目录里当回滚点）
-readlink ~/.local/bin/claude
-
-# Step 2: 装目标版本（原生 installer 只换 symlink）
-~/.local/bin/claude install <target-version>
-
-# Step 3: 拿一个非主力 bot 做压力测试，让它连读 5 个大文件
-python3 scripts/inbox-send.py <test-bot> "请依次 Read 这 5 个大文件不要停 ..."
-
-# Step 4: 验收标准（两项都要满足才算 PASS）
-#   ✅ peak cache_read > 250K        （证明 cap 没被钳到 200K）
-#   ✅ 本次新增 compact 事件 = 0      （证明没 thrash）
-
-# Step 5: 失败 → 立即回滚
-~/.local/bin/claude install <known-good-version>
-
-# Step 6: PASS 才推全 fleet
-```
-
-> **两个测量陷阱**：
-> 1. `claude --version` 查的是 **PATH 上**那个（可能是 npm 装的），**不是 bot 实际调用的**。要问就问代码：`_resolve_config(bot)["claude_bin"]` 再对它 `--version`。
-> 2. 别把 `claude_bin` 写成 `versions/2.1.143` 这种**绝对版本路径**——那会让该 bot 永远停在那个版本，`claude install` 换的是 symlink，绕不过绝对路径。统一指向 `~/.local/bin/claude`。
+## 优点
+
+- **不造 agent，只接 agent。** 直接驱动官方 CLI，skill / MCP / 插件零适配；同一套通道、团队、定时能力在 7 种 worker 上通用。
+- **为「一直开着」设计。** 进程看护和退出码约定、开机自启（Linux `@reboot` / macOS LaunchAgent）、启动时读不到 Firestore 会退避重试、部署后有体检脚本。
+- **省 token 是一等需求。** 只通知不推理的消息不触发 turn；盯梢用小模型探针，没变化就静默；多阶段任务只有最后一步才让主 bot 推理一次。
+- **一处改配置，多机多 bot 生效。** Firestore 当控制面，不用挨台机器 ssh 改文件；`/status`、`session-status.py`、`prompt-audit.py` 能看到每个 bot 的模型、用量和冷启动 token 账。
+- **工程上有护栏。** pytest + ruff + CI、依赖全部锁版本、提交前扫描凭据和内网信息、App 跨端接口有带版本号的契约正本和对拍测试。
+
+## 已知局限
+
+写实，部署前请看完：
+
+- **离不开 Google Cloud。** Firestore 是硬依赖（配置、日志、收件箱、定时任务都在里面），没有别的存储后端可选。
+  `deploy.sh` 生成的 Claude Code 配置默认走 **Vertex AI**（`CLAUDE_CODE_USE_VERTEX=1`），直连 Anthropic API 要自己改 `~/.claude/settings.json`。
+  语音转写和合成用的是 Google Cloud Speech / Gemini。本地一键版用 Firestore 模拟器，但语音仍要 gcloud 凭据。
+- **依赖上游 CLI 的行为。** CloseCrab 的能力上限就是所驱动 CLI 的上限；CLI 改协议或出回归（比如 Claude Code 某些版本的上下文窗口问题），worker 得跟着改。升级 CLI 前建议先拿一个非主力 bot 试。
+- **实时语音只走 LiveKit ＋ 自家 App。** 聊天平台里只有「发一段语音、回一段语音」，没有实时通话。
+  App 要自己用 Xcode 编译签名（没有上架），服务端要自建 LiveKit SFU 和签票服务；目前只有作者自己那套的部署实录，**通用的自建教程还没写**。
+- **部署会接管这台机器的 Claude Code 环境。** `deploy.sh` 会覆盖 `~/.claude/settings.json`、把仓库的 `CLAUDE.md` 软链到 `~/.claude/CLAUDE.md`、装 skill 和几个 CLI、加一条开机自启，还会用 `sudo apt-get` 装系统包。请用**专门的 Linux 用户或专门的机器**。
+- **没有沙箱，多用户不等于多租户。** agent 的权限就是运行它的那个系统用户的权限；同一个 bot 的不同用户共享文件系统。能写 Firestore 的人就能给任意 bot 投递指令。
+- **中文和飞书优先。** 代码注释、日志、大部分文档是中文；飞书的功能最全，钉钉只有文字；`cron-tool` 的时区只支持 `Asia/Hong_Kong` 和 `UTC`。
+- **单人维护、迭代快。** 配置字段和命令会变（例如 2027-01-01 主通道从 `feishu` 改名 `host`，旧名仍兼容）；不同 worker 的能力并不对等；切 worker 要重启 bot；只用 App 的 bot 目前也要填一组占位的飞书凭据。
+
+## 安全须知
+
+**这个项目的本质是「把聊天消息变成你机器上的 shell 命令」。**
+
+- 白名单为空 ＝ **拒绝所有人**；要对所有人开放必须显式写 `allow_all: true`。飞书 / 钉钉用 `channels.<通道>.allowed_open_ids`，Discord 用顶层 `allowed_user_ids`。
+- agent 会读网页、PDF、别人发来的消息，这些内容里可能藏着指令（prompt injection）。别让它在能碰生产凭据的机器上处理不可信输入。
+- 平台 token 存在 Firestore，不进 git；给 Firestore 配好 IAM。
+- 漏洞报告见 [SECURITY.md](SECURITY.md)。
 
 ---
 
 ## 文档
 
-| 文档 | 内容 |
+| 想做什么 | 看这里 |
 |---|---|
-| [完整参考](docs/full-reference.md) | 详细部署指南、配置参考、故障排查 |
-| [Wiki 部署指南](docs/wiki-deploy.md) | 在新机器上从零跑起 Wiki：v1/v2 差异 · WIKI_REPO 归属 · **一条命令装 MCP**（`scripts/install-wiki-mcp.sh`）· 中文检索的坑 |
-| [Timeline 设计](docs/task-scheduler-design.md) | cron-daemon 单例、watch-task 三态协议、多机事务抢占 |
-| [Inbox 任务协议 V1](docs/inbox-task-protocol.md) | kickoff / progress / done 三阶段，progress 旁路省 turn |
-| [OpenClaw 部署指南](docs/openclaw-deploy-quickstart.md) | OpenClaw Gateway + agent.json 配置 |
-| [OpenClaw Worker 设计](docs/openclaw-worker-design.md) | ACP 协议、per-bot session 路由、context 压缩 |
-| [Kilo Worker 设计](docs/kilo-worker-design.md) | HTTP SSE、part.delta + emitted_len 不变量 |
-| [DSH Worker 部署](docs/dsh-worker-deploy.md) | DeepSeek Harness + LiteLLM 网关要求、profile patch 的两条反直觉规则 |
-| [LiveKit 语音栈](infra/livekit/README.md) | SFU ＋ Caddy drop-in 的装法，房间名契约（网页前端 / Gemini Live agent 的部分已归档） |
-| [SFU 部署速查](docs/voice-deploy-quickstart.md) | 自建环境装 / 维护 LiveKit SFU ＋ 反代 |
-| [CI 与本地复现](docs/ci.md) | GitHub 上每次 push / PR 跑的三件事（pytest · ruff · 泄露扫描）和本地一模一样的跑法；依赖升级见 [requirements/README.md](requirements/README.md) |
-| [GBrain 集成指南](docs/gbrain-integration.md) | PGLite memory bank + OAuth MCP + per-bot 独立部署（可选） |
-| [博客: Hybrid Agent Runtimes](https://blog.higcp.com/2026/05/17/hybrid-agent-runtimes/) | 4 个 runtime 互相吸收能力的设计哲学 |
+| 从零起一个 bot | [Quick Start](docs/quick-start.md) |
+| 看它都能干什么 | [功能展示](docs/features.md) |
+| 在 Mac 上一键跑一整套（不连云端 Firestore） | [本地一键版](docs/local-mac-stack.md) |
+| 配置项、平台细节、故障排查 | [完整参考](docs/full-reference.md) |
+| 代码结构与分层 | [架构](docs/architecture.md) |
+| App 和服务端之间的接口 | [LiveKit 跨端契约](docs/livekit-cross-end-contract.md)（正本 [`contracts/app-livekit.v1.json`](contracts/app-livekit.v1.json)） |
+| 定时任务与盯梢 | [Timeline 设计](docs/task-scheduler-design.md) |
+| bot 之间的多阶段任务 | [Inbox 任务协议](docs/inbox-task-protocol.md) · [汇报经理](docs/manager-pattern.md) |
+| 各 worker 的部署 | [OpenClaw](docs/openclaw-deploy-quickstart.md) · [DeepSeek Harness](docs/dsh-worker-deploy.md) · [Kilo 设计](docs/kilo-worker-design.md) |
+| 自建 LiveKit SFU | [SFU 部署速查](docs/voice-deploy-quickstart.md) |
+| 跑测试、CI | [测试](docs/testing.md) · [CI 与本地复现](docs/ci.md) |
+| 已经停用的功能（Zello、Discord 语音、浏览器语音通话、数字人、Live2D） | [归档登记](docs/ARCHIVED.md) |
 
----
+## 参与贡献
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [行为准则](CODE_OF_CONDUCT.md)。
 
 ## License
 
-Copyright 2025-2026 Chris Yang (yangwhale). Apache License 2.0 — see [LICENSE](LICENSE).
+Copyright 2025-2026 Chris Yang (yangwhale). [Apache License 2.0](LICENSE)。
+配套 App 是另一个仓库，许可以那边为准（其中个别文件来自非商用许可的第三方作品，见该仓库 README）。
