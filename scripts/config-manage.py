@@ -456,7 +456,7 @@ def cmd_set_worker_type(args):
         print(f"Set worker_type={wt} for '{args.bot_name}'")
         for n in notes:
             print(f"  {n}")
-        print("  Install Gemini CLI: npm i -g @anthropic-ai/gemini-cli")
+        print("  Install Gemini CLI: npm i -g @google/gemini-cli")
         print("  Restart bot to take effect.")
         return
 
