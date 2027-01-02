@@ -204,8 +204,11 @@ class TurnMixin:
         # 这一轮的「任务」就是用户那句话（去掉 channel / 时间那些前缀）。
         agent_state.begin_turn(task=_pure_text)
         agent_state.log = turn_log_id
-        # 别的 bot 派来的（inbox）不算 Chris 回话：他没回答的那个举手留着，这一轮结束时恢复。
-        _from_bot = "[from: Inbox" in (msg.content or "")[:300]
+        # 不是 Chris 回话的轮：别的 bot 派来的（inbox）、系统事件（自重启后的续接轮）、
+        # 系统通知（他给回复点了表情）。他没回答的那个举手留着，这一轮结束时恢复。
+        # （2027-01-02：自重启续接轮原来不在豁免里，一开头就把重启前留下的按钮清掉了。）
+        _head = (msg.content or "")[:300]
+        _from_bot = any(t in _head for t in ("[from: Inbox", "[系统事件]", "[系统通知]"))
         if not _from_bot:
             self._open_ask.pop(user_key, None)
         # 上一轮还在跑的后台子 agent 接过来（它在这一轮里跑完时，通知要对得上它），
@@ -501,7 +504,7 @@ class TurnMixin:
                     agent_state.wait_labels = list(_ask_labels)
                     self._open_ask[user_key] = (_ask, list(_ask_opts), list(_ask_labels))
                 elif _from_bot and user_key in self._open_ask:
-                    # inbox 轮自己没举手：把 Chris 还没回答的按钮放回去（只放 App 状态，
+                    # 非回话轮（inbox / 系统事件）自己没举手：把 Chris 还没回答的按钮放回去（只放 App 状态，
                     # 飞书那张按钮卡当时已经发过，不重发）。
                     _oa, _oo, _ol = self._open_ask[user_key]
                     agent_state.waiting_for = _oa

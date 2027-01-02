@@ -111,7 +111,10 @@ class BotCore(
         #: Chris 还没回答的那个举手（App 上的按钮）。别的 bot 的 inbox 轮、后台汇报轮不算 Chris 回话，
         #: 它们结束时把这份按钮恢复回去；只有 Chris 自己的下一条消息才清（2026-12-19 22:22：
         #: tommy 的 inbox 回执一来，Chris 那边的选择按钮就被新一轮的空状态冲掉了）。
-        self._open_ask: dict[str, tuple[str, list[str], list[str]]] = {}
+        #: 落盘（`open_ask.<bot>.json`），自重启后读回来，App 上没点的选项卡不会丢（2027-01-02）。
+        from .open_ask import OpenAskStore
+        self._open_ask: dict[str, tuple[str, list[str], list[str]]] = OpenAskStore(
+            self._state_dir / f"open_ask.{bot_name}.json")
         #: user_key -> 这一轮的讲课分段计划（`_SegPlan`：段原文 ＋ 还没推的 show 卡）。
         #: `speak_reply` 取走分段念；没人取（这一轮没念）就在 `_CARD_CLAIM_S` 秒后卡片一次推完。
         self._held_cards: dict = {}
