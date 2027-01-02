@@ -150,7 +150,7 @@ git checkout archive/<功能>-<日期> -- <下面列的文件>
 - **LiveAvatar 环境**：装完依赖要 `uv pip uninstall deepspeed`，否则与 transformers 循环 import。详见该仓库 `PERF-B200.md`。
 - **测试跑法各不相同**：livekit-gemini-agent 用 `./run-tests.sh`，**不要用 pytest**（测试函数叫 `t_*`，pytest 会「0 items 然后退出码 0」）；liveavatar-gateway 用 `pytest tests/ -q` 加 `python smoke.py`。
 - **网页版**：重新 enable `livekit-frontend` 服务，并在反代机器上还原归档前备份的 Caddyfile（备份文件名带 `pre-web-archive-20261209`）。
-- `scripts/stack-check.sh` 目前仍会检查这几个仓库和语音助手服务，归档期间那几项报缺是预期的。
+- `scripts/stack-check.sh` 已不再检查这几个仓库和服务。
 
 ---
 

@@ -93,4 +93,4 @@ App 端怎么读同一份正本见 [`app-contract-swift.md`](app-contract-swift.
 | 签票服务 | CloseCrab `infra/native-token/` | 改完要在 SFU 那台机器上重装 |
 | 实测数据、调研结论 | gpu-tpu-pedia | 不放可部署代码 |
 
-全栈状态巡检脚本：`scripts/stack-check.sh`（注意：它目前还会检查已归档的仓库和服务，那几项报缺是预期的）。
+全栈状态巡检脚本：`scripts/stack-check.sh`（只查现役的三个仓库和在跑的服务）。
